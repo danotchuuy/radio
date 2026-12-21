@@ -42,6 +42,15 @@ func TestCleanLyrics(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+	// A section label is not sung: its time is dropped, and it does not stop
+	// the lyrics counting as synced.
+	tagged, err := cleanLyrics([]LyricLine{{Text: "[Chorus]", TimeMs: ms(500)}, {Text: "a", TimeMs: ms(1000)}, {Text: "[whispered] b", TimeMs: ms(2000)}}, 180_000)
+	if err != nil || tagged[0].TimeMs != nil || tagged[2].TimeMs == nil || !synced(tagged) {
+		t.Errorf("tagged lyrics: %+v %v", tagged, err)
+	}
+	if synced([]LyricLine{{Text: "[Intro]"}}) {
+		t.Error("only a section label counts as synced")
+	}
 	// With the length unknown (not converted yet), any later time is accepted.
 	if _, err := cleanLyrics([]LyricLine{{Text: "a", TimeMs: ms(999_999)}}, 0); err != nil {
 		t.Errorf("unknown length: %v", err)

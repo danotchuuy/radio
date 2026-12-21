@@ -1,6 +1,7 @@
 // Fixture data for the mock back end. Shapes follow src/api/types.ts (docs/api.md).
 import { randomUUID } from 'node:crypto'
 import type * as T from '../src/api/types.ts'
+import { isSung } from '../src/lib/lyrics.ts'
 import { STREAM_MS } from './media.ts'
 
 const now = Date.now()
@@ -187,10 +188,12 @@ export const lyrics = new Map<string, T.LyricLine[]>()
 {
   const step = Math.floor(STREAM_MS / 10)
   const pluie = tracks.find((t) => t.title === 'Pluie Fine')!
-  const words = ['Rain on the window', 'Counting the drops', '', 'Fine rain, falling', 'Over the rooftops', 'Grey on the river', '', 'Pluie fine', 'All through the night', 'Until the morning']
+  // Marked the way Suno writes lyrics: [Section] labels, a [cue] and (backing vocals).
+  const words = ['[Verse 1]', 'Rain on the window', 'Counting the drops', '', 'Fine rain, falling (falling)', 'Over the rooftops', 'Grey on the river', '', '[Chorus]', '[softly] Pluie fine', 'All through the night', 'Until the morning']
+  let n = 0
   lyrics.set(
     pluie.id,
-    words.map((text, i) => ({ text, timeMs: text ? i * step + 500 : null })),
+    words.map((text) => ({ text, timeMs: isSung({ text }) ? n++ * step + 500 : null })),
   )
   pluie.hasLyrics = true
   const small = tracks.find((t) => t.title === 'Small Hours')!

@@ -72,6 +72,21 @@ func times(s []LineSuggestion) (ts []int, sure []bool) {
 }
 
 func TestAlignLyrics(t *testing.T) {
+	t.Run("section labels and cues are not sung", func(t *testing.T) {
+		// Whisper hears none of the tags; "chorus" in the lyrics must not
+		// pull the match away from the heard words.
+		heard := heardOf("one two three four", 0, 1000)
+		got, err := alignLyrics([]string{"[Verse 1]", "one two", "", "[Chorus] [loud]", "[whispered] three four"}, heard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ts, sure := times(got)
+		want := []int{-1, 0, -1, -1, 2000 - alignLeadMs}
+		if !slices.Equal(ts, want) || !sure[0] || !sure[3] || !sure[4] {
+			t.Errorf("times %v sure %v, want %v and labels sure", ts, sure, want)
+		}
+	})
+
 	t.Run("misheard words still place the line", func(t *testing.T) {
 		// "colour" heard as "color" (near match), "lamplight" as "lamp light".
 		heard := heardOf("the colour of the sea lamp light on the water", 1000, 500)

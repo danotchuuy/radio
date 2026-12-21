@@ -3,17 +3,18 @@ import { api, isApiError } from '../../api/client'
 import type { Autosync, LyricLine, Track } from '../../api/types'
 import { useSite } from '../../app/site'
 import { ActionError, Loading } from '../../app/states'
+import { CloseIcon } from '../../app/icons'
 import { useAction } from '../../app/useQuery'
-import { activeLine, formatLyricTime, isLrc, isSynced, parseLyrics, parseLyricTime, retime, toLrc, toPlainText } from '../../lib/lyrics'
-import { lyricsChanged } from '../../player/Lyrics'
+import { activeLine, formatLyricTime, isLrc, isSection, isSung, isSynced, parseLyrics, parseLyricTime, retime, sectionLabel, toLrc, toPlainText } from '../../lib/lyrics'
+import { LyricText, lyricsChanged } from '../../player/Lyrics'
 import { usePlayer, usePlayerState } from '../../player/PlayerContext'
 import { Badge, Button, ConfirmDialog, Dialog, Notice, Spinner, Tabs, TextArea, useToast } from '../../ui'
 
 type Step = 'write' | 'sync'
 
-/** The next line with words at or after `from`, or -1. */
+/** The next sung line (not a gap or a section label) at or after `from`, or -1. */
 function nextWords(lines: LyricLine[], from: number): number {
-  for (let i = Math.max(0, from); i < lines.length; i++) if (lines[i]!.text !== '') return i
+  for (let i = Math.max(0, from); i < lines.length; i++) if (isSung(lines[i]!)) return i
   return -1
 }
 
@@ -22,7 +23,7 @@ function outOfOrder(lines: LyricLine[]): number {
   let last = -1
   for (let i = 0; i < lines.length; i++) {
     const t = lines[i]!.timeMs
-    if (lines[i]!.text === '' || t === null) continue
+    if (!isSung(lines[i]!) || t === null) continue
     if (t < last) return i
     last = t
   }
@@ -72,8 +73,10 @@ export function LyricsEditor({ track, onClose, onChange }: { track: Track; onClo
     onClose()
   })
 
-  const words = lines?.filter((l) => l.text !== '').length ?? 0
-  const timed = lines?.filter((l) => l.text !== '' && l.timeMs !== null).length ?? 0
+  // Section labels count as content for saving, but have no time.
+  const hasText = lines?.some((l) => l.text !== '') ?? false
+  const words = lines?.filter(isSung).length ?? 0
+  const timed = lines?.filter((l) => isSung(l) && l.timeMs !== null).length ?? 0
   const badOrder = lines ? outOfOrder(lines) : -1
 
   return (
@@ -105,7 +108,7 @@ export function LyricsEditor({ track, onClose, onChange }: { track: Track; onClo
 
           <div className="row between" style={{ alignItems: 'center' }}>
             <span className="muted" style={{ fontSize: 14 }} role="status">
-              {words === 0 ? 'No lyrics yet.' : `${timed} of ${words} lines have a time.`}{' '}
+              {!hasText ? 'No lyrics yet.' : words === 0 ? 'No sung lines yet.' : `${timed} of ${words} lines have a time.`}{' '}
               {lines.length && isSynced(lines) ? <Badge tone="success">Synced</Badge> : null}
             </span>
           </div>
@@ -124,7 +127,7 @@ export function LyricsEditor({ track, onClose, onChange }: { track: Track; onClo
             <div>{track.hasLyrics ? <Button label="Remove lyrics" variant="ghost" onClick={() => setRemoving(true)} /> : null}</div>
             <div className="row">
               <Button label="Cancel" onClick={onClose} />
-              <Button label="Save lyrics" variant="primary" disabled={words === 0 || badOrder >= 0} loading={save.pending} onClick={() => void save.run()} />
+              <Button label="Save lyrics" variant="primary" disabled={!hasText || badOrder >= 0} loading={save.pending} onClick={() => void save.run()} />
             </div>
           </div>
           <ConfirmDialog
@@ -176,7 +179,7 @@ function WriteStep({ lines, setLines }: { lines: LyricLine[]; setLines: (l: Lyri
         value={text}
         onChange={onText}
         rows={14}
-        description="One line per line, with an empty line between verses. Pasting lyrics in LRC format keeps their times."
+        description="One line per line, with an empty line between verses. A line like [Chorus] labels a section, [whispered] inside a line is a cue, and (parentheses) are backing vocals. Pasting lyrics in LRC format keeps their times."
       />
       <div className="stack tight">
         <label htmlFor="lyrics-file" style={{ fontSize: 14 }}>
@@ -229,7 +232,7 @@ function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
   const positionMs = usePlayerState((s) => (s.current?.id === track.id ? s.positionMs : 0))
   const status = usePlayerState((s) => (s.current?.id === track.id ? s.status : 'idle'))
   const [cursor, setCursor] = useState(() => {
-    const firstUntimed = lines.findIndex((l) => l.text !== '' && l.timeMs === null)
+    const firstUntimed = lines.findIndex((l) => isSung(l) && l.timeMs === null)
     return firstUntimed >= 0 ? firstUntimed : nextWords(lines, 0)
   })
   const listRef = useRef<HTMLOListElement | null>(null)
@@ -241,11 +244,11 @@ function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
     listRef.current?.querySelector(`[data-line="${cursor}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [cursor])
 
-  const words = useMemo(() => lines.filter((l) => l.text !== '').length, [lines])
+  const words = useMemo(() => lines.filter(isSung).length, [lines])
   if (track.status !== 'live') {
     return <Notice tone="info" title="Syncing opens once the track is live">Upload the audio and wait for it to finish converting. You can write the words now.</Notice>
   }
-  if (words === 0) return <Notice tone="info" title="Write the words first">Syncing sets when each line starts.</Notice>
+  if (words === 0) return <Notice tone="info" title="Write the words first">Syncing sets when each sung line starts. Section labels like [Chorus] need no time.</Notice>
 
   const setTime = (i: number, t: number | null) => {
     setLines(lines.map((l, j) => (j === i ? { ...l, timeMs: t } : l)))
@@ -254,10 +257,31 @@ function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
   const applySuggestions = (a: Autosync) => {
     const s = a.suggestions ?? []
     // A line the sync could not place keeps whatever time it had.
-    setLines(lines.map((l, i) => (l.text === '' || s[i]?.timeMs == null ? l : { ...l, timeMs: s[i]!.timeMs })))
-    setUnsure(new Set(lines.flatMap((l, i) => (l.text !== '' && !s[i]?.sure ? [i] : []))))
-    setCursor(lines.findIndex((l, i) => l.text !== '' && s[i]?.timeMs == null && l.timeMs === null))
+    setLines(lines.map((l, i) => (!isSung(l) || s[i]?.timeMs == null ? l : { ...l, timeMs: s[i]!.timeMs })))
+    setUnsure(new Set(lines.flatMap((l, i) => (isSung(l) && !s[i]?.sure ? [i] : []))))
+    setCursor(lines.findIndex((l, i) => isSung(l) && s[i]?.timeMs == null && l.timeMs === null))
   }
+  /**
+   * Deletes a line. Every other line keeps its time and any “Check” mark; a gap left beside
+   * another gap, or at either end, goes too. When the line was next to tap, the one after it is.
+   */
+  const removeLine = (i: number) => {
+    const order: number[] = []
+    for (let j = 0; j < lines.length; j++) {
+      if (j === i) continue
+      if (lines[j]!.text === '' && (order.length === 0 || lines[order.at(-1)!]!.text === '')) continue
+      order.push(j)
+    }
+    while (order.length > 0 && lines[order.at(-1)!]!.text === '') order.pop()
+    const moved = new Map(order.map((j, k) => [j, k]))
+    setLines(order.map((j) => lines[j]!))
+    setUnsure(new Set([...unsure].flatMap((j) => (moved.has(j) ? [moved.get(j)!] : []))))
+    const c = cursor === i ? nextWords(lines, i + 1) : cursor
+    setCursor(c < 0 ? -1 : (moved.get(c) ?? -1))
+  }
+  const removeButton = (i: number) => (
+    <Button label={`Remove line ${i + 1}`} size="sm" variant="ghost" icon={<CloseIcon />} iconOnly onClick={() => removeLine(i)} />
+  )
   const stamp = () => {
     if (cursor < 0 || !mine) return
     setTime(cursor, positionMs)
@@ -266,7 +290,7 @@ function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
   const undo = () => {
     // Back to the line before the cursor, clearing its time.
     let i = (cursor < 0 ? lines.length : cursor) - 1
-    while (i >= 0 && lines[i]!.text === '') i--
+    while (i >= 0 && !isSung(lines[i]!)) i--
     if (i < 0) return
     setTime(i, null)
     setCursor(i)
@@ -280,7 +304,7 @@ function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
     <div className="stack">
       <p className="muted" style={{ margin: 0, fontSize: 14 }}>
         Press Play, then press <strong>Next line</strong> (or Space or Enter while it is focused) as each line starts. Choose a line to sync again from
-        there. You can also type a time, like 1:05.25.
+        there. You can also type a time, like 1:05.25, or remove a line with ×.
       </p>
       <div className="row" style={{ alignItems: 'center' }}>
         <Button label={playing ? 'Pause' : mine ? 'Play' : 'Play the track'} onClick={playPause} />
@@ -304,6 +328,11 @@ function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
         {lines.map((l, i) =>
           l.text === '' ? (
             <li key={i} className="lyrics-gap" aria-hidden="true" />
+          ) : isSection(l.text) ? (
+            <li key={i} className="lyrics-section">
+              <span className="lyrics-section-label">{sectionLabel(l.text)}</span>
+              {removeButton(i)}
+            </li>
           ) : (
             <li
               key={i}
@@ -313,7 +342,7 @@ function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
             >
               <TimeInput label={`Time of line ${i + 1}`} value={l.timeMs} onChange={(t) => setTime(i, t)} />
               <button type="button" className="lyrics-sync-text" onClick={() => setCursor(i)} aria-label={`Sync from “${l.text}”${unsure.has(i) ? ', time needs checking' : ''}`}>
-                {l.text}
+                <LyricText text={l.text} />
                 {unsure.has(i) ? (
                   <>
                     {' '}
@@ -322,6 +351,7 @@ function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
                 ) : null}
               </button>
               <Button label="Now" size="sm" variant="ghost" disabled={!mine} onClick={() => setTime(i, positionMs)} />
+              {removeButton(i)}
             </li>
           ),
         )}
@@ -364,8 +394,8 @@ function AutoSync({ track, lines, onApply }: { track: Track; lines: LyricLine[];
 
   if (job === undefined) return null
   const startButton = (label: string) => <Button label={label} size="sm" loading={start.pending} onClick={() => void start.run()} />
-  const found = job?.suggestions?.filter((s, i) => job.lines[i] !== '' && s.timeMs !== null).length ?? 0
-  const total = job?.lines.filter((l) => l !== '').length ?? 0
+  const found = job?.suggestions?.filter((s, i) => isSung({ text: job.lines[i] ?? '' }) && s.timeMs !== null).length ?? 0
+  const total = job?.lines.filter((l) => isSung({ text: l })).length ?? 0
 
   return (
     <div className="lyrics-autosync" aria-live="polite">

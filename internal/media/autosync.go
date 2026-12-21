@@ -17,6 +17,7 @@ import (
 	"github.com/riverqueue/river"
 
 	"github.com/danotchuuy/radio/internal/audit"
+	"github.com/danotchuuy/radio/internal/lyricmarks"
 	"github.com/danotchuuy/radio/internal/media/store"
 	"github.com/danotchuuy/radio/internal/web"
 	"github.com/danotchuuy/radio/internal/whisper"
@@ -99,7 +100,7 @@ func (m *Module) handleAutosyncStart(w http.ResponseWriter, r *http.Request) err
 		if utf8.RuneCountInString(in.Lines[i]) > autosyncMaxLineLen {
 			return errInvalid(fmt.Sprintf("Line %d is longer than %d characters.", i+1, autosyncMaxLineLen))
 		}
-		whisper.SplitUnits(in.Lines[i], func(string, int) { words++ })
+		whisper.SplitUnits(lyricmarks.Sung(in.Lines[i]), func(string, int) { words++ })
 	}
 	if len(in.Lines) > autosyncMaxLines*2 {
 		return errInvalid(fmt.Sprintf("Lyrics can have at most %d lines.", autosyncMaxLines))
@@ -277,7 +278,11 @@ func (m *Module) autosync(ctx context.Context, a store.LyricsAutosync) ([]LineSu
 		}
 		return nil, err
 	}
-	heard, err := m.transcriber.Transcribe(ctx, src, dir, whisper.Prompt(lines))
+	sung := make([]string, len(lines))
+	for i, l := range lines {
+		sung[i] = lyricmarks.Sung(l)
+	}
+	heard, err := m.transcriber.Transcribe(ctx, src, dir, whisper.Prompt(sung))
 	switch {
 	case errors.Is(err, whisper.ErrUnavailable):
 		return nil, &autosyncFailure{"Automatic syncing is not available right now. Sync by tapping along instead.", err}

@@ -74,7 +74,8 @@ func TestAutosyncFlow(t *testing.T) {
 	a := e.artist()
 	track := e.syncableTrack(a.ArtistID)
 	path := "/api/artist/tracks/" + track.String() + "/lyrics/autosync"
-	body := map[string]any{"lines": []string{" Hello there ", "", "World out there"}}
+	// A [cue] is not sung, so it stays out of the prompt.
+	body := map[string]any{"lines": []string{" Hello there ", "", "World [softly] out there"}}
 
 	if code, _ := e.do(a, "GET", path, nil); code != 404 {
 		t.Fatalf("before any request: %d", code)
@@ -82,8 +83,8 @@ func TestAutosyncFlow(t *testing.T) {
 	if code, _ := e.do(e.artist(), "POST", path, body); code != 404 {
 		t.Errorf("another artist's track: %d", code)
 	}
-	if code, _ := e.do(a, "POST", path, map[string]any{"lines": []string{"", "  ", "!!"}}); code != 422 {
-		t.Errorf("no words: %d", code)
+	if code, _ := e.do(a, "POST", path, map[string]any{"lines": []string{"", "  ", "!!", "[Chorus]"}}); code != 422 {
+		t.Errorf("no sung words: %d", code)
 	}
 	code, got := e.do(a, "POST", path, body)
 	if code != 202 || got["status"] != "queued" {

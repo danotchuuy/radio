@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/danotchuuy/radio/internal/catalog/store"
+	"github.com/danotchuuy/radio/internal/lyricmarks"
 	"github.com/danotchuuy/radio/internal/web"
 )
 
@@ -25,14 +26,16 @@ const (
 )
 
 // LyricLine is one line of a track's lyrics. An empty Text is a gap between
-// verses. TimeMs is when the line starts, from the start of the track.
+// verses, and a Text of only [tags], such as "[Chorus]", labels a section
+// (lyricmarks). TimeMs is when the line starts, from the start of the track;
+// gaps and section labels have none.
 type LyricLine struct {
 	Text   string `json:"text"`
 	TimeMs *int32 `json:"timeMs"`
 }
 
-// Lyrics are a track's lyrics. Synced: every non-empty line has a time, so a
-// player can highlight along.
+// Lyrics are a track's lyrics. Synced: every sung line (not a gap or a
+// section label) has a time, so a player can highlight along.
 type Lyrics struct {
 	Lines  []LyricLine `json:"lines"`
 	Synced bool        `json:"synced"`
@@ -53,7 +56,7 @@ func lyricsFrom(raw []byte) (Lyrics, bool) {
 func synced(lines []LyricLine) bool {
 	some := false
 	for _, l := range lines {
-		if l.Text == "" {
+		if l.Text == "" || lyricmarks.IsSection(l.Text) {
 			continue
 		}
 		if l.TimeMs == nil {
@@ -66,7 +69,7 @@ func synced(lines []LyricLine) bool {
 
 // cleanLyrics checks lines from an artist. Times are optional, but those
 // given must not go backwards or past the end of the track (when its length
-// is known).
+// is known). A section label's time is dropped: it is not sung.
 func cleanLyrics(in []LyricLine, durationMs int32) ([]LyricLine, error) {
 	out := make([]LyricLine, 0, len(in))
 	total := 0
@@ -87,7 +90,7 @@ func cleanLyrics(in []LyricLine, durationMs int32) ([]LyricLine, error) {
 		}
 		total += n
 		line := LyricLine{Text: text}
-		if text != "" && l.TimeMs != nil {
+		if text != "" && l.TimeMs != nil && !lyricmarks.IsSection(text) {
 			t := *l.TimeMs
 			if t < 0 || (durationMs > 0 && t > durationMs+lyricTimeSlackMs) {
 				return nil, invalid(fmt.Sprintf("The time on line %d is outside the track.", i+1))
