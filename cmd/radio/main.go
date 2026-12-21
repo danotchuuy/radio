@@ -45,6 +45,8 @@ func main() {
 func run(log *slog.Logger) error {
 	mode := flag.String("mode", "", "web, worker or all (default: MODE, then all)")
 	reconcile := flag.Bool("reconcile", false, "re-sync memberships and charges from Stripe, then exit (failover step)")
+	storageCORS := flag.Bool("storage-cors", false, "set the bucket CORS policy that browser uploads need, then exit")
+	tokenKey := flag.Bool("token-public-key", false, "print the playback token public key for the edge Worker (TOKEN_PUBLIC_KEY), then exit")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
@@ -88,6 +90,18 @@ func run(log *slog.Logger) error {
 	mediaMod, err := media.New(deps)
 	if err != nil {
 		return fmt.Errorf("media: %w", err)
+	}
+	if *tokenKey {
+		fmt.Println(mediaMod.PublicKeyBase64())
+		return nil
+	}
+	if *storageCORS {
+		origin, err := mediaMod.SetUploadCORS(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("bucket %s now accepts uploads from %s\n", cfg.R2Bucket, origin)
+		return nil
 	}
 	billingMod := billing.New(deps)
 	payoutsMod := payouts.New(deps, billingMod)

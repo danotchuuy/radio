@@ -13,7 +13,7 @@ bucket_name = "replace-with-r2-bucket"   # placeholder: the application's R2_BUC
 
 [vars]
 # Ed25519 public key that verifies playback tokens, standard base64 (32 bytes).
-# The application prints it from media.Module.PublicKeyBase64().
+# Print it with: radio -token-public-key
 TOKEN_PUBLIC_KEY = ""
 # Must equal the application's PUBLIC_BASE_URL (the token's `iss` claim).
 TOKEN_ISSUER = ""
