@@ -1,0 +1,29 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Failed-over state: the ranch serves. Switched to by a commit that changes
+# the Argo CD Application's path from overlays/standby to overlays/active
+# (deploy/failover/failover-to-ranch.sh does it). The database is promoted by
+# the script before this overlay is applied; the manifests do not differ.
+namespace: radio
+
+resources:
+  - ../../base
+
+configMapGenerator:
+  - name: radio-env
+    behavior: merge
+    literals:
+      - SITE_ACTIVE=true
+
+patches:
+  - target: { kind: Deployment, name: radio-web }
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  - target: { kind: Deployment, name: radio-worker }
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1

@@ -1,0 +1,30 @@
+# In-cluster address of the database for the application.
+apiVersion: v1
+kind: Service
+metadata:
+  name: radio-postgres
+  labels:
+    app.kubernetes.io/name: radio-postgres
+spec:
+  selector:
+    app.kubernetes.io/name: radio-postgres
+  ports:
+    - { name: postgres, port: 5432, targetPort: postgres }
+---
+# Reachable from Bristol over the site-to-site link only, so Bristol can be
+# rebuilt as a standby of the ranch during failback. A NodePort is the least
+# assuming choice on k3s; restrict it to the link with the node firewall, or
+# replace it with a LoadBalancer bound to the link address. pg_hba.conf admits
+# only the "replicator" role from PEER_REPLICATION_CIDR on this path.
+apiVersion: v1
+kind: Service
+metadata:
+  name: radio-postgres-link
+  labels:
+    app.kubernetes.io/name: radio-postgres
+spec:
+  type: NodePort
+  selector:
+    app.kubernetes.io/name: radio-postgres
+  ports:
+    - { name: postgres, port: 5432, targetPort: postgres, nodePort: 30432 }

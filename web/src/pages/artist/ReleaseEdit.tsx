@@ -1,0 +1,121 @@
+import { useState, type FormEvent } from 'react'
+import { useNavigate, useParams } from 'react-router'
+import { api } from '../../api/client'
+import type { Release, ReleaseKind } from '../../api/types'
+import { ActionError, ErrorView, Loading, Page, Section } from '../../app/states'
+import { useAction, useQuery } from '../../app/useQuery'
+import { Button, ConfirmDialog, EmptyState, Link, Notice, Progress, useToast } from '../../ui'
+import { ArtistNav, contentTypeOf, IMAGE_ACCEPT, useUpload } from './common'
+import { ReleaseFields, validDate } from './Releases'
+import { TrackManager } from './Tracks'
+
+function Details({ release, onSaved }: { release: Release; onSaved: (r: Release) => void }) {
+  const toast = useToast()
+  const [title, setTitle] = useState(release.title)
+  const [kind, setKind] = useState<ReleaseKind>(release.kind)
+  const [date, setDate] = useState(release.releaseDate?.slice(0, 10) ?? '')
+  const [tried, setTried] = useState(false)
+  const save = useAction(async () => {
+    onSaved(await api.updateRelease(release.id, { title: title.trim(), kind, releaseDate: date || undefined }))
+    toast('Release saved')
+  })
+  return (
+    <Section title="Details">
+      <form
+        className="form"
+        noValidate
+        onSubmit={(e: FormEvent) => {
+          e.preventDefault()
+          setTried(true)
+          if (title.trim() && validDate(date)) void save.run()
+        }}
+      >
+        <ReleaseFields title={title} setTitle={setTitle} kind={kind} setKind={setKind} date={date} setDate={setDate} titleError={tried && !title.trim() ? 'Enter a title.' : null} dateError={tried && !validDate(date) ? 'Use the form YYYY-MM-DD.' : null} />
+        <ActionError error={save.error} />
+        <div className="row">
+          <Button label="Save details" variant="primary" type="submit" loading={save.pending} />
+        </div>
+      </form>
+    </Section>
+  )
+}
+
+function Artwork({ release, onChanged }: { release: Release; onChanged: (artworkUrl: string) => void }) {
+  const up = useUpload(
+    (file) => api.artworkUpload(release.id, { contentType: contentTypeOf(file, 'image/jpeg'), sizeBytes: file.size }),
+    async (link) => onChanged((await api.artworkComplete(release.id, link.key)).artworkUrl),
+  )
+  const busy = up.state.phase === 'uploading' || up.state.phase === 'finishing'
+  return (
+    <Section title="Artwork">
+      <div className="row" style={{ alignItems: 'flex-start', gap: 16 }}>
+        {release.artworkUrl ? <img src={release.artworkUrl} alt="Current artwork" width={120} height={120} style={{ borderRadius: 8, objectFit: 'cover' }} /> : <div className="art-fallback" style={{ width: 120, height: 120, borderRadius: 8 }} aria-hidden="true" />}
+        <div className="stack tight">
+          <label htmlFor="artwork-file">Choose a square image, at least 1400 pixels wide (JPEG, PNG or WebP)</label>
+          <input id="artwork-file" className="file-input" type="file" accept={IMAGE_ACCEPT} disabled={busy} onChange={(e) => { const f = e.target.files?.[0]; if (f) void up.start(f); e.target.value = '' }} />
+          {up.state.phase === 'uploading' ? <Progress label="Uploading artwork" value={up.state.fraction} /> : null}
+          {up.state.phase === 'done' ? <p className="muted" role="status" style={{ margin: 0 }}>Artwork saved.</p> : null}
+          {up.state.phase === 'error' ? <div role="alert"><Notice tone="error" title={up.state.message} /></div> : null}
+        </div>
+      </div>
+    </Section>
+  )
+}
+
+function Danger({ release }: { release: Release }) {
+  const navigate = useNavigate()
+  const toast = useToast()
+  const [open, setOpen] = useState(false)
+  const remove = useAction(async () => {
+    setOpen(false)
+    // A "fresh" route: the API client asks for an emailed confirmation and retries.
+    await api.deleteRelease(release.id)
+    toast('Release withdrawn')
+    navigate('/artist/releases')
+  })
+  const live = release.tracks.filter((t) => t.status === 'live').length
+  return (
+    <Section title="Delete release">
+      <p className="muted" style={{ margin: 0 }}>
+        Deleting withdraws the release{release.tracks.length ? ' and its tracks' : ''} from the site permanently. There is no undo.
+      </p>
+      <ActionError error={remove.error} />
+      <div className="row">
+        <Button label="Delete this release" variant="destructive" loading={remove.pending} onClick={() => setOpen(true)} />
+      </div>
+      <ConfirmDialog
+        open={open}
+        onClose={() => setOpen(false)}
+        title={`Delete “${release.title}”?`}
+        description={`This withdraws the release${live ? ` and its ${live} live ${live === 1 ? 'track' : 'tracks'}` : ''} from the site permanently. It cannot be brought back: you would have to upload everything again. Earnings already recorded are kept. We email you a link to confirm.`}
+        confirmLabel="Delete release"
+        destructive
+        onConfirm={() => void remove.run()}
+      />
+    </Section>
+  )
+}
+
+export function ReleaseEdit() {
+  const { id = '' } = useParams()
+  // There is no owner route for a single release, so it is found in the owner's list
+  // (the public route would hide tracks that are not live).
+  const q = useQuery('my-releases', (signal) => api.myReleases({ limit: 100 }, signal))
+  if (q.data === undefined) return q.error ? <ErrorView error={q.error} retry={q.reload} /> : <Loading />
+  const release = q.data.items.find((r) => r.id === id)
+  if (!release) {
+    return <EmptyState title="Release not found" description="It may have been deleted, or it belongs to another artist." actions={<Button label="Your music" href="/artist/releases" />} />
+  }
+  const replace = (next: Release) => q.setData((d) => (d ? { ...d, items: d.items.map((r) => (r.id === next.id ? next : r)) } : d))
+  return (
+    <Page title={release.title} intro={<Link to={`/releases/${release.id}`}>View public page</Link>}>
+      <ArtistNav />
+      <Section title="Tracks">
+        <TrackManager tracks={release.tracks} releaseId={release.id} onTracks={(update) => replace({ ...release, tracks: update(release.tracks) })} />
+      </Section>
+      <Details key={release.id} release={release} onSaved={(r) => replace({ ...r, tracks: r.tracks ?? release.tracks })} />
+      <Artwork release={release} onChanged={(artworkUrl) => replace({ ...release, artworkUrl })} />
+      <Danger release={release} />
+    </Page>
+  )
+}

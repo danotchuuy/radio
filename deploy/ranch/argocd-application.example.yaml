@@ -1,0 +1,32 @@
+# Example Argo CD Application for the ranch. Copy it into the argocd
+# repository and fill in repoURL. The one line the failover changes is
+# `path`: overlays/standby in normal operation, overlays/active after a
+# failover (see deploy/failover/RUNBOOK.md, "Why a path switch").
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: radio-ranch
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://git.example/OWNER/radio.git
+    targetRevision: main
+    path: deploy/ranch/overlays/standby
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: radio
+  syncPolicy:
+    automated:
+      # Self-heal stays on: replicas and SITE_ACTIVE are whatever Git says,
+      # so a manual `kubectl scale` is reverted. That is intended; the
+      # switch is made in Git.
+      selfHeal: true
+      # Off, so removing a manifest by mistake cannot delete the database
+      # StatefulSet or its volume claim.
+      prune: false
+    syncOptions:
+      - CreateNamespace=true
+      - ApplyOutOfSyncOnly=true

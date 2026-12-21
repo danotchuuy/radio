@@ -1,0 +1,228 @@
+// Command radio is the whole application: one binary that serves the web
+// application, runs background jobs, or both, selected by -mode.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+
+	"github.com/danotchuuy/radio/internal/accounts"
+	"github.com/danotchuuy/radio/internal/app"
+	"github.com/danotchuuy/radio/internal/billing"
+	"github.com/danotchuuy/radio/internal/catalog"
+	"github.com/danotchuuy/radio/internal/config"
+	"github.com/danotchuuy/radio/internal/db"
+	"github.com/danotchuuy/radio/internal/mail"
+	"github.com/danotchuuy/radio/internal/media"
+	"github.com/danotchuuy/radio/internal/moderation"
+	"github.com/danotchuuy/radio/internal/payouts"
+	"github.com/danotchuuy/radio/internal/web"
+)
+
+var version = "dev"
+
+func main() {
+	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	if err := run(log); err != nil {
+		log.Error("exit", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(log *slog.Logger) error {
+	mode := flag.String("mode", "", "web, worker or all (default: MODE, then all)")
+	reconcile := flag.Bool("reconcile", false, "re-sync memberships and charges from Stripe, then exit (failover step)")
+	showVersion := flag.Bool("version", false, "print the version and exit")
+	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return nil
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if *mode != "" {
+		cfg.Mode = *mode
+		if !cfg.RunsWeb() && !cfg.RunsWorker() {
+			return fmt.Errorf("-mode must be web, worker or all, got %q", *mode)
+		}
+	}
+	web.FreshWindow = cfg.FreshConfirmWindow
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := db.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	defer pool.Close()
+	if err := db.Migrate(ctx, pool); err != nil {
+		return err
+	}
+
+	deps := &app.Deps{Cfg: cfg, Pool: pool, Log: log}
+
+	mailMod, err := mail.New(deps)
+	if err != nil {
+		return fmt.Errorf("mail: %w", err)
+	}
+	accountsMod := accounts.New(deps)
+	catalogMod := catalog.New(deps)
+	moderationMod := moderation.New(deps)
+	mediaMod, err := media.New(deps)
+	if err != nil {
+		return fmt.Errorf("media: %w", err)
+	}
+	billingMod := billing.New(deps)
+	payoutsMod := payouts.New(deps, billingMod)
+
+	// Cross-module wiring. Each package defines the small interface it needs;
+	// this is the only place that knows who implements it.
+	notices := &notifier{cfg: cfg, pool: pool, send: mailMod.Sender(), log: log, currency: billingMod.MembershipPrice}
+	accountsMod.SetSender(mailMod.Sender())
+	accountsMod.SetPriceLookup(billingMod.MembershipPrice)
+	accountsMod.SetDeletionHook(billingMod.CancelMembershipForUser)
+	billingMod.SetNotifier(notices)
+	payoutsMod.SetNotifier(notices)
+	payoutsMod.SetFeeBackfiller(billingMod)
+
+	modules := []app.Module{mailMod, accountsMod, catalogMod, moderationMod, mediaMod, billingMod, payoutsMod}
+
+	workers := river.NewWorkers()
+	var periodic []*river.PeriodicJob
+	for _, m := range modules {
+		m.Workers(workers)
+		periodic = append(periodic, m.Periodic()...)
+	}
+
+	// A web-only process still needs a client to enqueue jobs; it just
+	// declares no queues, so it never works them.
+	rcfg := &river.Config{Workers: workers, Logger: log}
+	if cfg.RunsWorker() {
+		rcfg.Queues = map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: 4}}
+		rcfg.PeriodicJobs = periodic
+	}
+	client, err := river.NewClient[pgx.Tx](riverpgxv5.New(pool), rcfg)
+	if err != nil {
+		return fmt.Errorf("river: %w", err)
+	}
+	deps.River = client
+
+	if *reconcile {
+		res, err := billingMod.Reconcile(ctx, 0)
+		if err != nil {
+			return fmt.Errorf("reconcile: %w", err)
+		}
+		log.Info("reconcile finished", "result", res)
+		return nil
+	}
+
+	if cfg.RunsWorker() {
+		if err := client.Start(ctx); err != nil {
+			return fmt.Errorf("river start: %w", err)
+		}
+	}
+
+	var srv *http.Server
+	errc := make(chan error, 1)
+	if cfg.RunsWeb() {
+		handler, err := newHandler(deps, accountsMod, modules)
+		if err != nil {
+			return err
+		}
+		srv = &http.Server{
+			Addr:              cfg.ListenAddr,
+			Handler:           handler,
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       2 * time.Minute,
+		}
+		go func() {
+			if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errc <- err
+			}
+		}()
+	}
+	log.Info("started", "version", version, "mode", cfg.Mode, "active", cfg.SiteActive, "addr", cfg.ListenAddr)
+
+	select {
+	case <-ctx.Done():
+	case err := <-errc:
+		return err
+	}
+
+	shutdown, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if srv != nil {
+		_ = srv.Shutdown(shutdown)
+	}
+	if cfg.RunsWorker() {
+		_ = client.Stop(shutdown)
+	}
+	return nil
+}
+
+func newHandler(d *app.Deps, acc *accounts.Module, modules []app.Module) (http.Handler, error) {
+	mux := http.NewServeMux()
+	for _, m := range modules {
+		m.Routes(mux)
+	}
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		defer cancel()
+		if err := d.Pool.Ping(ctx); err != nil {
+			web.WriteJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "active": d.Cfg.SiteActive})
+			return
+		}
+		web.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "active": d.Cfg.SiteActive})
+	})
+	// Unknown API paths are JSON 404s, never the single-page app.
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { web.WriteError(w, web.ErrNotFound) })
+
+	spa, err := newSPA()
+	if err != nil {
+		return nil, err
+	}
+	mux.Handle("/", spa)
+
+	return clientIP(d.Cfg.ClientIPHeader, securityHeaders(acc.Middleware(mux))), nil
+}
+
+// clientIP replaces RemoteAddr with the address in a trusted proxy header, so
+// every per-IP rate limit sees the visitor and not the tunnel.
+func clientIP(header string, next http.Handler) http.Handler {
+	if header == "" {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ip := net.ParseIP(r.Header.Get(header)); ip != nil {
+			r.RemoteAddr = net.JoinHostPort(ip.String(), "0")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		next.ServeHTTP(w, r)
+	})
+}

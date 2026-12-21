@@ -1,0 +1,368 @@
+import { isApiError, type Api } from '../api/client'
+import type { Track, User } from '../api/types'
+import { attachHls, PlaybackUnsupportedError, type HlsFatalReason, type HlsHandle } from './hls'
+import { PlaySession } from './session'
+
+export type PlayerNotice =
+  | { kind: 'join'; message: string }
+  | { kind: 'login'; message: string }
+  | { kind: 'unsupported'; message: string }
+  | { kind: 'error'; message: string }
+
+export type PlayerState = {
+  queue: Track[]
+  index: number
+  current: Track | null
+  status: 'idle' | 'loading' | 'playing' | 'paused' | 'error'
+  /** `full` is a member stream; `preview` is the public 30-second clip. */
+  mode: 'full' | 'preview' | null
+  positionMs: number
+  durationMs: number
+  volume: number
+  muted: boolean
+  notice: PlayerNotice | null
+}
+
+const initial: PlayerState = {
+  queue: [],
+  index: -1,
+  current: null,
+  status: 'idle',
+  mode: null,
+  positionMs: 0,
+  durationMs: 0,
+  volume: 1,
+  muted: false,
+  notice: null,
+}
+
+const PREVIEW_JOIN = 'This is a 30-second preview. Join to hear the whole track and send your fee to the artists you play.'
+const PREVIEW_LOGIN = 'This is a 30-second preview. Log in or join to hear the whole track.'
+const VOLUME_KEY = 'radio.volume'
+
+export type PlayerDeps = {
+  api: Pick<Api, 'play' | 'heartbeat' | 'endSession'>
+  getUser: () => User | null
+  createAudio?: () => HTMLAudioElement
+  attach?: typeof attachHls
+}
+
+/**
+ * The player: one audio element, a queue, and at most one server play session. It lives
+ * outside React so that navigation never interrupts the music.
+ */
+export class PlayerController {
+  private state: PlayerState = initial
+  private listeners = new Set<() => void>()
+  private audio: HTMLAudioElement | null = null
+  private hls: HlsHandle | null = null
+  private session: PlaySession | null = null
+  /** Bumped on every track change; async steps check it to drop stale results. */
+  private generation = 0
+  private regrants = 0
+
+  constructor(private readonly deps: PlayerDeps) {
+    const saved = Number(globalThis.localStorage?.getItem(VOLUME_KEY))
+    if (Number.isFinite(saved) && saved > 0 && saved <= 1) this.state = { ...initial, volume: saved }
+  }
+
+  subscribe = (fn: () => void): (() => void) => {
+    this.listeners.add(fn)
+    return () => this.listeners.delete(fn)
+  }
+
+  getState = (): PlayerState => this.state
+
+  private set(patch: Partial<PlayerState>): void {
+    this.state = { ...this.state, ...patch }
+    for (const fn of this.listeners) fn()
+  }
+
+  private el(): HTMLAudioElement {
+    if (this.audio) return this.audio
+    const a = (this.deps.createAudio ?? (() => new Audio()))()
+    a.preload = 'auto'
+    a.volume = this.state.volume
+    a.addEventListener('playing', () => {
+      this.session?.setPlaying(true)
+      this.set({ status: 'playing' })
+    })
+    a.addEventListener('pause', () => {
+      this.session?.setPlaying(false)
+      if (this.state.status === 'playing') this.set({ status: 'paused' })
+    })
+    // Buffering: the element is not paused, but no sound is coming out, so the clock stops.
+    a.addEventListener('waiting', () => this.session?.setPlaying(false))
+    a.addEventListener('stalled', () => this.session?.setPlaying(false))
+    a.addEventListener('timeupdate', () => this.set({ positionMs: Math.round(a.currentTime * 1000) }))
+    a.addEventListener('durationchange', () => {
+      if (Number.isFinite(a.duration)) this.set({ durationMs: Math.round(a.duration * 1000) })
+    })
+    a.addEventListener('ended', () => {
+      this.session?.setPlaying(false)
+      void this.onEnded()
+    })
+    a.addEventListener('error', () => {
+      // hls.js reports its own errors; this covers the plain preview file.
+      if (this.state.mode === 'preview' && this.state.status !== 'idle') {
+        this.set({ status: 'error', notice: { kind: 'error', message: 'The preview could not be loaded.' } })
+      }
+    })
+    this.audio = a
+    return a
+  }
+
+  /** Replaces the queue and starts playing `tracks[index]`. */
+  playQueue(tracks: Track[], index = 0): Promise<void> {
+    this.set({ queue: tracks })
+    return this.playAt(index)
+  }
+
+  enqueue(tracks: Track[]): void {
+    const queue = [...this.state.queue, ...tracks]
+    this.set({ queue })
+    if (this.state.index < 0 && queue.length) void this.playAt(0)
+  }
+
+  removeFromQueue(index: number): void {
+    const { queue, index: cur } = this.state
+    if (index === cur || index < 0 || index >= queue.length) return
+    this.set({ queue: queue.filter((_, i) => i !== index), index: index < cur ? cur - 1 : cur })
+  }
+
+  async playAt(index: number, startAtMs = 0): Promise<void> {
+    const track = this.state.queue[index]
+    if (!track) return
+    const gen = ++this.generation
+    if (startAtMs === 0) this.regrants = 0
+    this.teardown()
+    const audio = this.el()
+    this.set({
+      index,
+      current: track,
+      status: 'loading',
+      mode: null,
+      positionMs: startAtMs,
+      durationMs: track.durationMs,
+      notice: null,
+    })
+
+    const user = this.deps.getUser()
+    if (user?.membership?.active) {
+      try {
+        const grant = await this.deps.api.play(track.id, { device: 'web' })
+        if (gen !== this.generation) {
+          // The listener moved on while the grant was in flight: close the unused session.
+          void this.deps.api.endSession(grant.sessionId).catch(() => undefined)
+          return
+        }
+        const session = new PlaySession(this.deps.api, grant, {
+          position: () => ({ positionMs: Math.round(audio.currentTime * 1000), segment: this.hls?.segment() ?? -1 }),
+          onRejected: (e) => this.onSessionRejected(gen, e),
+        })
+        this.session = session
+        const handle = await (this.deps.attach ?? attachHls)(
+          audio,
+          grant.playlistUrl,
+          () => session.token,
+          { onFatal: (reason, detail) => this.onHlsFatal(gen, reason, detail) },
+          startAtMs / 1000,
+        )
+        if (gen !== this.generation) {
+          handle.destroy()
+          return
+        }
+        this.hls = handle
+        this.set({ mode: 'full' })
+        await this.start(audio, gen)
+        return
+      } catch (e) {
+        if (gen !== this.generation) return
+        this.teardown()
+        if (e instanceof PlaybackUnsupportedError) {
+          this.set({ status: 'error', notice: { kind: 'unsupported', message: e.message } })
+          return
+        }
+        if (isApiError(e, 'membership_required')) return this.playPreview(track, gen, { kind: 'join', message: PREVIEW_JOIN })
+        if (isApiError(e, 'unauthenticated')) return this.playPreview(track, gen, { kind: 'login', message: PREVIEW_LOGIN })
+        if (isApiError(e, 'rate_limited')) {
+          this.set({ status: 'error', notice: { kind: 'error', message: 'Your account is already playing on another device. Stop it there, wait a moment, then press play here.' } })
+          return
+        }
+        const message = e instanceof Error ? e.message : 'Playback failed.'
+        this.set({ status: 'error', notice: { kind: 'error', message } })
+        return
+      }
+    }
+    return this.playPreview(track, gen, user ? { kind: 'join', message: PREVIEW_JOIN } : { kind: 'login', message: PREVIEW_LOGIN })
+  }
+
+  private async playPreview(track: Track, gen: number, notice: PlayerNotice): Promise<void> {
+    if (!track.previewUrl) {
+      this.set({ status: 'error', mode: 'preview', notice: { ...notice, message: `No preview is available for this track. ${notice.kind === 'login' ? 'Log in or join' : 'Join'} to hear it.` } })
+      return
+    }
+    const audio = this.el()
+    audio.src = track.previewUrl
+    this.set({ mode: 'preview', notice, durationMs: 0 })
+    await this.start(audio, gen)
+  }
+
+  private async start(audio: HTMLAudioElement, gen: number): Promise<void> {
+    try {
+      await audio.play()
+    } catch (e) {
+      if (gen !== this.generation) return
+      // Autoplay was blocked or the load was interrupted: leave it ready for a press of play.
+      if (e instanceof DOMException && e.name === 'NotAllowedError') this.set({ status: 'paused' })
+      else if (!(e instanceof DOMException && e.name === 'AbortError')) this.set({ status: 'paused' })
+    }
+  }
+
+  private onSessionRejected(gen: number, e: unknown): void {
+    if (gen !== this.generation) return
+    const track = this.state.current
+    this.teardown()
+    if (isApiError(e, 'membership_required')) {
+      this.set({ status: 'error', notice: { kind: 'join', message: 'Your membership is not active, so playback stopped. Join again to keep listening.' } })
+    } else if (isApiError(e, 'unauthenticated')) {
+      this.set({ status: 'error', notice: { kind: 'login', message: 'You have been signed out, so playback stopped. Log in to keep listening.' } })
+    } else if (isApiError(e, 'not_found')) {
+      // The track stopped being playable (withdrawn or taken down): say so and move on.
+      const title = track?.title ?? 'That track'
+      if (this.state.index + 1 < this.state.queue.length) {
+        // playAt clears the notice before its first await, so set this one straight after.
+        void this.playAt(this.state.index + 1)
+        this.set({ notice: { kind: 'error', message: `“${title}” is no longer available, so it was skipped.` } })
+      } else {
+        this.set({ status: 'error', notice: { kind: 'error', message: `“${title}” is no longer available.` } })
+      }
+    } else if (track && this.regrants < 1) {
+      // The session has ended on the server (409, for example after a long pause or a
+      // failover): start a new one and carry on from the same place.
+      this.regrants++
+      void this.playAt(this.state.index, this.state.positionMs)
+    } else {
+      this.set({ status: 'error', notice: { kind: 'error', message: 'Playback stopped. Press play to try again.' } })
+    }
+  }
+
+  private onHlsFatal(gen: number, reason: HlsFatalReason, detail: string): void {
+    if (gen !== this.generation) return
+    if (reason === 'auth' && this.regrants < 1) {
+      // The edge answered 401 (most likely the token expired while paused): start a new play
+      // session, once, and resume from the same place.
+      this.regrants++
+      void this.playAt(this.state.index, this.state.positionMs)
+      return
+    }
+    this.teardown()
+    const message =
+      reason === 'network'
+        ? 'The connection dropped and the track could not continue. Press play to try again.'
+        : reason === 'busy'
+          ? 'Playback was slowed down because too much was requested at once. Wait a moment, then press play.'
+        : `This track could not be played (${detail}).`
+    this.set({ status: 'error', notice: { kind: 'error', message } })
+  }
+
+  private async onEnded(): Promise<void> {
+    if (this.state.index + 1 < this.state.queue.length) return this.playAt(this.state.index + 1)
+    this.teardown()
+    this.set({ status: 'idle', positionMs: 0 })
+  }
+
+  /** Stops loading, ends the server session and releases the stream. Keeps the queue. */
+  private teardown(opts: { keepalive?: boolean } = {}): void {
+    const session = this.session
+    this.session = null
+    if (session) void session.end(opts)
+    this.hls?.destroy()
+    this.hls = null
+    if (this.audio) {
+      this.audio.pause()
+      this.audio.removeAttribute('src')
+      this.audio.load()
+    }
+  }
+
+  toggle(): void {
+    const { status, index, queue } = this.state
+    if (status === 'playing' || status === 'loading') return this.pause()
+    if (status === 'paused' && this.audio) {
+      void this.start(this.audio, this.generation)
+      return
+    }
+    // After an error or the end of the queue, play the current (or first) track again.
+    if (queue.length) void this.playAt(index >= 0 ? index : 0)
+  }
+
+  pause(): void {
+    this.audio?.pause()
+    if (this.state.status === 'loading') this.set({ status: 'paused' })
+  }
+
+  next(): void {
+    if (this.state.index + 1 < this.state.queue.length) void this.playAt(this.state.index + 1)
+  }
+
+  /** Like most players: restarts the track unless it has only just begun. */
+  previous(): void {
+    if (this.state.positionMs > 3000 || this.state.index <= 0) this.seek(0)
+    else void this.playAt(this.state.index - 1)
+  }
+
+  seek(ms: number): void {
+    if (!this.audio || this.state.status === 'idle') return
+    const max = this.state.durationMs || Number.MAX_SAFE_INTEGER
+    const to = Math.min(Math.max(0, ms), max)
+    this.audio.currentTime = to / 1000
+    this.set({ positionMs: to })
+  }
+
+  seekBy(deltaMs: number): void {
+    this.seek(this.state.positionMs + deltaMs)
+  }
+
+  setVolume(volume: number): void {
+    const v = Math.min(1, Math.max(0, volume))
+    if (this.audio) {
+      this.audio.volume = v
+      this.audio.muted = false
+    }
+    this.set({ volume: v, muted: false })
+    try {
+      globalThis.localStorage?.setItem(VOLUME_KEY, String(v))
+    } catch {
+      // Private mode: the volume is simply not remembered.
+    }
+  }
+
+  toggleMute(): void {
+    const muted = !this.state.muted
+    if (this.audio) this.audio.muted = muted
+    this.set({ muted })
+  }
+
+  /** Stops playback and clears the queue (used on sign-out and account deletion). */
+  stop(): void {
+    this.generation++
+    this.teardown()
+    this.set({ ...initial, volume: this.state.volume, muted: this.state.muted })
+  }
+
+  dismissNotice(): void {
+    this.set({ notice: null })
+  }
+
+  /**
+   * Page is going away: end the session with a request that outlives the page. `fetch` with
+   * `keepalive` is used instead of `sendBeacon` because a beacon cannot carry the
+   * `X-Requested-With` header the API requires on writes.
+   */
+  handlePageHide(): void {
+    const session = this.session
+    this.session = null
+    if (session) void session.end({ keepalive: true })
+  }
+}

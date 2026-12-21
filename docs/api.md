@@ -1,0 +1,218 @@
+# HTTP API
+
+All routes are under `/api`, speak JSON, and use the session cookie `radio_session`
+(HttpOnly, SameSite=Lax). State-changing requests must send the header `X-Requested-With: radio`
+(CSRF guard). Ids are UUID strings. Times are RFC 3339 UTC. Money is integer cents.
+Months are `YYYY-MM`.
+
+Errors: `{"error":{"code":"...","message":"..."}}` with status 400, 401 `unauthenticated`,
+402 `membership_required`, 403 `forbidden` or `confirmation_required`, 404 `not_found`, 409 `conflict`, 422 `invalid`, 429 `rate_limited`.
+
+Lists return `{"items":[...],"next":"cursor-or-empty"}` and accept `?cursor=&limit=`.
+
+Guards: **public**, **user** (signed in), **member** (active membership), **artist**, **admin**.
+
+## Site, sign-in and accounts — `internal/accounts`, `internal/mail`
+
+No passwords exist. An account is one verified email address. People sign in with a one-time
+emailed link, or with Google or Discord when configured. The first sign-in by a new verified
+address creates the account.
+
+| Route | Guard | Body → Response |
+| --- | --- | --- |
+| `GET /api/site` | public | → `Site` (includes `signInMethods`) |
+| `GET /api/site/brand/{file}` | public | logo, icon, link-preview image from `BRAND_ASSETS_DIR` |
+| `POST /api/auth/email/start` | public | `{email,next?}` → 202 always (never reveals whether the address has an account) |
+| `POST /api/auth/email/finish` | public | `{token}` → `{me: Me, purpose, next}` (sets the cookie for `sign_in`) |
+| `GET /api/auth/oauth/{provider}/start` | public | `?next=&link=1` → 302 to Google or Discord; 404 when not configured |
+| `GET /api/auth/oauth/{provider}/callback` | public | → 302 to `next`, or to `/auth/error?code=...` |
+| `POST /api/auth/logout` | user | → 204 |
+| `POST /api/auth/confirm/start` | user | → 202; emails a link that marks this session freshly confirmed |
+| `GET /api/me` | public | → `Me` (`user:null` when signed out) |
+| `PATCH /api/me` | user | `{displayName?}` → `Me` |
+| `DELETE /api/me` | user, fresh | → 204 (cancels the membership, removes personal data, keeps ledger rows) |
+| `POST /api/me/email` | user, fresh | `{newEmail}` → 202; sends a link to both the old and the new address |
+| `GET /api/me/identities` | user | → `{items: Identity[]}` |
+| `DELETE /api/me/identities/{provider}` | user | → 204; 409 `conflict` when it is the last one |
+| `GET /api/me/sessions` | user | → `{items: Session[]}` |
+| `DELETE /api/me/sessions/{id}` | user | → 204 |
+| `POST /api/artist` | user | `{name,slug,acceptTerms:true}` → `ArtistProfile` (creates the artist role) |
+| `GET /api/artist` | artist | → `ArtistProfile` |
+| `PATCH /api/artist` | artist | `{name?,bio?,links?}` → `ArtistProfile` |
+| `GET /api/admin/audit` | admin | list of `AuditEntry` |
+| `POST /api/ses/notifications` | public | SNS-signed bounce and complaint notifications; no CSRF header |
+
+Emailed links point at the single-page app, `PUBLIC_BASE_URL/auth/link?token=...`, which posts
+the token to `POST /api/auth/email/finish`. A GET never consumes a token, so mail scanners that
+prefetch links cannot use it up. `purpose` in the response is `sign_in`, `confirm`,
+`email_change_old` or `email_change_new`; an email change takes effect once both of its links
+have been used (the response for the first carries `pending: true`).
+
+Routes marked **fresh** return 403 `confirmation_required` unless this session used a `confirm`
+link within the last few minutes. The front end then calls `POST /api/auth/confirm/start`, tells
+the person to check their email, and retries after the link is opened.
+
+`POST /api/auth/email/finish` returns 422 `invalid` for an unknown, used or expired token.
+`POST /api/auth/confirm/start` accepts an optional `{next}`. Provider failures redirect to
+`/auth/error?code=` with one of `invalid_state`, `provider_denied`, `provider_error`,
+`email_unverified`, `conflict`, `unauthenticated`, `server_error`. A new account made by email link
+has an empty display name; the front end prompts for one.
+
+Linking: `GET /api/auth/oauth/{provider}/start?link=1` while signed in attaches that provider to
+the current account. A provider sign-in is accepted only when the provider reports the email as
+verified; it attaches to the account with that address or creates one.
+
+```ts
+type Site = { name: string; tagline: string; baseUrl: string; supportEmail: string;
+  copyrightEmail: string; legalEntityName: string; accentColor: string;
+  logoUrl: string; iconUrl: string; mediaBaseUrl: string; termsVersion: string;
+  signInMethods: ('email'|'google'|'discord')[]; minimumAge: number;
+  membershipPriceCents: number | null; currency: string }
+type Me = { user: null | { id: string; email: string; displayName: string; isAdmin: boolean;
+  artistId: string | null; membership: Membership | null; freshUntil: string | null } }
+type Membership = { status: 'incomplete'|'active'|'past_due'|'canceled'; active: boolean;
+  currentPeriodEnd: string | null; cancelAtPeriodEnd: boolean }
+type Identity = { provider: 'email'|'google'|'discord'; linkedAt: string }
+type Session = { id: string; device: string; createdAt: string; lastUsedAt: string; current: boolean }
+type ArtistProfile = { id: string; slug: string; name: string; bio: string;
+  links: {label: string; url: string}[]; imageUrl: string | null; termsAcceptedAt: string | null;
+  stripeConnected: boolean; payoutsEnabled: boolean; payoutsPaused: boolean }
+type AuditEntry = { id: number; actor: string; actorUserId: string | null; action: string;
+  subjectType: string; subjectId: string; details: object; createdAt: string }
+```
+
+## Catalog — `internal/catalog`
+
+| Route | Guard | Body → Response |
+| --- | --- | --- |
+| `GET /api/artists` | public | `?q=` → list of `ArtistCard` |
+| `GET /api/artists/{slug}` | public | → `ArtistPage` |
+| `GET /api/releases/{id}` | public | → `Release` |
+| `GET /api/tracks/{id}` | public | → `Track` |
+| `GET /api/browse/recent` | public | list of `Release` |
+| `GET /api/artist/releases` | artist | list of `Release` (own, including non-live tracks) |
+| `POST /api/artist/releases` | artist | `{title,kind,releaseDate?}` → `Release` |
+| `PATCH /api/artist/releases/{id}` | artist | `{title?,kind?,releaseDate?}` → `Release` |
+| `DELETE /api/artist/releases/{id}` | artist, fresh | → 204 |
+| `GET /api/artist/tracks` | artist | list of `Track` (own, every status, including tracks with no release) |
+| `GET /api/artist/tracks/{id}` | artist | → `Track` (own, any status; used to poll conversion) |
+| `POST /api/artist/tracks` | artist | `{title,releaseId?,position?,credits?}` → `Track` (status `pending_upload`) |
+| `PATCH /api/artist/tracks/{id}` | artist | `{title?,releaseId?,position?,credits?}` → `Track` |
+| `DELETE /api/artist/tracks/{id}` | artist, fresh when the track is live | → 204 |
+
+```ts
+type ArtistCard = { id: string; slug: string; name: string; imageUrl: string | null }
+type ArtistPage = ArtistCard & { bio: string; links: {label: string; url: string}[]; releases: Release[];
+  tracks: Track[] }  // tracks: live tracks that are in no release
+type Release = { id: string; artist: ArtistCard; title: string; kind: 'album'|'ep'|'single';
+  artworkUrl: string | null; releaseDate: string | null; tracks: Track[] }
+type Track = { id: string; artist: ArtistCard; releaseId: string | null; title: string; position: number;
+  durationMs: number; credits: {role: string; name: string}[];
+  status: 'pending_upload'|'processing'|'live'|'failed'|'taken_down';
+  previewUrl: string | null; artworkUrl: string | null }
+```
+Public routes return only `live` tracks. Deleting a track or release withdraws it (`deleted_at`): the row
+is kept for the ledger and hidden from every route.
+
+## Media — `internal/media`
+
+| Route | Guard | Body → Response |
+| --- | --- | --- |
+| `POST /api/artist/tracks/{id}/upload` | artist | `{contentType,sizeBytes}` → `{uploadUrl,method:'PUT',headers,expiresAt}` one-time R2 link |
+| `POST /api/artist/tracks/{id}/upload/complete` | artist | → `Track` (status `processing`; conversion job enqueued) |
+| `POST /api/artist/releases/{id}/artwork` | artist | `{contentType,sizeBytes}` → upload link as above, plus `key` |
+| `POST /api/artist/releases/{id}/artwork/complete` | artist | `{key}` → `{artworkUrl}` |
+| `POST /api/artist/image` | artist | `{contentType,sizeBytes}` → upload link as above, plus `key` |
+| `POST /api/artist/image/complete` | artist | `{key}` → `{imageUrl}` |
+| `POST /api/play/{trackId}` | member | `{device?}` → `PlayGrant` |
+| `POST /api/play/sessions/{id}/heartbeat` | member | `{positionMs,segment}` → `{token?,expiresAt?}` (new token when near expiry) |
+| `POST /api/play/sessions/{id}/end` | member | → 204 |
+
+```ts
+type PlayGrant = { sessionId: string; playlistUrl: string; token: string; expiresAt: string;
+  heartbeatSeconds: number }
+```
+Uploads: the PUT must send every header in `headers` and a body of exactly `sizeBytes`; the link lasts
+15 minutes. Upload routes answer 503 when storage is not configured, 404 for a withdrawn track and
+409 for a taken-down one.
+
+Play sessions: heartbeat or end on another person's session is 404; a heartbeat on an ended session
+is 409; 404 from a heartbeat means the track stopped being playable; 429 means too many simultaneous
+sessions. The player must call `end` when it skips or stops, and start a new session to replay a track.
+Edge Worker statuses: 401 missing or bad token, 403 token for another track, 429 with `Retry-After`.
+
+The player loads `playlistUrl` with hls.js and sends `Authorization: Bearer <token>` on every
+playlist, key and segment request to the edge Worker. It posts a heartbeat every
+`heartbeatSeconds` while audio is actually playing. The server derives listening time from
+heartbeat arrival times, not from `positionMs`.
+
+Edge Worker (`MEDIA_BASE_URL`): `GET /hls/{trackId}/index.m3u8`, `/hls/{trackId}/key`,
+`/hls/{trackId}/{segment}` need a token; `GET /previews/{trackId}.mp3` and `GET /art/{key}` are public.
+Token: compact Ed25519 JWT (`alg: EdDSA`) with claims `iss` (PUBLIC_BASE_URL), `sub` (user id),
+`sid` (play session id), `trk` (track id), `exp`, `iat`.
+
+## Billing — `internal/billing`
+
+| Route | Guard | Body → Response |
+| --- | --- | --- |
+| `POST /api/billing/checkout` | user | → `{url}` Stripe Checkout for the membership |
+| `POST /api/billing/portal` | user | → `{url}` Stripe customer portal |
+| `POST /api/artist/connect` | artist | → `{url}` Stripe Connect Express onboarding link |
+| `GET /api/artist/connect` | artist | → `{connected,payoutsEnabled,detailsSubmitted}` |
+| `POST /api/stripe/webhook` | public | Stripe-signed; no CSRF header |
+| `POST /api/admin/billing/reconcile` | admin | → 202 `{"queued":true}` (re-sync memberships and charges from Stripe; the failover step) |
+
+Billing routes return 503 `billing_unconfigured` when no Stripe key is set, and checkout returns 409
+`conflict` when the membership is already active. Stripe sends people back to these front-end paths:
+`/membership?checkout=success`, `/membership?checkout=cancelled`, `/membership` (portal),
+`/artist/payouts?connect=return` and `/artist/payouts?connect=refresh`.
+
+## Payouts and reports — `internal/payouts`
+
+| Route | Guard | Body → Response |
+| --- | --- | --- |
+| `GET /api/me/allocations` | user | `?month=` → `MemberMonth` ("where my fee went") |
+| `GET /api/artist/dashboard` | artist | `?month=` → `ArtistDashboard` |
+| `GET /api/artist/payouts` | artist | list of `Payout` |
+| `GET /api/admin/months` | admin | list of `{month,closedAt,summary}` |
+| `POST /api/admin/months/{month}/run` | admin | → 202 (enqueue the payout run for a past month) |
+| `GET /api/admin/payouts` | admin | `?status=&month=` → list of `AdminPayout`, newest first |
+| `POST /api/admin/payouts/{id}/resolve` | admin | `{outcome:'paid'|'failed',transferId?}` → `Payout` (settles a transfer whose outcome is unknown; `paid` needs `transferId`) |
+| `GET /api/admin/flags` | admin | `?status=` → list of `FraudFlag` |
+| `POST /api/admin/flags/{id}/resolve` | admin | `{outcome:'cleared'|'confirmed'}` → `FraudFlag` |
+
+```ts
+type MemberMonth = { month: string; closed: boolean; feeCents: number; processingCents: number;
+  siteShareCents: number; distributedCents: number;
+  artists: { artist: ArtistCard; seconds: number; amountCents: number }[] }
+type ArtistDashboard = { month: string; closed: boolean; plays: number; listeners: number;
+  seconds: number; earnedCents: number; heldCents: number; balanceCents: number;
+  tracks: { trackId: string; title: string; plays: number; seconds: number }[];
+  history: { month: string; earnedCents: number; listeners: number }[] }
+type Payout = { id: string; month: string; amountCents: number; status: 'pending'|'paid'|'failed'; paidAt: string | null }
+type AdminPayout = Payout & { artist: ArtistCard; needsReview: boolean; failureReason: string | null;
+  stripeTransferId: string | null; createdAt: string }  // needsReview: pending for over 20 hours
+type FraudFlag = { id: string; month: string; userId: string | null; artist: ArtistCard | null;
+  reason: string; details: object; status: 'open'|'cleared'|'confirmed'; createdAt: string }
+```
+
+## Moderation — `internal/moderation`
+
+| Route | Guard | Body → Response |
+| --- | --- | --- |
+| `POST /api/takedowns` | public | `{trackId,claimantName,claimantEmail,noticeText,swornStatement:true}` → 202 |
+| `GET /api/admin/takedowns` | admin | `?status=` → list of `Takedown` |
+| `POST /api/admin/takedowns/{id}/action` | admin | `{action:'remove'|'reject'|'restore',note}` → `Takedown` |
+| `GET /api/artist/takedowns` | artist | list of `Takedown` against own tracks |
+| `POST /api/artist/takedowns/{id}/counter-notice` | artist | `{text}` → `Takedown` |
+
+```ts
+type Takedown = { id: string; track: Track; claimantName: string; noticeText: string; receivedAt: string;
+  status: 'received'|'removed'|'rejected'|'counter_noticed'|'restored'; actionNote: string;
+  counterNotice: string | null }
+```
+
+## Other
+
+`GET /healthz` → 200 `{"ok":true,"active":<SITE_ACTIVE>}` when the database answers.
+Every other path serves the embedded single-page app.

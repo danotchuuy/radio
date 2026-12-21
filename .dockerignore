@@ -1,0 +1,20 @@
+# Keep the build context to what the Dockerfile copies.
+.git
+.github
+.env
+.env.*
+!.env.example
+**/node_modules
+web/dist
+edge
+docs
+deploy
+!deploy/image
+*.md
+LICENSE
+Makefile
+bin
+tmp
+*.test
+*.out
+coverage.*

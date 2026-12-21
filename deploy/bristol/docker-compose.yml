@@ -1,0 +1,228 @@
+# Bristol: the primary site, as a Home Lab Manager "Compose stack".
+#
+# Add it in hlm with Catalog -> Add a Compose stack: paste this file, and paste
+# a filled-in copy of .env.example as its .env. Name the stack "radio": the
+# container and volume names the failover scripts use assume that.
+#
+# The file stays inside the subset of Compose that hlm reads (no build,
+# configs, secrets, profiles or include; one file), and is also valid for
+# plain `docker compose`. `$$` is a literal `$` in both.
+#
+# No port is opened to the internet. The web container is published on the
+# host's loopback only, for hlm's own Cloudflare tunnel connector
+# (hlm-cloudflared, host networking). PostgreSQL is published only on the
+# address of the link to the ranch, for the standby's replication connection.
+
+name: radio
+
+x-app: &app
+  image: ${RADIO_IMAGE:?set RADIO_IMAGE to the image and tag to run}
+  restart: unless-stopped
+  depends_on:
+    db:
+      condition: service_healthy
+    db-init:
+      condition: service_completed_successfully
+  volumes:
+    # The fence marker. deploy/failover writes FENCED here to keep this site
+    # down after a failover; the image's entrypoint refuses to start while it exists.
+    - fence:/fence:ro
+    # Logo, icon and link-preview image: <appdata>/radio/branding on the host.
+    - ./branding:/branding:ro
+    # Private files kept out of the repository (abuse thresholds).
+    - ./private:/private:ro
+  stop_grace_period: 1m
+
+x-app-env: &app-env
+  LISTEN_ADDR: ":8080"
+  SITE_ACTIVE: ${SITE_ACTIVE:-true}
+  DEV_MODE: "false"
+  # The visitor's address as Cloudflare reports it; without it every per-IP
+  # rate limit treats all visitors as one address. Trusting this header is
+  # safe only because every request arrives through the tunnel: web is
+  # published on the host's loopback and nowhere else. Keep it that way.
+  CLIENT_IP_HEADER: ${CLIENT_IP_HEADER:-CF-Connecting-IP}
+  DATABASE_URL: postgres://radio:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db:5432/radio?sslmode=disable
+  SITE_NAME: ${SITE_NAME:?set SITE_NAME}
+  SITE_TAGLINE: ${SITE_TAGLINE:-}
+  PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?set PUBLIC_BASE_URL}
+  SUPPORT_EMAIL: ${SUPPORT_EMAIL:-}
+  COPYRIGHT_EMAIL: ${COPYRIGHT_EMAIL:-}
+  LEGAL_ENTITY_NAME: ${LEGAL_ENTITY_NAME:-}
+  BRAND_ASSETS_DIR: /branding
+  BRAND_ACCENT_COLOR: ${BRAND_ACCENT_COLOR:-#3b6fd4}
+  STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:?set STRIPE_SECRET_KEY}
+  STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:?set STRIPE_WEBHOOK_SECRET}
+  STRIPE_PRICE_ID: ${STRIPE_PRICE_ID:?set STRIPE_PRICE_ID}
+  SITE_SHARE_BPS: ${SITE_SHARE_BPS:-1500}
+  PAYOUT_MIN_CENTS: ${PAYOUT_MIN_CENTS:-1000}
+  PAYOUT_DAY_OF_MONTH: ${PAYOUT_DAY_OF_MONTH:-5}
+  GRACE_PERIOD: ${GRACE_PERIOD:-72h}
+  TERMS_VERSION: ${TERMS_VERSION:-1}
+  UPLOADS_PER_DAY: ${UPLOADS_PER_DAY:-10}
+  ABUSE_RULES_FILE: ${ABUSE_RULES_FILE:-}
+  R2_ENDPOINT: ${R2_ENDPOINT:?set R2_ENDPOINT}
+  R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:?set R2_ACCESS_KEY_ID}
+  R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:?set R2_SECRET_ACCESS_KEY}
+  R2_BUCKET: ${R2_BUCKET:?set R2_BUCKET}
+  MEDIA_BASE_URL: ${MEDIA_BASE_URL:?set MEDIA_BASE_URL}
+  FFMPEG_PATH: ffmpeg
+  TOKEN_SIGNING_KEY: ${TOKEN_SIGNING_KEY:?set TOKEN_SIGNING_KEY}
+  TOKEN_TTL: ${TOKEN_TTL:-20m}
+  IP_HASH_SALT: ${IP_HASH_SALT:?set IP_HASH_SALT}
+  SESSION_TTL: ${SESSION_TTL:-720h}
+  SIGN_IN_LINK_TTL: ${SIGN_IN_LINK_TTL:-15m}
+  FRESH_CONFIRM_WINDOW: ${FRESH_CONFIRM_WINDOW:-10m}
+  # A provider is offered only when both of its values are set.
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+  DISCORD_CLIENT_ID: ${DISCORD_CLIENT_ID:-}
+  DISCORD_CLIENT_SECRET: ${DISCORD_CLIENT_SECRET:-}
+  SES_REGION: ${SES_REGION:?set SES_REGION}
+  SES_ACCESS_KEY_ID: ${SES_ACCESS_KEY_ID:?set SES_ACCESS_KEY_ID}
+  SES_SECRET_ACCESS_KEY: ${SES_SECRET_ACCESS_KEY:?set SES_SECRET_ACCESS_KEY}
+  EMAIL_FROM: ${EMAIL_FROM:?set EMAIL_FROM}
+  SES_TOPIC_ARN: ${SES_TOPIC_ARN:-}
+  # Site guard (deploy/image/entrypoint.sh): the ranch's health URL through
+  # the ranch's own tunnel hostname. Empty turns the check off.
+  PEER_HEALTH_URL: ${PEER_HEALTH_URL:-}
+  FENCE_FILE: /fence/FENCED
+
+services:
+  web:
+    <<: *app
+    container_name: radio-web
+    command: ["-mode=web"]
+    environment:
+      <<: *app-env
+      MODE: web
+    ports:
+      # Loopback only: hlm's tunnel connector reaches it as http://localhost:<port>.
+      - "${WEB_BIND_ADDR:-127.0.0.1}:${WEB_HOST_PORT:-18080}:8080"
+
+  worker:
+    <<: *app
+    container_name: radio-worker
+    command: ["-mode=worker"]
+    environment:
+      <<: *app-env
+      MODE: worker
+    # Conversion is the heavy part; keep it from starving the web container.
+    cpus: ${WORKER_CPUS:-2}
+    mem_limit: ${WORKER_MEMORY:-2g}
+
+  # PostgreSQL 17, set up as a streaming-replication primary. The same
+  # definition runs it as a standby after deploy/failover/failback-to-bristol.sh
+  # has rebuilt its data from the ranch (standby.signal in the data directory
+  # decides, not this file).
+  db:
+    image: postgres:17
+    container_name: radio-db
+    restart: unless-stopped
+    # pg_hba.conf is written from this file on every start, so access rules
+    # are declared here and not edited by hand inside the volume.
+    entrypoint: ["bash", "-ec"]
+    command:
+      - |
+        {
+          echo "# written by the radio stack's db service on every start"
+          echo "local   all          all                               trust"
+          echo "host    all          all         127.0.0.1/32          scram-sha-256"
+          echo "host    all          all         ::1/128               scram-sha-256"
+          echo "# the stack's own network (web, worker, db-init)"
+          echo "host    all          all         samenet               scram-sha-256"
+          echo "# the other site, over the site-to-site link: replication only"
+          echo "host    replication  replicator  $$PEER_REPLICATION_CIDR  scram-sha-256"
+        } > /etc/postgresql-hba.conf
+        chown postgres:postgres /etc/postgresql-hba.conf
+        exec docker-entrypoint.sh postgres \
+          -c hba_file=/etc/postgresql-hba.conf \
+          -c listen_addresses='*' \
+          -c password_encryption=scram-sha-256 \
+          -c wal_level=replica \
+          -c max_wal_senders=10 \
+          -c max_replication_slots=10 \
+          -c hot_standby=on \
+          -c hot_standby_feedback=on \
+          -c wal_compression=on \
+          -c wal_keep_size="$$WAL_KEEP_SIZE" \
+          -c max_slot_wal_keep_size="$$MAX_SLOT_WAL_KEEP_SIZE" \
+          -c wal_log_hints=on \
+          -c shared_buffers="$$SHARED_BUFFERS"
+    environment:
+      POSTGRES_USER: radio
+      POSTGRES_DB: radio
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      PGDATA: /var/lib/postgresql/data/pgdata
+      # Address range the ranch's replication connection arrives from.
+      PEER_REPLICATION_CIDR: ${PEER_REPLICATION_CIDR:?set PEER_REPLICATION_CIDR to the ranch side of the link}
+      WAL_KEEP_SIZE: ${WAL_KEEP_SIZE:-2GB}
+      # A standby that stays away longer than this much WAL loses its slot and
+      # must be rebuilt; without a cap a dead standby fills the primary's disk.
+      MAX_SLOT_WAL_KEEP_SIZE: ${MAX_SLOT_WAL_KEEP_SIZE:-20GB}
+      SHARED_BUFFERS: ${SHARED_BUFFERS:-512MB}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      # Only on the host's address on the site-to-site link, never 0.0.0.0.
+      - "${LINK_BIND_ADDR:?set LINK_BIND_ADDR to this host's address on the link to the ranch}:${LINK_PG_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -U radio -d radio"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    shm_size: 256m
+    stop_grace_period: 2m
+
+  # One-off: makes sure the replication role and the ranch's replication slot
+  # exist. Safe to run every time; does nothing while this database is a standby.
+  db-init:
+    image: postgres:17
+    container_name: radio-db-init
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGUSER: radio
+      PGDATABASE: radio
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:?set REPLICATION_PASSWORD}
+      PEER_SLOT_NAME: ${PEER_SLOT_NAME:-ranch}
+    entrypoint: ["bash", "-ec"]
+    command:
+      - |
+        psql -X -v ON_ERROR_STOP=1 -v repl_password="$$REPLICATION_PASSWORD" -v slot="$$PEER_SLOT_NAME" <<'SQL'
+        SELECT pg_is_in_recovery() AS standby \gset
+        \if :standby
+          \echo this database is a standby: nothing to set up
+          \quit
+        \endif
+        SELECT 'CREATE ROLE replicator WITH REPLICATION LOGIN'
+          WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'replicator') \gexec
+        ALTER ROLE replicator WITH REPLICATION LOGIN PASSWORD :'repl_password';
+        SELECT pg_create_physical_replication_slot(:'slot', true)
+          WHERE NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = :'slot');
+        SQL
+
+  # hlm normally runs the Cloudflare tunnel itself (Tunnel page: hlm-cloudflared,
+  # a remotely managed tunnel) and publishes a hostname to radio-web's port, so
+  # no connector is defined here. Without hlm's tunnel, add this service and
+  # point the tunnel's public hostname at http://web:8080 in Cloudflare:
+  #
+  # cloudflared:
+  #   image: cloudflare/cloudflared:latest
+  #   container_name: radio-cloudflared
+  #   restart: unless-stopped
+  #   command: ["tunnel", "--no-autoupdate", "run"]
+  #   environment:
+  #     TUNNEL_TOKEN: ${TUNNEL_TOKEN:?set TUNNEL_TOKEN}
+  #   depends_on: [web]
+
+volumes:
+  pgdata:
+    name: radio_pgdata
+  fence:
+    name: radio_fence

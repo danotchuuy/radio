@@ -1,0 +1,49 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: radio-worker
+  labels:
+    app.kubernetes.io/name: radio-worker
+spec:
+  replicas: 0   # standby; overlays/active sets 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: radio-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: radio-worker
+    spec:
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: worker
+          image: radio
+          args: ["-mode=worker"]
+          env:
+            - { name: MODE, value: worker }
+          envFrom:
+            - configMapRef: { name: radio-env }
+            - secretRef: { name: radio-secrets }
+          livenessProbe:
+            exec: { command: ["/usr/local/bin/radio-healthcheck"] }
+            periodSeconds: 30
+            failureThreshold: 4
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { memory: 2Gi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        # ffmpeg scratch space for conversion.
+        - name: tmp
+          emptyDir: { sizeLimit: 10Gi }

@@ -1,0 +1,146 @@
+-- Catalog reads artists (owned by accounts) for public pages and writes
+-- releases and tracks. It never writes tracks.status after creation: the media
+-- package moves a track to live and moderation takes it down.
+
+-- name: ListArtists :many
+SELECT a.id, a.slug, a.name, a.image_key, lower(a.name)::text AS sort_name
+FROM artists a
+WHERE a.suspended_at IS NULL
+  AND EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = a.id AND t.status = 'live' AND t.deleted_at IS NULL)
+  AND (sqlc.arg(pattern)::text = ''
+       OR a.name ILIKE sqlc.arg(pattern)::text
+       OR a.slug::text ILIKE sqlc.arg(pattern)::text)
+  AND (NOT sqlc.arg(has_cursor)::bool
+       OR (lower(a.name), a.id) > (sqlc.arg(after_name)::text, sqlc.arg(after_id)::uuid))
+ORDER BY lower(a.name), a.id
+LIMIT sqlc.arg(max_rows);
+
+-- name: GetArtistBySlug :one
+SELECT id, slug, name, bio, links, image_key, suspended_at
+FROM artists
+WHERE slug = sqlc.arg(slug);
+
+-- name: ListReleases :many
+SELECT r.id, r.artist_id, r.title, r.kind, r.artwork_key, r.release_date, r.created_at,
+       a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key
+FROM releases r
+JOIN artists a ON a.id = r.artist_id
+WHERE r.deleted_at IS NULL
+  AND (sqlc.narg(artist_id)::uuid IS NULL OR r.artist_id = sqlc.narg(artist_id)::uuid)
+  AND (sqlc.narg(release_id)::uuid IS NULL OR r.id = sqlc.narg(release_id)::uuid)
+  AND (NOT sqlc.arg(public_only)::bool
+       OR (a.suspended_at IS NULL
+           AND EXISTS (SELECT 1 FROM tracks t WHERE t.release_id = r.id AND t.status = 'live'
+                       AND t.deleted_at IS NULL)))
+  AND (NOT sqlc.arg(has_cursor)::bool
+       OR (r.created_at, r.id) < (sqlc.arg(before_time)::timestamptz, sqlc.arg(before_id)::uuid))
+ORDER BY r.created_at DESC, r.id DESC
+LIMIT sqlc.arg(max_rows);
+
+-- name: ListTracksForReleases :many
+SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key
+FROM tracks t
+WHERE t.release_id = ANY(sqlc.arg(release_ids)::uuid[])
+  AND t.deleted_at IS NULL
+  AND (NOT sqlc.arg(live_only)::bool OR t.status = 'live')
+ORDER BY t.release_id, t.position, t.created_at, t.id;
+
+-- name: GetTrack :one
+SELECT t.id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status,
+       t.preview_key,
+       a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
+       a.suspended_at AS artist_suspended_at,
+       r.artwork_key
+FROM tracks t
+JOIN artists a ON a.id = t.artist_id
+LEFT JOIN releases r ON r.id = t.release_id
+WHERE t.id = sqlc.arg(id) AND t.deleted_at IS NULL;
+
+-- name: ListTracks :many
+SELECT t.id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status,
+       t.preview_key, t.created_at,
+       a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
+       r.artwork_key
+FROM tracks t
+JOIN artists a ON a.id = t.artist_id
+LEFT JOIN releases r ON r.id = t.release_id
+WHERE t.artist_id = sqlc.arg(artist_id)
+  AND t.deleted_at IS NULL
+  AND (NOT sqlc.arg(standalone_live_only)::bool OR (t.release_id IS NULL AND t.status = 'live'))
+  AND (NOT sqlc.arg(has_cursor)::bool
+       OR (t.created_at, t.id) < (sqlc.arg(before_time)::timestamptz, sqlc.arg(before_id)::uuid))
+ORDER BY t.created_at DESC, t.id DESC
+LIMIT sqlc.arg(max_rows);
+
+-- name: InsertRelease :one
+INSERT INTO releases (artist_id, title, kind, release_date)
+VALUES (sqlc.arg(artist_id), sqlc.arg(title), sqlc.arg(kind), sqlc.narg(release_date))
+RETURNING id;
+
+-- name: UpdateRelease :execrows
+UPDATE releases SET
+    title = COALESCE(sqlc.narg(title)::text, title),
+    kind = COALESCE(sqlc.narg(kind)::text, kind),
+    release_date = CASE WHEN sqlc.arg(set_release_date)::bool
+                        THEN sqlc.narg(release_date)::date ELSE release_date END
+WHERE id = sqlc.arg(id) AND artist_id = sqlc.arg(artist_id) AND deleted_at IS NULL;
+
+-- name: LockRelease :one
+SELECT id FROM releases
+WHERE id = sqlc.arg(id) AND artist_id = sqlc.arg(artist_id) AND deleted_at IS NULL FOR UPDATE;
+
+-- name: LockReleaseTracks :many
+SELECT id, status, original_key FROM tracks
+WHERE release_id = sqlc.arg(release_id) AND deleted_at IS NULL
+ORDER BY id FOR UPDATE;
+
+-- name: CountTracksPointingAtRelease :one
+SELECT count(*) FROM tracks WHERE release_id = sqlc.arg(release_id);
+
+-- name: DeleteRelease :exec
+DELETE FROM releases WHERE id = sqlc.arg(id);
+
+-- name: WithdrawRelease :exec
+UPDATE releases SET deleted_at = now() WHERE id = sqlc.arg(id);
+
+-- name: LockArtistForUpload :one
+SELECT terms_accepted_at, suspended_at FROM artists WHERE id = sqlc.arg(id) FOR UPDATE;
+
+-- Counts withdrawn tracks too, so deleting does not free a slot.
+-- name: CountTracksCreatedSince :one
+SELECT count(*) FROM tracks WHERE artist_id = sqlc.arg(artist_id) AND created_at >= sqlc.arg(since);
+
+-- name: ReleaseOwned :one
+SELECT EXISTS (SELECT 1 FROM releases
+               WHERE id = sqlc.arg(id) AND artist_id = sqlc.arg(artist_id) AND deleted_at IS NULL);
+
+-- name: NextPosition :one
+SELECT (COALESCE(max(position), 0) + 1)::int AS next FROM tracks
+WHERE release_id = sqlc.arg(release_id) AND deleted_at IS NULL;
+
+-- name: InsertTrack :one
+INSERT INTO tracks (artist_id, release_id, title, position, credits)
+VALUES (sqlc.arg(artist_id), sqlc.narg(release_id), sqlc.arg(title), sqlc.arg(position), sqlc.arg(credits))
+RETURNING id;
+
+-- name: UpdateTrack :execrows
+UPDATE tracks SET
+    title = COALESCE(sqlc.narg(title)::text, title),
+    position = COALESCE(sqlc.narg(position)::int, position),
+    credits = COALESCE(sqlc.narg(credits)::jsonb, credits),
+    release_id = CASE WHEN sqlc.arg(set_release)::bool
+                      THEN sqlc.narg(release_id)::uuid ELSE release_id END
+WHERE id = sqlc.arg(id) AND artist_id = sqlc.arg(artist_id) AND deleted_at IS NULL;
+
+-- name: LockOwnTrack :one
+SELECT id, status, original_key FROM tracks
+WHERE id = sqlc.arg(id) AND artist_id = sqlc.arg(artist_id) AND deleted_at IS NULL FOR UPDATE;
+
+-- Only for a draft that was never uploaded and that nothing refers to.
+-- name: DeleteTrack :exec
+DELETE FROM tracks WHERE id = sqlc.arg(id);
+
+-- Withdrawal is what "delete" means otherwise: the row stays for the ledger and
+-- the takedown record, and every route hides it.
+-- name: WithdrawTrack :exec
+UPDATE tracks SET deleted_at = now() WHERE id = sqlc.arg(id);

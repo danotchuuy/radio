@@ -1,0 +1,457 @@
+#!/usr/bin/env node
+// Browser smoke test against the mock back end: `npm run e2e`.
+// Starts `vite` with VITE_MOCK=1 on its own port, drives the main flows in headless Chromium,
+// and stops the server again. Set CHROMIUM to a browser binary if Playwright's own is not installed.
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync, readdirSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { chromium } from 'playwright-core'
+
+const root = fileURLToPath(new URL('..', import.meta.url))
+const out = join(root, 'e2e', 'out')
+mkdirSync(out, { recursive: true })
+const PORT = Number(process.env.E2E_PORT ?? 5179)
+const BASE = `http://localhost:${PORT}`
+
+function findBrowser() {
+  if (process.env.CHROMIUM) return process.env.CHROMIUM
+  const cache = join(homedir(), '.cache', 'ms-playwright')
+  if (!existsSync(cache)) return undefined
+  for (const dir of readdirSync(cache).filter((d) => d.startsWith('chromium_headless_shell-')).sort().reverse()) {
+    for (const sub of readdirSync(join(cache, dir))) {
+      const bin = join(cache, dir, sub, 'chrome-headless-shell')
+      if (existsSync(bin)) return bin
+    }
+  }
+  return undefined
+}
+
+const results = []
+let failed = 0
+async function step(name, fn) {
+  const t = Date.now()
+  try {
+    await fn()
+    results.push(`ok    ${name} (${Date.now() - t} ms)`)
+  } catch (e) {
+    failed++
+    results.push(`FAIL  ${name}: ${String(e?.message ?? e).split('\n')[0]}`)
+    console.error(`FAIL ${name}\n`, e)
+  }
+}
+const assert = (cond, msg) => {
+  if (!cond) throw new Error(msg)
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const state = async () => (await fetch(`${BASE}/api/_mock/state`)).json()
+const outbox = async () => (await fetch(`${BASE}/api/_mock/outbox.json`)).json()
+async function until(fn, what, timeout = 20_000) {
+  const end = Date.now() + timeout
+  let last
+  while (Date.now() < end) {
+    last = await fn()
+    if (last) return last
+    await sleep(250)
+  }
+  throw new Error(`timed out waiting for ${what}`)
+}
+
+const server = spawn('npx', ['vite', '--port', String(PORT), '--strictPort'], { cwd: root, env: { ...process.env, VITE_MOCK: '1' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+let serverLog = ''
+server.stdout.on('data', (d) => (serverLog += d))
+server.stderr.on('data', (d) => (serverLog += d))
+const stopServer = () => {
+  try {
+    process.kill(-server.pid, 'SIGTERM')
+  } catch {
+    // Already gone.
+  }
+}
+process.on('exit', stopServer)
+
+let browser
+try {
+  await until(async () => (await fetch(`${BASE}/api/site`).catch(() => null))?.ok, 'the dev server', 40_000)
+  const site = await (await fetch(`${BASE}/api/site`)).json()
+
+  browser = await chromium.launch({ executablePath: findBrowser(), args: ['--autoplay-policy=no-user-gesture-required', '--mute-audio'] })
+  const consoleErrors = []
+  const newContext = async (opts = {}) => {
+    const ctx = await browser.newContext({ baseURL: BASE, viewport: { width: 1280, height: 860 }, ...opts })
+    ctx.on('page', (p) => {
+      p.on('console', (m) => m.type() === 'error' && consoleErrors.push(`${new URL(p.url()).pathname}: ${m.text()}`))
+      p.on('pageerror', (e) => consoleErrors.push(`${new URL(p.url()).pathname}: pageerror ${e.message}`))
+    })
+    return ctx
+  }
+  /** Signs in through the emailed-link flow, exactly as a person would. */
+  async function signIn(page, email, next = '/browse') {
+    await page.goto(`/login?next=${encodeURIComponent(next)}`)
+    await page.getByLabel('Email').fill(email)
+    await page.getByRole('button', { name: 'Email me a sign-in link' }).click()
+    await page.getByRole('heading', { name: 'Check your email' }).waitFor()
+    const mail = (await outbox()).find((m) => m.to === email && m.purpose === 'sign_in' && !m.used)
+    assert(mail, 'no sign-in link in the mock mailbox')
+    await page.goto(`/auth/link?token=${mail.token}`)
+    await page.waitForURL((u) => u.pathname === next.split('?')[0])
+  }
+
+  // ---- Landing page (its own document) ----
+  const visitorCtx = await newContext()
+  const page = await visitorCtx.newPage()
+  await step('landing: branding from /api/site, worked example from numbers', async () => {
+    await page.goto('/landing.html')
+    await page.getByRole('heading', { level: 1, name: site.tagline }).waitFor()
+    assert((await page.title()) === site.name, `title is "${await page.title()}"`)
+    const text = await page.locator('main').innerText()
+    for (const amount of ['$5.00', '−$0.45', '−$0.68', '$3.87', '$2.90', '$0.97', '$387.00']) assert(text.includes(amount), `landing lacks ${amount}`)
+    await page.getByLabel(/Hours with artist A/).fill('8')
+    await page.getByText('Artist A receives $3.87 and artist B receives $0.00').waitFor()
+    const accent = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--brand-accent'))
+    assert(accent.trim().toLowerCase() === site.accentColor.toLowerCase(), `accent is "${accent}"`)
+    await page.screenshot({ path: join(out, 'landing.png'), fullPage: true })
+  })
+
+  // ---- Visitor: browse, release, preview ----
+  await step('visitor: browse, search, artist and release pages', async () => {
+    await page.goto('/browse')
+    await page.getByRole('heading', { name: 'Recent releases' }).waitFor()
+    assert((await page.title()) === `Browse — ${site.name}`, `title is "${await page.title()}"`)
+    await page.getByRole('link', { name: /Pluie Fine/ }).first().waitFor()
+    await page.getByLabel('Search artists').fill('harb')
+    await page.locator('.grid').getByRole('link', { name: 'Harbour Lights' }).first().click()
+    await page.getByRole('heading', { level: 1, name: 'Harbour Lights' }).waitFor()
+    await page.getByRole('link', { name: /Low Tide Radio/ }).click()
+    await page.getByRole('heading', { level: 1, name: 'Low Tide Radio' }).waitFor()
+    assert((await page.locator('.tracks .track').count()) === 4, 'expected only the 4 live tracks')
+    await page.screenshot({ path: join(out, 'release.png') })
+  })
+  await step('visitor: play gives the preview clip and a prompt, with no play session', async () => {
+    await page.getByRole('button', { name: 'Play preview of Slipway' }).click()
+    await page.locator('.player .chip', { hasText: 'Preview' }).waitFor()
+    await page.locator('.player-notice', { hasText: '30-second preview' }).waitFor()
+    await until(() => page.evaluate(() => document.querySelector('.play-button')?.getAttribute('aria-label') === 'Pause'), 'preview to play')
+    await until(async () => (await page.locator('.player .time').first().innerText()) !== '0:00', 'preview position to advance', 10_000)
+    assert((await state()).grants === 0, 'a visitor must not get a play grant')
+    // The player survives client-side navigation.
+    await page.getByRole('link', { name: 'Browse', exact: true }).click()
+    await page.getByRole('heading', { name: 'Recent releases' }).waitFor()
+    assert(await page.locator('.player').isVisible(), 'player disappeared on navigation')
+    await page.screenshot({ path: join(out, 'preview-player.png') })
+  })
+  await step('visitor: guarded pages redirect to sign-in; unknown pages say so', async () => {
+    await page.goto('/account')
+    await page.waitForURL(/\/login\?next=%2Faccount/)
+    await page.getByRole('link', { name: 'Continue with Google' }).waitFor()
+    await page.getByText(/at least 13 years old/).waitFor()
+    await page.goto('/nothing-here')
+    await page.getByRole('heading', { name: 'Page not found' }).waitFor()
+    await page.goto('/auth/error?code=email_unverified')
+    await page.getByText(/has not been verified/).waitFor()
+    await page.goto('/auth/link?token=nope')
+    await page.getByRole('heading', { name: 'This link no longer works' }).waitFor()
+  })
+  await step('legal: templates take names from /api/site and are marked as drafts; notice form posts', async () => {
+    for (const doc of ['terms', 'upload-terms', 'privacy', 'copyright', 'content']) {
+      await page.goto(`/legal/${doc}`)
+      await page.getByText('Placeholder draft, not final').waitFor()
+      const text = await page.locator('article').innerText()
+      assert(text.includes(site.legalEntityName) || text.includes(site.name), `${doc} does not use the site settings`)
+    }
+    await page.goto('/legal/copyright?release=r1000000-0000-4000-8000-000000000003')
+    await page.getByText(site.copyrightEmail).first().waitFor()
+    await page.getByText(/Track on “Pluie Fine”/).first().waitFor()
+    await page.getByLabel('Your full legal name').fill('Test Claimant')
+    await page.getByLabel('Your email address').fill('claimant@mock.test')
+    await page.getByLabel('Your notice').fill('This recording copies my 2019 song without permission. 1 Road, Town.')
+    await page.getByRole('button', { name: 'Send notice' }).click()
+    await page.getByText('Tick this box to send the notice.').first().waitFor()
+    await page.getByRole('checkbox').check()
+    await page.getByRole('button', { name: 'Send notice' }).click()
+    await page.getByText('Your notice has been received').waitFor()
+  })
+  await visitorCtx.close()
+
+  // ---- Member: full playback ----
+  const memberCtx = await newContext()
+  const mp = await memberCtx.newPage()
+  await step('member: sign in by emailed link', async () => {
+    await signIn(mp, 'member@mock.test', '/releases/r1000000-0000-4000-8000-000000000003')
+    await mp.getByRole('heading', { level: 1, name: 'Pluie Fine' }).waitFor()
+    await mp.getByRole('button', { name: 'Morgan Member' }).waitFor()
+  })
+  await step('member: encrypted HLS plays with the token on every request; heartbeats flow; token refresh works', async () => {
+    const before = await state()
+    const mediaRequests = []
+    mp.on('request', (r) => r.url().includes('/mock-media/hls/') && mediaRequests.push({ url: r.url(), auth: r.headers()['authorization'] ?? null }))
+    await mp.getByRole('button', { name: 'Play Pluie Fine', exact: true }).click()
+    await until(async () => (await state()).heartbeats.length >= before.heartbeats.length + 2, 'two heartbeats', 25_000)
+    assert((await mp.locator('.player .chip').count()) === 0, 'member playback must not be a preview')
+    // Play past the first token's 20 s life: later segments must be fetched with a refreshed token.
+    await until(async () => mediaRequests.some((r) => /seg[6-9]\.aac/.test(r.url)), 'late segments to be requested', 40_000)
+    const s = await state()
+    assert(s.mediaDenied === before.mediaDenied, `the edge refused ${s.mediaDenied - before.mediaDenied} media requests`)
+    assert(mediaRequests.length >= 9, `only ${mediaRequests.length} media requests`)
+    assert(mediaRequests.every((r) => r.auth?.startsWith('Bearer mock.')), 'a media request went out without the Authorization header')
+    const kinds = ['index.m3u8', '/key', 'seg0.aac'].map((k) => mediaRequests.some((r) => r.url.endsWith(k)))
+    assert(kinds.every(Boolean), `playlist/key/segment requested: ${kinds}`)
+    const tokens = new Set(mediaRequests.map((r) => r.auth))
+    assert(tokens.size >= 2, 'the refreshed token was never used for media requests')
+    const beats = s.heartbeats.slice(before.heartbeats.length)
+    assert(beats.at(-1).positionMs > beats[0].positionMs, 'heartbeat positions did not advance')
+    const gaps = beats.slice(1).map((b, i) => b.at - beats[i].at)
+    assert(gaps.every((g) => g > 3000 && g < 6500), `heartbeat gaps were ${gaps}`)
+    await mp.screenshot({ path: join(out, 'member-player.png') })
+  })
+  await step('member: no heartbeats while paused; skip ends the session; unload ends it with keepalive', async () => {
+    await mp.getByRole('button', { name: 'Pause', exact: true }).click()
+    await sleep(500)
+    const paused = (await state()).heartbeats.length
+    await sleep(6000)
+    assert((await state()).heartbeats.length === paused, 'heartbeats were sent while paused')
+    await mp.keyboard.press('Shift+N')
+    await mp.locator('.player-title', { hasText: 'Small Hours' }).waitFor()
+    await until(async () => (await state()).ended.length >= 1, 'the first session to be ended')
+    await until(async () => (await state()).plays.filter((p) => !p.ended).length === 1, 'exactly one open session')
+    await mp.getByRole('button', { name: 'Queue', exact: true }).click()
+    assert((await mp.locator('.queue-list li').count()) === 4, 'queue should list the release')
+    const open = (await state()).plays.find((p) => !p.ended).id
+    await mp.goto('/legal/terms')
+    await until(async () => (await state()).ended.includes(open), 'the session to be ended on unload')
+  })
+  await step('member: where my fee went, membership status, account settings', async () => {
+    await mp.goto('/membership/fee')
+    await mp.getByRole('heading', { name: 'Artists you supported' }).waitFor()
+    assert((await mp.locator('.bars .bar-row').count()) === 3, 'expected three artist bars')
+    const text = await mp.locator('main').innerText()
+    for (const a of ['$5.00', '−$0.45', '−$0.68', '$3.87', '$2.18', '$1.21', '$0.48']) assert(text.includes(a), `fee page lacks ${a}`)
+    await mp.screenshot({ path: join(out, 'fee-report.png'), fullPage: true })
+    await mp.getByRole('button', { name: 'Previous month' }).click()
+    await mp.getByText('No listening this month').first().waitFor()
+    await mp.goto('/membership')
+    await mp.getByText('Active', { exact: true }).waitFor()
+    await mp.goto('/account')
+    await mp.getByText('This device').waitFor()
+    await mp.getByRole('button', { name: 'Remove Google' }).click()
+    await mp.getByRole('button', { name: 'Remove', exact: true }).click()
+    await mp.getByText('This is your only way to sign in').waitFor()
+    await mp.getByLabel('Display name').fill('Morgan M.')
+    await mp.getByRole('button', { name: 'Save', exact: true }).click()
+    await mp.getByRole('button', { name: 'Morgan M.' }).waitFor()
+    await mp.screenshot({ path: join(out, 'account.png'), fullPage: true })
+  })
+  await memberCtx.close()
+
+  // ---- New account: name prompt, join, fresh confirmation, delete ----
+  const newCtx = await newContext()
+  const np = await newCtx.newPage()
+  await step('new account: first sign-in creates it and asks for a display name', async () => {
+    await signIn(np, 'newcomer@mock.test', '/membership')
+    await np.getByRole('heading', { name: 'What should we call you?' }).waitFor()
+    await np.getByLabel('Display name').fill('New Comer')
+    await np.getByRole('button', { name: 'Save', exact: true }).click()
+    await np.getByRole('button', { name: 'New Comer' }).waitFor()
+  })
+  await step('join: checkout, return, wait for the membership to become active', async () => {
+    await np.getByRole('button', { name: 'Join', exact: true }).last().click()
+    await np.getByRole('link', { name: 'Cancel and go back' }).click()
+    await np.getByText('You left before paying').waitFor()
+    await np.getByRole('button', { name: 'Join', exact: true }).last().click()
+    await np.getByRole('link', { name: 'Pay', exact: true }).click()
+    await np.getByText('Confirming your payment').waitFor()
+    await np.getByText('You are a member').waitFor({ timeout: 15_000 })
+    await np.getByText('Active', { exact: true }).waitFor()
+  })
+  await step('log out from a guarded page goes to browse, not to the sign-in form', async () => {
+    const lc = await newContext()
+    const lp = await lc.newPage()
+    await signIn(lp, 'member@mock.test', '/account')
+    await lp.getByRole('button', { name: 'Morgan M.' }).click()
+    await lp.getByRole('menuitem', { name: 'Log out' }).click()
+    await lp.waitForURL((u) => u.pathname === '/browse')
+    await lp.getByRole('link', { name: 'Log in', exact: true }).waitFor()
+    await lc.close()
+  })
+  await step('become an artist: lands on the music page and stays there', async () => {
+    await np.goto('/artist/releases')
+    await np.waitForURL((u) => u.pathname === '/artist/start')
+    await np.getByLabel(/Artist name/).fill('New Comer Band')
+    await np.getByRole('checkbox').first().check()
+    await np.locator('main form button[type=submit]').click()
+    await np.getByRole('heading', { level: 1, name: 'Your music' }).waitFor()
+    await np.waitForTimeout(500)
+    assert(new URL(np.url()).pathname === '/artist/releases', `ended on ${np.url()}`)
+    await np.getByText('No releases yet').first().waitFor()
+  })
+  await step('fresh confirmation: delete account waits for the emailed link, then goes through', async () => {
+    await np.goto('/account')
+    await np.getByRole('button', { name: 'Delete my account' }).click()
+    await np.getByRole('button', { name: 'Email me the confirmation' }).click()
+    await np.getByRole('heading', { name: 'Confirm it is you' }).waitFor()
+    await np.screenshot({ path: join(out, 'confirm-dialog.png') })
+    const mail = await until(async () => (await outbox()).find((m) => m.to === 'newcomer@mock.test' && m.purpose === 'confirm' && !m.used), 'the confirmation email')
+    const other = await newCtx.newPage()
+    await other.goto(`/auth/link?token=${mail.token}`)
+    await other.getByRole('heading', { name: 'Confirmed' }).waitFor()
+    await other.close()
+    await np.waitForURL((u) => u.pathname === '/browse', { timeout: 15_000 })
+    await np.getByRole('link', { name: 'Log in', exact: true }).waitFor()
+    const me = await np.evaluate(() => fetch('/api/me').then((r) => r.json()))
+    assert(me.user === null, 'still signed in after deleting the account')
+  })
+  await newCtx.close()
+
+  // ---- Past-due member ----
+  const pdCtx = await newContext()
+  const pd = await pdCtx.newPage()
+  await step('past due: notice shown; play falls back to the preview with a join prompt', async () => {
+    await signIn(pd, 'pastdue@mock.test', '/releases/r1000000-0000-4000-8000-000000000004')
+    await pd.getByText('Your last payment did not go through').first().waitFor()
+    await pd.getByRole('button', { name: /Orage/ }).first().click()
+    await pd.locator('.player-notice', { hasText: 'Join' }).waitFor()
+  })
+  await pdCtx.close()
+
+  // ---- Artist ----
+  const artistCtx = await newContext()
+  const ap = await artistCtx.newPage()
+  await step('artist: dashboard, payouts and connect return', async () => {
+    await signIn(ap, 'artist@mock.test', '/artist')
+    await ap.getByRole('heading', { name: 'Earnings by month' }).waitFor()
+    assert((await ap.locator('.columns .column').count()) === 7, 'expected seven months in the chart')
+    await ap.getByText('Connect a payout account to get paid').waitFor()
+    await ap.screenshot({ path: join(out, 'artist-dashboard.png'), fullPage: true })
+    await ap.goto('/artist/payouts')
+    await ap.getByText('Not connected').waitFor()
+    await ap.getByRole('button', { name: 'Set up payouts' }).click()
+    await ap.getByRole('link', { name: 'Pretend the link expired' }).click()
+    // connect=refresh asks for a new link and goes straight back to onboarding.
+    await ap.getByRole('link', { name: 'Finish onboarding' }).click()
+    await ap.getByText('Payouts are set up').waitFor()
+    await ap.getByText('Ready for payouts').waitFor()
+    assert((await ap.getByRole('row').count()) >= 5, 'payout history rows missing')
+  })
+  await step('artist: create a release, add a track, upload with progress, poll until live', async () => {
+    await ap.goto('/artist/releases')
+    await ap.getByRole('button', { name: 'New release' }).first().click()
+    await ap.getByRole('dialog').getByLabel('Title').fill('Smoke Test EP')
+    await ap.getByRole('dialog').getByLabel('Release date').fill('2026-12-01')
+    await ap.getByRole('button', { name: 'Create release' }).click()
+    await ap.getByRole('heading', { level: 1, name: 'Smoke Test EP' }).waitFor()
+    await ap.getByRole('button', { name: 'Add a track' }).click()
+    await ap.getByRole('dialog').getByLabel('Title').fill('First Light')
+    await ap.getByRole('dialog').getByLabel('Credits').fill('Written by: Harbour Lights')
+    await ap.getByRole('button', { name: 'Add track' }).click()
+    await ap.getByText('Needs audio').waitFor()
+    const bytes = (await state()).uploadsBytes
+    await ap.getByLabel(/Choose the audio file/).setInputFiles({ name: 'first-light.wav', mimeType: 'audio/wav', buffer: Buffer.alloc(3_000_000, 1) })
+    await ap.getByText('Converting', { exact: true }).waitFor({ timeout: 15_000 })
+    assert((await state()).uploadsBytes === bytes + 3_000_000, 'the file did not reach storage in full')
+    await ap.getByText('Live', { exact: true }).waitFor({ timeout: 20_000 })
+    await ap.getByLabel(/Choose a square image/).setInputFiles({ name: 'cover.png', mimeType: 'image/png', buffer: Buffer.alloc(50_000, 2) })
+    await ap.getByText('Artwork saved.').waitFor()
+    await ap.screenshot({ path: join(out, 'artist-release.png'), fullPage: true })
+  })
+  await step('artist: deleting a live track needs fresh confirmation and says it is permanent', async () => {
+    await ap.getByRole('button', { name: 'Delete First Light' }).click()
+    await ap.getByText(/withdraws the track from the site permanently/).waitFor()
+    await ap.getByRole('button', { name: 'Delete track' }).click()
+    await ap.getByRole('heading', { name: 'Confirm it is you' }).waitFor()
+    const mail = await until(async () => (await outbox()).find((m) => m.to === 'artist@mock.test' && m.purpose === 'confirm' && !m.used), 'the confirmation email')
+    // Opened in a different browser, which is not signed in.
+    const elsewhere = await newContext()
+    const ep = await elsewhere.newPage()
+    await ep.goto(`/auth/link?token=${mail.token}`)
+    await ep.getByRole('heading', { name: 'Confirmed' }).waitFor()
+    await elsewhere.close()
+    await ap.getByText('No tracks yet').first().waitFor({ timeout: 15_000 })
+  })
+  await step('artist: profile edit, takedowns and counter-notice', async () => {
+    await ap.goto('/artist/profile')
+    await ap.getByLabel('About').fill('Updated by the smoke test.')
+    await ap.getByRole('button', { name: 'Save profile' }).click()
+    await ap.getByText('Profile saved').first().waitFor()
+    await ap.goto('/artist/takedowns')
+    await ap.getByRole('button', { name: /Send a counter-notice about Borrowed Chorus/ }).click()
+    await ap.getByLabel('Your statement').fill('I wrote and recorded this chorus myself in 2024. Full name, address, phone.')
+    await ap.getByRole('checkbox').check()
+    await ap.getByRole('button', { name: 'Send counter-notice' }).click()
+    await ap.getByText('Counter-notice sent').first().waitFor()
+  })
+  await artistCtx.close()
+
+  // ---- Admin ----
+  const adminCtx = await newContext()
+  const dp = await adminCtx.newPage()
+  await step('admin: takedown queue, fraud flags, months, reconcile, audit log', async () => {
+    await signIn(dp, 'admin@mock.test', '/admin/takedowns')
+    await dp.getByRole('button', { name: 'Remove track' }).first().click()
+    await dp.getByLabel('Note').fill('Valid notice.')
+    await dp.getByRole('button', { name: 'Remove', exact: true }).click()
+    await dp.getByRole('heading', { name: 'Remove track' }).waitFor({ state: 'detached' })
+    await dp.getByText('Counter-noticed', { exact: true }).first().click()
+    await dp.getByRole('button', { name: 'Restore track' }).waitFor()
+    await dp.screenshot({ path: join(out, 'admin-takedowns.png'), fullPage: true })
+    await dp.getByRole('link', { name: 'Fraud flags' }).click()
+    await dp.getByRole('button', { name: 'Clear', exact: true }).first().click()
+    await dp.getByRole('button', { name: 'Clear flag' }).click()
+    await until(async () => (await dp.getByRole('button', { name: 'Clear', exact: true }).count()) === 1, 'the flag to leave the open list')
+    await dp.getByRole('link', { name: 'Months' }).click()
+    await dp.getByRole('button', { name: /^Run / }).first().click()
+    await dp.getByRole('button', { name: 'Run payouts' }).click()
+    await dp.getByText('Queued', { exact: true }).waitFor()
+    await dp.getByRole('button', { name: 'Reconcile with payment provider' }).click()
+    await dp.getByText('Reconcile queued').first().waitFor()
+    await dp.getByRole('link', { name: 'Payouts' }).click()
+    await dp.getByText('1 payout needs review').waitFor()
+    await dp.getByRole('button', { name: 'Settle payout to Harbour Lights' }).click()
+    await dp.getByRole('button', { name: 'Mark as paid' }).click()
+    await dp.getByText('Enter the transfer ID.').first().waitFor()
+    await dp.getByLabel('Transfer ID').fill('tr_mock_0002')
+    await dp.getByRole('button', { name: 'Mark as paid' }).click()
+    await dp.getByText('1 payout needs review').waitFor({ state: 'detached' })
+    await dp.getByRole('link', { name: 'Audit log' }).click()
+    await dp.getByText('takedown.remove').first().waitFor()
+    await dp.goto('/artist')
+    await dp.waitForURL(/\/artist\/start/)
+  })
+  await adminCtx.close()
+
+  // ---- Dark mode and a phone-sized screen ----
+  await step('dark mode and a narrow screen render', async () => {
+    const dark = await newContext({ colorScheme: 'dark', viewport: { width: 390, height: 800 } })
+    const d = await dark.newPage()
+    await d.goto('/releases/r1000000-0000-4000-8000-000000000001')
+    await d.getByRole('heading', { level: 1, name: 'Low Tide Radio' }).waitFor()
+    await d.getByRole('button', { name: 'Play preview of Slipway' }).click()
+    await d.locator('.player').waitFor()
+    const bg = await d.evaluate(() => getComputedStyle(document.body).backgroundColor)
+    const [r, g, b] = bg.match(/\d+/g).map(Number)
+    assert(r + g + b < 200, `dark mode background is ${bg}`)
+    const overflow = await d.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+    assert(overflow <= 1, `page overflows sideways by ${overflow}px on a phone`)
+    await d.screenshot({ path: join(out, 'dark-mobile.png'), fullPage: false })
+    await dark.close()
+  })
+
+  await step('no console errors or uncaught exceptions', async () => {
+    // Expected noise: the browser logs failed requests that the tests cause on purpose.
+    const real = consoleErrors.filter((e) => !/Failed to load resource: the server responded with a status of (401|402|403|404|409|422)/.test(e))
+    assert(real.length === 0, `${real.length} console errors:\n${real.slice(0, 10).join('\n')}`)
+  })
+  const s = await state()
+  assert(s.csrfRejected === 0, `${s.csrfRejected} writes went out without X-Requested-With`)
+} catch (e) {
+  failed++
+  console.error(e)
+  console.error(serverLog.slice(-2000))
+} finally {
+  await browser?.close().catch(() => undefined)
+  stopServer()
+}
+
+console.log('\n' + results.join('\n'))
+console.log(failed ? `\n${failed} failed` : '\nall passed')
+process.exit(failed ? 1 : 0)

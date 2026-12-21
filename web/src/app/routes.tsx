@@ -1,0 +1,69 @@
+import { lazy, Suspense } from 'react'
+import { Navigate, Route, Routes, useLocation } from 'react-router'
+import { Shell } from './Shell'
+import { Loading, RequireAdmin, RequireArtist, RequireUser } from './states'
+import { Browse } from '../pages/Browse'
+import { ArtistPublic, ReleasePublic } from '../pages/Catalog'
+import { AuthError, AuthLink, SignIn } from '../pages/Auth'
+import { NotFound } from '../pages/NotFound'
+
+// Screens most visitors never open are split out so the listening path stays small.
+const Account = lazy(() => import('../pages/Account').then((m) => ({ default: m.Account })))
+const Membership = lazy(() => import('../pages/Membership').then((m) => ({ default: m.Membership })))
+const FeeReport = lazy(() => import('../pages/FeeReport').then((m) => ({ default: m.FeeReport })))
+const BecomeArtist = lazy(() => import('../pages/artist/Become').then((m) => ({ default: m.BecomeArtist })))
+const ArtistDashboard = lazy(() => import('../pages/artist/Dashboard').then((m) => ({ default: m.ArtistDashboardPage })))
+const ArtistProfile = lazy(() => import('../pages/artist/Profile').then((m) => ({ default: m.ArtistProfilePage })))
+const ArtistReleases = lazy(() => import('../pages/artist/Releases').then((m) => ({ default: m.ArtistReleases })))
+const ArtistRelease = lazy(() => import('../pages/artist/ReleaseEdit').then((m) => ({ default: m.ReleaseEdit })))
+const ArtistPayouts = lazy(() => import('../pages/artist/Payouts').then((m) => ({ default: m.ArtistPayouts })))
+const ArtistTakedowns = lazy(() => import('../pages/artist/Takedowns').then((m) => ({ default: m.ArtistTakedowns })))
+const AdminTakedowns = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminTakedowns })))
+const AdminFlags = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminFlags })))
+const AdminMonths = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminMonths })))
+const AdminPayouts = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminPayouts })))
+const AdminAudit = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminAudit })))
+const Legal = lazy(() => import('../legal/Legal').then((m) => ({ default: m.Legal })))
+
+/** There is no separate sign-up: the first sign-in creates the account. */
+function ToSignIn() {
+  const { search } = useLocation()
+  return <Navigate to={`/login${search}`} replace />
+}
+
+export function AppRoutes() {
+  return (
+    <Shell>
+      <Suspense fallback={<Loading />}>
+        <Routes>
+          <Route path="/" element={<Browse />} />
+          <Route path="/browse" element={<Browse />} />
+          <Route path="/artists/:slug" element={<ArtistPublic />} />
+          <Route path="/releases/:id" element={<ReleasePublic />} />
+          <Route path="/login" element={<SignIn />} />
+          <Route path="/signup" element={<ToSignIn />} />
+          <Route path="/auth/link" element={<AuthLink />} />
+          <Route path="/auth/error" element={<AuthError />} />
+          <Route path="/account" element={<RequireUser><Account /></RequireUser>} />
+          <Route path="/membership" element={<Membership />} />
+          <Route path="/membership/fee" element={<RequireUser><FeeReport /></RequireUser>} />
+          <Route path="/artist/start" element={<RequireUser><BecomeArtist /></RequireUser>} />
+          <Route path="/artist" element={<RequireArtist><ArtistDashboard /></RequireArtist>} />
+          <Route path="/artist/profile" element={<RequireArtist><ArtistProfile /></RequireArtist>} />
+          <Route path="/artist/releases" element={<RequireArtist><ArtistReleases /></RequireArtist>} />
+          <Route path="/artist/releases/:id" element={<RequireArtist><ArtistRelease /></RequireArtist>} />
+          <Route path="/artist/payouts" element={<RequireArtist><ArtistPayouts /></RequireArtist>} />
+          <Route path="/artist/takedowns" element={<RequireArtist><ArtistTakedowns /></RequireArtist>} />
+          <Route path="/admin" element={<Navigate to="/admin/takedowns" replace />} />
+          <Route path="/admin/takedowns" element={<RequireAdmin><AdminTakedowns /></RequireAdmin>} />
+          <Route path="/admin/flags" element={<RequireAdmin><AdminFlags /></RequireAdmin>} />
+          <Route path="/admin/months" element={<RequireAdmin><AdminMonths /></RequireAdmin>} />
+          <Route path="/admin/payouts" element={<RequireAdmin><AdminPayouts /></RequireAdmin>} />
+          <Route path="/admin/audit" element={<RequireAdmin><AdminAudit /></RequireAdmin>} />
+          <Route path="/legal/:doc" element={<Legal />} />
+          <Route path="*" element={<NotFound />} />
+        </Routes>
+      </Suspense>
+    </Shell>
+  )
+}

@@ -1,0 +1,213 @@
+// Mirrors docs/api.md exactly. Change that file first, then this one.
+
+export type Site = {
+  name: string
+  tagline: string
+  baseUrl: string
+  supportEmail: string
+  copyrightEmail: string
+  legalEntityName: string
+  accentColor: string
+  logoUrl: string
+  iconUrl: string
+  mediaBaseUrl: string
+  termsVersion: string
+  signInMethods: SignInMethod[]
+  minimumAge: number
+  membershipPriceCents: number | null
+  currency: string
+}
+
+export type SignInMethod = 'email' | 'google' | 'discord'
+
+export type Membership = {
+  status: 'incomplete' | 'active' | 'past_due' | 'canceled'
+  active: boolean
+  currentPeriodEnd: string | null
+  cancelAtPeriodEnd: boolean
+}
+
+export type User = {
+  id: string
+  email: string
+  displayName: string
+  isAdmin: boolean
+  artistId: string | null
+  membership: Membership | null
+  /** Until when this session counts as freshly confirmed (see "fresh" routes), or null. */
+  freshUntil: string | null
+}
+
+export type Me = { user: null | User }
+
+export type Identity = { provider: SignInMethod; linkedAt: string }
+
+export type Session = { id: string; device: string; createdAt: string; lastUsedAt: string; current: boolean }
+
+export type LinkPurpose = 'sign_in' | 'confirm' | 'email_change_old' | 'email_change_new'
+
+/** `pending` is true on the first of the two email-change links. */
+export type LinkResult = { me: Me; purpose: LinkPurpose; next: string; pending?: boolean }
+
+export type ArtistLink = { label: string; url: string }
+
+export type ArtistProfile = {
+  id: string
+  slug: string
+  name: string
+  bio: string
+  links: ArtistLink[]
+  imageUrl: string | null
+  termsAcceptedAt: string | null
+  stripeConnected: boolean
+  payoutsEnabled: boolean
+  payoutsPaused: boolean
+}
+
+export type AuditEntry = {
+  id: number
+  actor: string
+  actorUserId: string | null
+  action: string
+  subjectType: string
+  subjectId: string
+  details: object
+  createdAt: string
+}
+
+export type ArtistCard = { id: string; slug: string; name: string; imageUrl: string | null }
+
+/** `tracks`: live tracks that are in no release. */
+export type ArtistPage = ArtistCard & { bio: string; links: ArtistLink[]; releases: Release[]; tracks: Track[] }
+
+export type ReleaseKind = 'album' | 'ep' | 'single'
+
+export type Release = {
+  id: string
+  artist: ArtistCard
+  title: string
+  kind: ReleaseKind
+  artworkUrl: string | null
+  /** `YYYY-MM-DD` */
+  releaseDate: string | null
+  tracks: Track[]
+}
+
+export type TrackStatus = 'pending_upload' | 'processing' | 'live' | 'failed' | 'taken_down'
+
+export type Credit = { role: string; name: string }
+
+export type Track = {
+  id: string
+  artist: ArtistCard
+  releaseId: string | null
+  title: string
+  position: number
+  durationMs: number
+  credits: Credit[]
+  status: TrackStatus
+  previewUrl: string | null
+  artworkUrl: string | null
+}
+
+/** A one-time storage link. Send every header in `headers` and a body of exactly `sizeBytes`. */
+export type UploadLink = { uploadUrl: string; method: 'PUT'; headers: Record<string, string>; expiresAt: string }
+
+/** Image links also carry the storage `key`, which is passed to the matching `complete` route. */
+export type ImageUploadLink = UploadLink & { key: string }
+
+export type PlayGrant = {
+  sessionId: string
+  playlistUrl: string
+  token: string
+  expiresAt: string
+  heartbeatSeconds: number
+}
+
+export type HeartbeatResult = { token?: string; expiresAt?: string }
+
+export type ConnectStatus = { connected: boolean; payoutsEnabled: boolean; detailsSubmitted: boolean }
+
+export type MemberMonth = {
+  month: string
+  closed: boolean
+  feeCents: number
+  processingCents: number
+  siteShareCents: number
+  distributedCents: number
+  artists: { artist: ArtistCard; seconds: number; amountCents: number }[]
+}
+
+export type ArtistDashboard = {
+  month: string
+  closed: boolean
+  plays: number
+  listeners: number
+  seconds: number
+  earnedCents: number
+  heldCents: number
+  balanceCents: number
+  tracks: { trackId: string; title: string; plays: number; seconds: number }[]
+  history: { month: string; earnedCents: number; listeners: number }[]
+}
+
+export type Payout = {
+  id: string
+  month: string
+  amountCents: number
+  status: 'pending' | 'paid' | 'failed'
+  paidAt: string | null
+}
+
+/** `needsReview`: pending for over 20 hours, so a person has to settle it. */
+export type AdminPayout = Payout & {
+  artist: ArtistCard
+  needsReview: boolean
+  failureReason: string | null
+  stripeTransferId: string | null
+  createdAt: string
+}
+
+export type FraudFlag = {
+  id: string
+  month: string
+  userId: string | null
+  artist: ArtistCard | null
+  reason: string
+  details: object
+  status: 'open' | 'cleared' | 'confirmed'
+  createdAt: string
+}
+
+// docs/api.md gives only `{month,closedAt,summary}`; the nullability of closedAt and the
+// shape of summary are assumptions.
+export type AdminMonth = { month: string; closedAt: string | null; summary: object | null }
+
+export type TakedownStatus = 'received' | 'removed' | 'rejected' | 'counter_noticed' | 'restored'
+
+export type Takedown = {
+  id: string
+  track: Track
+  claimantName: string
+  noticeText: string
+  receivedAt: string
+  status: TakedownStatus
+  actionNote: string
+  counterNotice: string | null
+}
+
+export type List<T> = { items: T[]; next: string }
+
+export type ErrorCode =
+  | 'unauthenticated'
+  | 'membership_required'
+  | 'forbidden'
+  | 'confirmation_required'
+  | 'not_found'
+  | 'conflict'
+  | 'invalid'
+  | 'rate_limited'
+  | 'billing_unconfigured'
+  | (string & {})
+
+export type ErrorBody = { error: { code: ErrorCode; message: string } }

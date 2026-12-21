@@ -1,0 +1,184 @@
+package catalog
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/danotchuuy/radio/internal/web"
+)
+
+// The JSON shapes of docs/api.md. They are exported so that other packages
+// returning tracks (moderation) produce exactly the same shape.
+
+type ArtistCard struct {
+	ID       uuid.UUID `json:"id"`
+	Slug     string    `json:"slug"`
+	Name     string    `json:"name"`
+	ImageURL *string   `json:"imageUrl"`
+}
+
+type ArtistPage struct {
+	ArtistCard
+	Bio      string          `json:"bio"`
+	Links    json.RawMessage `json:"links"`
+	Releases []Release       `json:"releases"`
+	Tracks   []Track         `json:"tracks"` // live tracks that are in no release
+}
+
+type Release struct {
+	ID          uuid.UUID  `json:"id"`
+	Artist      ArtistCard `json:"artist"`
+	Title       string     `json:"title"`
+	Kind        string     `json:"kind"`
+	ArtworkURL  *string    `json:"artworkUrl"`
+	ReleaseDate *string    `json:"releaseDate"` // YYYY-MM-DD
+	Tracks      []Track    `json:"tracks"`
+}
+
+type Credit struct {
+	Role string `json:"role"`
+	Name string `json:"name"`
+}
+
+type Track struct {
+	ID         uuid.UUID  `json:"id"`
+	Artist     ArtistCard `json:"artist"`
+	ReleaseID  *uuid.UUID `json:"releaseId"`
+	Title      string     `json:"title"`
+	Position   int32      `json:"position"`
+	DurationMs int32      `json:"durationMs"`
+	Credits    []Credit   `json:"credits"`
+	Status     string     `json:"status"`
+	PreviewURL *string    `json:"previewUrl"`
+	ArtworkURL *string    `json:"artworkUrl"`
+}
+
+// List is the envelope of every list route.
+type List[T any] struct {
+	Items []T    `json:"items"`
+	Next  string `json:"next"`
+}
+
+const StatusLive = "live"
+
+// URLs builds public media URLs. It only formats strings: the edge Worker at
+// Base serves /art/{key} and /previews/{trackId}.mp3 without a token.
+type URLs struct{ Base string }
+
+// Art returns the URL of a stored "art/<name>" key, or nil when there is none.
+func (u URLs) Art(key *string) *string {
+	if key == nil || *key == "" {
+		return nil
+	}
+	s := u.Base + "/art/" + strings.TrimPrefix(*key, "art/")
+	return &s
+}
+
+// Preview returns the preview clip URL of a live track that has one.
+func (u URLs) Preview(trackID uuid.UUID, status string, previewKey *string) *string {
+	if status != StatusLive || previewKey == nil || *previewKey == "" {
+		return nil
+	}
+	s := u.Base + "/previews/" + trackID.String() + ".mp3"
+	return &s
+}
+
+func (u URLs) Artist(id uuid.UUID, slug, name string, imageKey *string) ArtistCard {
+	return ArtistCard{ID: id, Slug: slug, Name: name, ImageURL: u.Art(imageKey)}
+}
+
+// TrackFields are the columns a Track is built from.
+type TrackFields struct {
+	ID         uuid.UUID
+	ReleaseID  *uuid.UUID
+	Title      string
+	Position   int32
+	DurationMs int32
+	Credits    []byte // jsonb
+	Status     string
+	PreviewKey *string
+	ArtworkKey *string // the release's artwork
+}
+
+func (u URLs) Track(f TrackFields, artist ArtistCard) Track {
+	credits := []Credit{}
+	if len(f.Credits) > 0 {
+		if err := json.Unmarshal(f.Credits, &credits); err != nil || credits == nil {
+			credits = []Credit{}
+		}
+	}
+	return Track{
+		ID: f.ID, Artist: artist, ReleaseID: f.ReleaseID, Title: f.Title, Position: f.Position,
+		DurationMs: f.DurationMs, Credits: credits, Status: f.Status,
+		PreviewURL: u.Preview(f.ID, f.Status, f.PreviewKey),
+		ArtworkURL: u.Art(f.ArtworkKey),
+	}
+}
+
+// Pagination: keyset on (sort key, id). The cursor is opaque to clients.
+
+const (
+	DefaultLimit = 20
+	MaxLimit     = 100
+)
+
+type Cursor struct {
+	Key string
+	ID  uuid.UUID
+}
+
+var errBadPage = web.Err(http.StatusBadRequest, "bad_request", "The cursor or limit is not valid.")
+
+func EncodeCursor(key string, id uuid.UUID) string {
+	b, _ := json.Marshal([]string{key, id.String()})
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// TimeCursor encodes a (timestamp, id) position.
+func TimeCursor(t time.Time, id uuid.UUID) string {
+	return EncodeCursor(strconv.FormatInt(t.UnixMicro(), 10), id)
+}
+
+// Time reads the key of a cursor made by TimeCursor.
+func (c Cursor) Time() (time.Time, error) {
+	n, err := strconv.ParseInt(c.Key, 10, 64)
+	if err != nil {
+		return time.Time{}, errBadPage
+	}
+	return time.UnixMicro(n).UTC(), nil
+}
+
+// ParsePage reads ?cursor=&limit=. The cursor is nil on the first page.
+func ParsePage(r *http.Request) (limit int, cur *Cursor, err error) {
+	q := r.URL.Query()
+	limit = DefaultLimit
+	if s := q.Get("limit"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 {
+			return 0, nil, errBadPage
+		}
+		limit = min(n, MaxLimit)
+	}
+	if s := q.Get("cursor"); s != "" {
+		b, err := base64.RawURLEncoding.DecodeString(s)
+		if err != nil {
+			return 0, nil, errBadPage
+		}
+		var parts []string
+		if err := json.Unmarshal(b, &parts); err != nil || len(parts) != 2 {
+			return 0, nil, errBadPage
+		}
+		id, err := uuid.Parse(parts[1])
+		if err != nil {
+			return 0, nil, errBadPage
+		}
+		cur = &Cursor{Key: parts[0], ID: id}
+	}
+	return limit, cur, nil
+}

@@ -1,0 +1,254 @@
+import type * as T from './types'
+
+/** An error response from the API, or a network failure (status 0, code `network`). */
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: T.ErrorCode
+  constructor(status: number, code: T.ErrorCode, message: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+  }
+}
+
+export const isApiError = (e: unknown, code?: T.ErrorCode): e is ApiError =>
+  e instanceof ApiError && (code === undefined || e.code === code)
+
+/** The CSRF guard header every state-changing request must carry. */
+export const WRITE_HEADER = { 'X-Requested-With': 'radio' } as const
+
+type Query = Record<string, string | number | undefined | null>
+
+export type RequestOptions = {
+  body?: unknown
+  query?: Query
+  signal?: AbortSignal
+  /** Lets the request outlive the page (used for ending a play session on unload). */
+  keepalive?: boolean
+}
+
+export type Page = { cursor?: string; limit?: number }
+
+const STATUS_CODES: Record<number, T.ErrorCode> = {
+  401: 'unauthenticated',
+  402: 'membership_required',
+  403: 'forbidden',
+  404: 'not_found',
+  409: 'conflict',
+  422: 'invalid',
+  429: 'rate_limited',
+}
+
+export function buildUrl(path: string, query?: Query): string {
+  if (!query) return path
+  const params = new URLSearchParams()
+  for (const [k, v] of Object.entries(query)) {
+    if (v !== undefined && v !== null && v !== '') params.set(k, String(v))
+  }
+  const qs = params.toString()
+  return qs ? `${path}?${qs}` : path
+}
+
+export type FetchLike = (input: string, init: RequestInit) => Promise<Response>
+
+export type ApiOptions = {
+  fetch?: FetchLike
+  /**
+   * Called when a "fresh" route answers 403 `confirmation_required`. It should get the session
+   * freshly confirmed (email a link, wait for it to be opened) and resolve; the request is then
+   * sent once more. Rejecting (the person cancelled) fails the request with the original error.
+   */
+  onConfirmationRequired?: () => Promise<void>
+}
+
+export function createApi(options: ApiOptions = {}) {
+  const fetchImpl: FetchLike = options.fetch ?? ((input, init) => fetch(input, init))
+  let confirmHandler = options.onConfirmationRequired
+
+  async function request<R>(method: string, path: string, opts: RequestOptions = {}): Promise<R> {
+    try {
+      return await send<R>(method, path, opts)
+    } catch (e) {
+      if (!isApiError(e, 'confirmation_required') || !confirmHandler) throw e
+      try {
+        await confirmHandler()
+      } catch {
+        throw e
+      }
+      return send<R>(method, path, opts)
+    }
+  }
+
+  async function send<R>(method: string, path: string, opts: RequestOptions): Promise<R> {
+    const headers: Record<string, string> = { Accept: 'application/json' }
+    const write = method !== 'GET' && method !== 'HEAD'
+    if (write) Object.assign(headers, WRITE_HEADER)
+    let body: string | undefined
+    if (opts.body !== undefined) {
+      headers['Content-Type'] = 'application/json'
+      body = JSON.stringify(opts.body)
+    }
+    let res: Response
+    try {
+      res = await fetchImpl(buildUrl(path, opts.query), {
+        method,
+        headers,
+        body,
+        credentials: 'same-origin',
+        signal: opts.signal,
+        keepalive: opts.keepalive,
+      })
+    } catch (e) {
+      if (e instanceof DOMException && e.name === 'AbortError') throw e
+      throw new ApiError(0, 'network', 'Could not reach the server. Check your connection and try again.')
+    }
+    if (res.ok) {
+      // 202 and 204 carry no body, and a heartbeat may answer 200 with nothing to say.
+      const text = res.status === 204 ? '' : await res.text()
+      return (text ? JSON.parse(text) : undefined) as R
+    }
+    let code: T.ErrorCode = STATUS_CODES[res.status] ?? 'error'
+    let message = `Request failed (${res.status})`
+    try {
+      const data = (await res.json()) as Partial<T.ErrorBody>
+      if (data.error?.code) code = data.error.code
+      if (data.error?.message) message = data.error.message
+    } catch {
+      // Not JSON (for example a proxy error page): keep the defaults.
+    }
+    throw new ApiError(res.status, code, message)
+  }
+
+  const get = <R>(path: string, query?: Query, signal?: AbortSignal) => request<R>('GET', path, { query, signal })
+  const post = <R>(path: string, body?: unknown) => request<R>('POST', path, { body })
+  const patch = <R>(path: string, body: unknown) => request<R>('PATCH', path, { body })
+  const del = <R = void>(path: string, body?: unknown) => request<R>('DELETE', path, { body })
+  const list = <I>(path: string, query?: Query, signal?: AbortSignal) => get<T.List<I>>(path, query, signal)
+  const id = encodeURIComponent
+
+  return {
+    request,
+    /** Installs (or removes) the fresh-confirmation handler; the UI does this once it is mounted. */
+    setConfirmationHandler(handler: (() => Promise<void>) | undefined) {
+      confirmHandler = handler
+    },
+
+    // Site, sign-in and accounts
+    site: (signal?: AbortSignal) => get<T.Site>('/api/site', undefined, signal),
+    me: (signal?: AbortSignal) => get<T.Me>('/api/me', undefined, signal),
+    emailStart: (body: { email: string; next?: string }) => post<void>('/api/auth/email/start', body),
+    emailFinish: (token: string) => post<T.LinkResult>('/api/auth/email/finish', { token }),
+    confirmStart: (body: { next?: string } = {}) => post<void>('/api/auth/confirm/start', body),
+    logout: () => post<void>('/api/auth/logout'),
+    updateMe: (body: { displayName?: string }) => patch<T.Me>('/api/me', body),
+    deleteMe: () => del('/api/me'),
+    changeEmail: (newEmail: string) => post<void>('/api/me/email', { newEmail }),
+    identities: (signal?: AbortSignal) => get<{ items: T.Identity[] }>('/api/me/identities', undefined, signal),
+    unlinkIdentity: (provider: T.SignInMethod) => del(`/api/me/identities/${id(provider)}`),
+    sessions: (signal?: AbortSignal) => get<{ items: T.Session[] }>('/api/me/sessions', undefined, signal),
+    endLoginSession: (sessionId: string) => del(`/api/me/sessions/${id(sessionId)}`),
+    createArtist: (body: { name: string; slug: string; acceptTerms: true }) => post<T.ArtistProfile>('/api/artist', body),
+    artistProfile: (signal?: AbortSignal) => get<T.ArtistProfile>('/api/artist', undefined, signal),
+    updateArtist: (body: { name?: string; bio?: string; links?: T.ArtistLink[] }) =>
+      patch<T.ArtistProfile>('/api/artist', body),
+    audit: (page?: Page, signal?: AbortSignal) => list<T.AuditEntry>('/api/admin/audit', page, signal),
+
+    // Catalog
+    artists: (q: Page & { q?: string }, signal?: AbortSignal) => list<T.ArtistCard>('/api/artists', q, signal),
+    artistPage: (slug: string, signal?: AbortSignal) => get<T.ArtistPage>(`/api/artists/${id(slug)}`, undefined, signal),
+    release: (releaseId: string, signal?: AbortSignal) =>
+      get<T.Release>(`/api/releases/${id(releaseId)}`, undefined, signal),
+    track: (trackId: string, signal?: AbortSignal) => get<T.Track>(`/api/tracks/${id(trackId)}`, undefined, signal),
+    recent: (page?: Page, signal?: AbortSignal) => list<T.Release>('/api/browse/recent', page, signal),
+    myReleases: (page?: Page, signal?: AbortSignal) => list<T.Release>('/api/artist/releases', page, signal),
+    createRelease: (body: { title: string; kind: T.ReleaseKind; releaseDate?: string }) =>
+      post<T.Release>('/api/artist/releases', body),
+    updateRelease: (releaseId: string, body: { title?: string; kind?: T.ReleaseKind; releaseDate?: string }) =>
+      patch<T.Release>(`/api/artist/releases/${id(releaseId)}`, body),
+    deleteRelease: (releaseId: string) => del(`/api/artist/releases/${id(releaseId)}`),
+    createTrack: (body: { title: string; releaseId?: string; position?: number; credits?: T.Credit[] }) =>
+      post<T.Track>('/api/artist/tracks', body),
+    updateTrack: (
+      trackId: string,
+      body: { title?: string; releaseId?: string; position?: number; credits?: T.Credit[] },
+    ) => patch<T.Track>(`/api/artist/tracks/${id(trackId)}`, body),
+    deleteTrack: (trackId: string) => del(`/api/artist/tracks/${id(trackId)}`),
+    myTracks: (page?: Page, signal?: AbortSignal) => list<T.Track>('/api/artist/tracks', page, signal),
+    /** Own track in any status; used to poll conversion. */
+    myTrack: (trackId: string, signal?: AbortSignal) =>
+      get<T.Track>(`/api/artist/tracks/${id(trackId)}`, undefined, signal),
+
+    // Media
+    trackUpload: (trackId: string, body: { contentType: string; sizeBytes: number }) =>
+      post<T.UploadLink>(`/api/artist/tracks/${id(trackId)}/upload`, body),
+    trackUploadComplete: (trackId: string) => post<T.Track>(`/api/artist/tracks/${id(trackId)}/upload/complete`),
+    artworkUpload: (releaseId: string, body: { contentType: string; sizeBytes: number }) =>
+      post<T.ImageUploadLink>(`/api/artist/releases/${id(releaseId)}/artwork`, body),
+    artworkComplete: (releaseId: string, key: string) =>
+      post<{ artworkUrl: string }>(`/api/artist/releases/${id(releaseId)}/artwork/complete`, { key }),
+    imageUpload: (body: { contentType: string; sizeBytes: number }) =>
+      post<T.ImageUploadLink>('/api/artist/image', body),
+    imageComplete: (key: string) => post<{ imageUrl: string }>('/api/artist/image/complete', { key }),
+    play: (trackId: string, body: { device?: string } = {}) => post<T.PlayGrant>(`/api/play/${id(trackId)}`, body),
+    heartbeat: (sessionId: string, body: { positionMs: number; segment: number }) =>
+      post<T.HeartbeatResult | undefined>(`/api/play/sessions/${id(sessionId)}/heartbeat`, body),
+    endSession: (sessionId: string, opts: { keepalive?: boolean } = {}) =>
+      request<void>('POST', `/api/play/sessions/${id(sessionId)}/end`, { keepalive: opts.keepalive }),
+
+    // Billing
+    checkout: () => post<{ url: string }>('/api/billing/checkout'),
+    portal: () => post<{ url: string }>('/api/billing/portal'),
+    connectStart: () => post<{ url: string }>('/api/artist/connect'),
+    connectStatus: (signal?: AbortSignal) => get<T.ConnectStatus>('/api/artist/connect', undefined, signal),
+
+    // Payouts and reports
+    allocations: (month?: string, signal?: AbortSignal) => get<T.MemberMonth>('/api/me/allocations', { month }, signal),
+    dashboard: (month?: string, signal?: AbortSignal) =>
+      get<T.ArtistDashboard>('/api/artist/dashboard', { month }, signal),
+    payouts: (page?: Page, signal?: AbortSignal) => list<T.Payout>('/api/artist/payouts', page, signal),
+    adminMonths: (page?: Page, signal?: AbortSignal) => list<T.AdminMonth>('/api/admin/months', page, signal),
+    adminPayouts: (q: Page & { status?: T.Payout['status']; month?: string }, signal?: AbortSignal) =>
+      list<T.AdminPayout>('/api/admin/payouts', q, signal),
+    /** Settles a transfer whose outcome is unknown; `paid` needs `transferId`. */
+    resolvePayout: (payoutId: string, body: { outcome: 'paid' | 'failed'; transferId?: string }) =>
+      post<T.Payout>(`/api/admin/payouts/${id(payoutId)}/resolve`, body),
+    reconcileBilling: () => post<{ queued: boolean } | undefined>('/api/admin/billing/reconcile'),
+    runMonth: (month: string) => post<void>(`/api/admin/months/${id(month)}/run`),
+    flags: (q: Page & { status?: T.FraudFlag['status'] }, signal?: AbortSignal) =>
+      list<T.FraudFlag>('/api/admin/flags', q, signal),
+    resolveFlag: (flagId: string, outcome: 'cleared' | 'confirmed') =>
+      post<T.FraudFlag>(`/api/admin/flags/${id(flagId)}/resolve`, { outcome }),
+
+    // Moderation
+    submitTakedown: (body: {
+      trackId: string
+      claimantName: string
+      claimantEmail: string
+      noticeText: string
+      swornStatement: true
+    }) => post<void>('/api/takedowns', body),
+    adminTakedowns: (q: Page & { status?: T.TakedownStatus }, signal?: AbortSignal) =>
+      list<T.Takedown>('/api/admin/takedowns', q, signal),
+    takedownAction: (takedownId: string, body: { action: 'remove' | 'reject' | 'restore'; note: string }) =>
+      post<T.Takedown>(`/api/admin/takedowns/${id(takedownId)}/action`, body),
+    myTakedowns: (page?: Page, signal?: AbortSignal) => list<T.Takedown>('/api/artist/takedowns', page, signal),
+    counterNotice: (takedownId: string, text: string) =>
+      post<T.Takedown>(`/api/artist/takedowns/${id(takedownId)}/counter-notice`, { text }),
+  }
+}
+
+export type Api = ReturnType<typeof createApi>
+
+export const api = createApi()
+
+/** Where a sign-in with Google or Discord starts. A plain navigation, not a fetch. */
+export function oauthStartUrl(provider: 'google' | 'discord', opts: { next?: string; link?: boolean } = {}): string {
+  return buildUrl(`/api/auth/oauth/${provider}/start`, { next: opts.next, link: opts.link ? 1 : undefined })
+}
+
+/** Only same-site paths are accepted as a place to go after signing in. */
+export function safeNext(next: string | null | undefined, fallback = '/browse'): string {
+  if (!next || !next.startsWith('/') || next.startsWith('//') || next.startsWith('/\\')) return fallback
+  return next
+}

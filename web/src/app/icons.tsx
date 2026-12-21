@@ -1,0 +1,28 @@
+// Small inline icons for the player. They are hidden from assistive technology: the buttons carry the labels.
+const base = { width: 20, height: 20, viewBox: '0 0 24 24', fill: 'currentColor', 'aria-hidden': true, focusable: false } as const
+const line = { ...base, fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' } as const
+
+export const PlayIcon = () => (
+  <svg {...base}><path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11-6.86a1 1 0 0 0 0-1.7l-11-6.86A1 1 0 0 0 8 5.14Z" /></svg>
+)
+export const PauseIcon = () => (
+  <svg {...base}><rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" /></svg>
+)
+export const NextIcon = () => (
+  <svg {...base}><path d="M5 5.6v12.8a1 1 0 0 0 1.55.83L15 13.5v4.9a1 1 0 0 0 2 0V5.6a1 1 0 0 0-2 0v4.9L6.55 4.77A1 1 0 0 0 5 5.6Z" /></svg>
+)
+export const PrevIcon = () => (
+  <svg {...base}><path d="M19 5.6v12.8a1 1 0 0 1-1.55.83L9 13.5v4.9a1 1 0 0 1-2 0V5.6a1 1 0 0 1 2 0v4.9l8.45-5.73A1 1 0 0 1 19 5.6Z" /></svg>
+)
+export const VolumeIcon = ({ muted }: { muted: boolean }) => (
+  <svg {...line}>
+    <path d="M11 5 6 9H3v6h3l5 4V5Z" fill="currentColor" />
+    {muted ? <path d="m16 9 5 6m0-6-5 6" /> : <path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" />}
+  </svg>
+)
+export const QueueIcon = () => (
+  <svg {...line}><path d="M4 6h16M4 12h10M4 18h10M18 12v6m-3-3h6" /></svg>
+)
+export const CloseIcon = () => (
+  <svg {...line}><path d="m6 6 12 12M18 6 6 18" /></svg>
+)
