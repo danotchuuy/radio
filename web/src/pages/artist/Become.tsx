@@ -39,7 +39,7 @@ export function BecomeArtist() {
   const taken = isApiError(create.error, 'conflict')
 
   return (
-    <Page title="Upload your music" intro={`Create an artist page on ${site.name}. Members’ fees go to the artists they listen to, and you are paid monthly.`}>
+    <Page title="Upload your music" intro={`Create an artist page on ${site.name}. Members’ subscriptions go to the artists they listen to, and you are paid monthly.`}>
       <form className="form" onSubmit={submit} noValidate>
         <TextField
           label="Artist name"

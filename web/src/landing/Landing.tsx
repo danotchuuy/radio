@@ -36,14 +36,14 @@ function Equalizer() {
   )
 }
 
-/** One member's fee flowing only to the artists they played. */
+/** One member's subscription flowing only to the artists they played. */
 function FlowDiagram({ shares, labels, money }: { shares: number[]; labels: string[]; money: (c: number) => string }) {
   const total = shares.reduce((a, b) => a + b, 0) || 1
   const ys = [40, 120]
   return (
-    <svg viewBox="0 0 420 160" className="w-full" role="img" aria-label={`A member’s fee flows to the artists they played: ${labels.map((l, i) => `${l} ${money(shares[i] ?? 0)}`).join(', ')}.`}>
+    <svg viewBox="0 0 420 160" className="w-full" role="img" aria-label={`A member’s subscription flows to the artists they played: ${labels.map((l, i) => `${l} ${money(shares[i] ?? 0)}`).join(', ')}.`}>
       <rect x="6" y="56" width="104" height="48" rx="12" className="fill-white/5 stroke-white/20" />
-      <text x="58" y="85" textAnchor="middle" className="fill-white text-[13px] font-medium">Your fee</text>
+      <text x="58" y="85" textAnchor="middle" className="fill-white text-[13px] font-medium">Your subscription</text>
       {shares.map((s, i) => (
         <g key={i}>
           <path d={`M110 80 C 190 80, 200 ${ys[i]}, 290 ${ys[i]}`} fill="none" className="stroke-white/10" strokeWidth={2 + (s / total) * 12} strokeLinecap="round" />
@@ -65,7 +65,7 @@ function Example({ site }: { site: Site }) {
   const hoursB = EXAMPLE_HOURS - hoursA
   const [a = 0, bShare = 0] = splitByListening(b.distributedCents, [hoursA * 3600, hoursB * 3600])
   const rows: [string, string][] = [
-    ['Membership fee', money(b.feeCents)],
+    ['Subscription', money(b.feeCents)],
     [`Card processing (about ${DEFAULT_RATES.processingPercent}% + ${money(DEFAULT_RATES.processingFixedCents)})`, `−${money(b.processingCents)}`],
     [`Site share (${DEFAULT_RATES.siteSharePercent}% of ${money(b.afterProcessingCents)})`, `−${money(b.siteShareCents)}`],
   ]
@@ -75,7 +75,7 @@ function Example({ site }: { site: Site }) {
       <GlowCard>
         <h3 className="text-lg font-semibold text-white">Where a {money(fee)} membership goes</h3>
         <table className="mt-4 w-full text-left text-sm">
-          <caption className="sr-only">Worked example for one month’s membership fee</caption>
+          <caption className="sr-only">Worked example for one month’s subscription</caption>
           <tbody>
             {rows.map(([k, v]) => (
               <tr key={k} className="border-b border-white/10">
@@ -127,7 +127,7 @@ function Example({ site }: { site: Site }) {
 const STEPS: { title: string; body: string }[] = [
   { title: 'Join', body: 'One monthly membership. Stream everything on the site, in your browser.' },
   { title: 'Listen', body: 'Play what you like. We count the time you spend with each artist.' },
-  { title: 'Your fee follows you', body: 'At the end of the month your fee is divided among the artists you played, and nobody else.' },
+  { title: 'Your subscription follows you', body: 'At the end of the month your subscription is divided among the artists you played, and nobody else.' },
 ]
 
 function Page({ site }: { site: Site }) {
@@ -163,7 +163,7 @@ function Page({ site }: { site: Site }) {
             {site.tagline || 'Your membership pays the artists you play'}
           </h1>
           <p className="mx-auto mt-6 max-w-2xl animate-rise text-lg text-white/70 [animation-delay:160ms]">
-            {site.name} is a membership music site. Each member’s fee is divided among the artists that member listened to. Your money never
+            {site.name} is a membership music site. Each member’s subscription is divided among the artists that member listened to. Your money never
             goes into a pool for artists you did not play.
           </p>
           <div className="mt-10 flex animate-rise flex-wrap items-center justify-center gap-4 [animation-delay:240ms]">
@@ -193,7 +193,7 @@ function Page({ site }: { site: Site }) {
         <section aria-labelledby="split-h" className="reveal mx-auto max-w-6xl px-6 py-16">
           <h2 id="split-h" className="text-center text-3xl font-bold tracking-tight">The split, in numbers</h2>
           <p className="mx-auto mt-3 max-w-2xl text-center text-white/70">
-            What is left of your fee after card processing and the site’s share is divided by the time you spent listening to each artist.
+            What is left of your subscription after card processing and the site’s share is divided by the time you spent listening to each artist.
           </p>
           <div className="mt-10">
             <Example site={site} />
@@ -206,15 +206,15 @@ function Page({ site }: { site: Site }) {
             <GlowCard>
               <h3 className="text-lg font-semibold text-white/60">A shared pool</h3>
               <p className="mt-2 text-white/70">
-                Everyone’s fees are added together and divided by total plays. One account looping tracks around the clock takes money from every
-                artist, and your fee mostly pays for music you never heard.
+                Everyone’s subscriptions are added together and divided by total plays. One account looping tracks around the clock takes money from every
+                artist, and your subscription mostly pays for music you never heard.
               </p>
             </GlowCard>
             <GlowCard className="border-accent/50">
               <h3 className="text-lg font-semibold">A split per member</h3>
               <p className="mt-2 text-white/70">
-                An account can only move its own fee. Listen to one artist all month and they receive your whole share. Every month you can see
-                where your fee went, artist by artist.
+                An account can only move its own subscription. Listen to one artist all month and they receive your whole share. Every month you can see
+                where your subscription went, artist by artist.
               </p>
             </GlowCard>
           </div>
@@ -226,7 +226,7 @@ function Page({ site }: { site: Site }) {
               <div>
                 <h2 id="artists" className="text-3xl font-bold tracking-tight">Make music?</h2>
                 <p className="mt-3 max-w-2xl text-white/70">
-                  Upload your own recordings, with artwork and credits. Your listeners’ fees come to you, paid monthly, and your dashboard shows
+                  Upload your own recordings, with artwork and credits. Your listeners’ subscriptions come to you, paid monthly, and your dashboard shows
                   plays, listeners and earnings. You keep ownership of your music.
                 </p>
               </div>

@@ -46,7 +46,8 @@ export function AppRoutes() {
           <Route path="/auth/error" element={<AuthError />} />
           <Route path="/account" element={<RequireUser><Account /></RequireUser>} />
           <Route path="/membership" element={<Membership />} />
-          <Route path="/membership/fee" element={<RequireUser><FeeReport /></RequireUser>} />
+          <Route path="/membership/subscription" element={<RequireUser><FeeReport /></RequireUser>} />
+          <Route path="/membership/fee" element={<Navigate to="/membership/subscription" replace />} />
           <Route path="/artist/start" element={<RequireUser><BecomeArtist /></RequireUser>} />
           <Route path="/artist" element={<RequireArtist><ArtistDashboard /></RequireArtist>} />
           <Route path="/artist/profile" element={<RequireArtist><ArtistProfile /></RequireArtist>} />

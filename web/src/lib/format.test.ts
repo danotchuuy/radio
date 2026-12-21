@@ -62,7 +62,7 @@ describe('the per-member split', () => {
       expect(splitByListening(387, secs).reduce((a, b) => a + b, 0)).toBe(387)
     }
   })
-  it('never lets processing exceed the fee', () => {
+  it('never lets processing exceed the subscription', () => {
     expect(breakdown(20).distributedCents).toBe(0)
   })
 })

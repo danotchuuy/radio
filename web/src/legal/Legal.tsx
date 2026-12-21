@@ -42,11 +42,11 @@ const terms: Doc = {
         charged in advance by our payment provider, and renews every month until you cancel. You can cancel at any time from the Membership
         page; you keep access until the end of the period you have paid for. If a renewal payment fails we may stop streaming until it succeeds.
       </p>
-      <h2>Where your fee goes</h2>
+      <h2>Where your subscription goes</h2>
       <p>
-        Each month, after card processing costs and our share, your fee is divided among the artists you listened to, in proportion to the time
+        Each month, after card processing costs and our share, your subscription is divided among the artists you listened to, in proportion to the time
         you spent listening to each. If you listened to nobody in a month, that amount is divided among all artists according to listening
-        across {s.name} that month. Your “Where my fee went” page shows the result.
+        across {s.name} that month. Your “Where my subscription went” page shows the result.
       </p>
       <h2>What you may not do</h2>
       <ul>
@@ -94,7 +94,7 @@ const uploadTerms: Doc = {
       </p>
       <h2>How you are paid</h2>
       <p>
-        Each member’s fee, after card processing costs and our share, is divided among the artists that member listened to, by listening time. A
+        Each member’s subscription, after card processing costs and our share, is divided among the artists that member listened to, by listening time. A
         play counts once a member has listened for at least 30 seconds. Payouts are made monthly through our payment provider to artists who
         have completed its identity checks; balances below the minimum payout carry forward. Refunds and chargebacks are deducted from later
         months.
@@ -131,7 +131,7 @@ const privacy: Doc = {
       <ul>
         <li><strong>Account details:</strong> your email address and display name, and which sign-in services you have linked.</li>
         <li><strong>Sessions:</strong> the devices you are signed in on, so that you can see and end them.</li>
-        <li><strong>Listening history:</strong> which tracks you played, when and for how long. This is what divides your fee among artists.</li>
+        <li><strong>Listening history:</strong> which tracks you played, when and for how long. This is what divides your subscription among artists.</li>
         <li><strong>Payment status:</strong> whether your membership is active and when it renews. Card details are held by our payment provider and never reach us.</li>
         <li><strong>Artists:</strong> your page details and uploads. Identity, bank and tax details are collected and held by our payment provider.</li>
         <li><strong>Technical records:</strong> a scrambled form of your network address and basic device information, used to detect fake plays and abuse.</li>

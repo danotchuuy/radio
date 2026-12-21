@@ -221,13 +221,13 @@ try {
     await mp.goto('/legal/terms')
     await until(async () => (await state()).ended.includes(open), 'the session to be ended on unload')
   })
-  await step('member: where my fee went, membership status, account settings', async () => {
-    await mp.goto('/membership/fee')
+  await step('member: where my subscription went, membership status, account settings', async () => {
+    await mp.goto('/membership/subscription')
     await mp.getByRole('heading', { name: 'Artists you supported' }).waitFor()
     assert((await mp.locator('.bars .bar-row').count()) === 3, 'expected three artist bars')
     const text = await mp.locator('main').innerText()
-    for (const a of ['$5.00', '−$0.45', '−$0.68', '$3.87', '$2.18', '$1.21', '$0.48']) assert(text.includes(a), `fee page lacks ${a}`)
-    await mp.screenshot({ path: join(out, 'fee-report.png'), fullPage: true })
+    for (const a of ['$5.00', '−$0.45', '−$0.68', '$3.87', '$2.18', '$1.21', '$0.48']) assert(text.includes(a), `subscription page lacks ${a}`)
+    await mp.screenshot({ path: join(out, 'subscription-report.png'), fullPage: true })
     await mp.getByRole('button', { name: 'Previous month' }).click()
     await mp.getByText('No listening this month').first().waitFor()
     await mp.goto('/membership')

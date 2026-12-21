@@ -71,9 +71,17 @@ func LoadRules(path string) (Rules, error) {
 	if err != nil {
 		return r, fmt.Errorf("abuse rules: %w", err)
 	}
+	// The same file also holds the playback thresholds read by internal/media.
+	// Name those keys here so they are accepted, while any other unknown key
+	// is still rejected.
+	file := struct {
+		*Rules
+		MaxSimultaneousSessions        json.RawMessage `json:"maxSimultaneousSessions"`
+		MaxCreditedPlaysPerTrackPerDay json.RawMessage `json:"maxCreditedPlaysPerTrackPerDay"`
+	}{Rules: &r}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&r); err != nil {
+	if err := dec.Decode(&file); err != nil {
 		return r, fmt.Errorf("abuse rules %s: %w", path, err)
 	}
 	return r, nil

@@ -1,0 +1,240 @@
+# Configuration
+
+Every setting is an environment variable, read once at start-up by `internal/config/config.go`.
+`.env.example` lists them all with placeholder values. This page groups them by the feature they
+turn on and says what happens when they are missing.
+
+Durations use Go syntax (`20m`, `72h`). Both sites run with the same values, apart from
+`SITE_ACTIVE`.
+
+## Summary
+
+| Feature | Settings it needs | Without them |
+| --- | --- | --- |
+| Start at all | `DATABASE_URL`, `SITE_NAME` | The process exits with an error |
+| Playback tokens | `TOKEN_SIGNING_KEY` | The process exits, unless `DEV_MODE=true` |
+| Sign-in by emailed link | The four email settings | No link is sent, so nobody can sign in (in `DEV_MODE` the link is logged) |
+| Sign-in with Google | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | The button is hidden and the routes return 404 |
+| Sign-in with Discord | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | The button is hidden and the routes return 404 |
+| Bounce and complaint handling | `SES_TOPIC_ARN` | `POST /api/ses/notifications` returns 404 |
+| Memberships | `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET` | Billing routes return 503 `billing_unconfigured` |
+| Artist payouts | The Stripe settings, and `SITE_ACTIVE=true` | No transfers are made; balances carry forward |
+| Uploads and conversion | The four R2 settings, ffmpeg, `SITE_ACTIVE=true` | Upload routes return 503 |
+| Streaming | `MEDIA_BASE_URL`, plus the edge Worker's own variables | Players get addresses that do not resolve |
+| Correct per-visitor rate limits behind the tunnel | `CLIENT_IP_HEADER` | Every visitor shares one rate-limit bucket |
+
+## Always required
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | PostgreSQL connection string. Migrations run at start-up. |
+| `SITE_NAME` | The public name of the site. It is configuration, never code. |
+
+## Process
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `MODE` | `all` | `web` serves HTTP, `worker` runs background jobs, `all` does both. The `-mode` flag overrides it. |
+| `LISTEN_ADDR` | `:8080` | Address the HTTP server listens on. |
+| `SITE_ACTIVE` | `true` | `true` only at the site that is serving. Payout runs, upload conversion and the cleanup jobs do nothing elsewhere. |
+| `DEV_MODE` | `false` | Local development only. Drops the cookie `Secure` flag, logs emails when SES is not set, and uses a temporary token key when `TOKEN_SIGNING_KEY` is empty. Never set it on a public site. |
+| `CLIENT_IP_HEADER` | empty | Header a trusted proxy sets with the visitor's address. Behind the Cloudflare tunnel set it to `CF-Connecting-IP`. Leave it empty when clients connect directly, because a direct client could forge the header. |
+
+## Branding
+
+One image serves any name: the front end fetches these from `GET /api/site` when it loads.
+
+| Variable | Default | Used for |
+| --- | --- | --- |
+| `SITE_NAME` | required | Page titles, headers, emails, legal pages |
+| `SITE_TAGLINE` | empty | Landing page and link previews |
+| `PUBLIC_BASE_URL` | `http://localhost:8080` | Links in emails, Stripe return addresses, Google and Discord callbacks, the playback token issuer |
+| `SUPPORT_EMAIL` | empty | Contact pages. Contact links are hidden when empty. |
+| `COPYRIGHT_EMAIL` | empty | Copyright and takedown pages |
+| `LEGAL_ENTITY_NAME` | empty | Terms, privacy policy, footer. The site name is shown when empty. |
+| `BRAND_ASSETS_DIR` | empty | Directory holding `logo.*`, `icon.*` and the link-preview image (svg, png, webp, jpg or ico). No logo or icon is shown when empty. |
+| `BRAND_ACCENT_COLOR` | `#3b6fd4` | Theme accent |
+
+Set `PUBLIC_BASE_URL` correctly before anything else. A wrong value breaks emailed links, the
+provider callbacks, the Stripe return pages and playback tokens.
+
+## Sign-in
+
+No passwords are stored. Emailed one-time links are always offered; Google and Discord appear
+only when configured.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `SESSION_TTL` | `720h` | How long a session lasts without use |
+| `SIGN_IN_LINK_TTL` | `15m` | Lifetime of an emailed link |
+| `FRESH_CONFIRM_WINDOW` | `10m` | How long an email confirmation unlocks destructive actions |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | empty | Google sign-in. Both must be set. |
+| `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | empty | Discord sign-in. Both must be set. |
+| `IP_HASH_SALT` | empty | Salt for hashing visitor addresses in sign-in links and the play log. Set a long random value: `openssl rand -hex 32`. |
+
+Register these callback addresses with the providers, and update them if the domain changes:
+
+- Google: `PUBLIC_BASE_URL/api/auth/oauth/google/callback`
+- Discord: `PUBLIC_BASE_URL/api/auth/oauth/discord/callback`
+
+The cookie that carries a Google or Discord sign-in between the redirect and the callback is
+signed with a key derived from `TOKEN_SIGNING_KEY` and `IP_HASH_SALT`. If both are empty the key
+is random per process, so a sign-in that starts on one process and returns to another fails.
+
+There is no route that makes an administrator. Set the flag in the database:
+
+```sql
+UPDATE users SET is_admin = true WHERE email = 'you@example.com';
+```
+
+## Email (Amazon SES)
+
+Email carries sign-in links, confirmations, membership receipts and payout notices.
+
+| Variable | Purpose |
+| --- | --- |
+| `SES_REGION` | AWS region of the SES identity |
+| `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY` | IAM key allowed to send through SES |
+| `EMAIL_FROM` | Sender address on the verified sending domain |
+| `SES_TOPIC_ARN` | The SNS topic allowed to post bounces and complaints |
+
+All of the first four must be set for mail to be sent. Otherwise:
+
+- with `DEV_MODE=true`, each message is written to the log, including the sign-in link;
+- without it, sending fails. Sign-in still answers "check your email", but no link arrives.
+
+Outside the application: the sending domain needs SPF, DKIM and DMARC records, and SES production
+access must be requested, since new accounts only deliver to verified addresses. Subscribe the SNS
+topic to `PUBLIC_BASE_URL/api/ses/notifications` over HTTPS. An address that hard-bounces or
+complains is not mailed again.
+
+## Memberships and payouts (Stripe)
+
+| Variable | Purpose |
+| --- | --- |
+| `STRIPE_SECRET_KEY` | Secret API key. Use a test-mode key outside production. |
+| `STRIPE_PRICE_ID` | The monthly membership price. Also the source of the price and currency shown on the site. |
+| `STRIPE_WEBHOOK_SECRET` | Signing secret for `POST /api/stripe/webhook`. Accepts a comma-separated list. |
+
+Stripe gives the account endpoint and the Connect endpoint different signing secrets, and both
+post to the same route, so list both in `STRIPE_WEBHOOK_SECRET`.
+
+Without `STRIPE_SECRET_KEY`, checkout, the customer portal and artist onboarding return 503
+`billing_unconfigured`, the site shows no price, and payout transfers are not attempted.
+Membership status changes only when a webhook arrives, so a missing or wrong webhook secret
+leaves paying members without access.
+
+These control the split. The defaults are the design's planning figures.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `SITE_SHARE_BPS` | `1500` | The site's share of a fee after card processing, in basis points (1500 is 15%) |
+| `PAYOUT_MIN_CENTS` | `1000` | Smallest balance that is paid out. Smaller balances carry forward. |
+| `PAYOUT_DAY_OF_MONTH` | `5` | Day the previous month is closed and paid |
+| `GRACE_PERIOD` | `72h` | Access kept after a failed renewal |
+
+After a failover, run `radio -reconcile` at the new active site to re-sync memberships and charges
+from Stripe.
+
+## Uploads, conversion and streaming (Cloudflare R2)
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `R2_ENDPOINT` | empty | S3 endpoint of the R2 account |
+| `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | empty | R2 API token |
+| `R2_BUCKET` | empty | The one bucket. Prefixes: `originals/`, `hls/`, `previews/`, `art/` |
+| `MEDIA_BASE_URL` | empty | Public address of the edge Worker in front of the bucket |
+| `FFMPEG_PATH` | `ffmpeg` | ffmpeg executable, needed in worker mode. The container image includes it. |
+| `TOKEN_SIGNING_KEY` | empty | Base64 Ed25519 seed that signs playback tokens: `openssl rand -base64 32` |
+| `TOKEN_TTL` | `20m` | Lifetime of a playback token |
+| `UPLOADS_PER_DAY` | `10` | New tracks an artist may create per day |
+| `TERMS_VERSION` | `1` | Version of the upload terms recorded when an artist accepts them |
+
+All four R2 settings must be set, or the upload routes return 503. Conversion runs only in worker
+mode at the active site.
+
+### Bucket CORS policy
+
+Browsers send uploads straight to the bucket, which is a different origin from the site. The
+bucket must carry a CORS policy allowing `PUT` from the site's origin, or the browser blocks every
+upload with a CORS error. Set it once per bucket, and again if `PUBLIC_BASE_URL` changes:
+
+```
+radio -storage-cors
+```
+
+This replaces the bucket's CORS policy with one that allows `PUT` from the scheme and host of
+`PUBLIC_BASE_URL`. The R2 token must be allowed to change bucket settings; a token limited to
+reading and writing objects is refused. The same policy can be pasted into the Cloudflare
+dashboard under the bucket's Settings, CORS Policy:
+
+```json
+[
+  {
+    "AllowedOrigins": ["https://your-site.example"],
+    "AllowedMethods": ["PUT"],
+    "AllowedHeaders": ["*"],
+    "ExposeHeaders": ["ETag"],
+    "MaxAgeSeconds": 3600
+  }
+]
+```
+
+The origin must match exactly: scheme and host, no path and no trailing slash.
+
+The edge Worker in `edge/` has its own variables, set in `edge/wrangler.toml` or the Cloudflare
+dashboard:
+
+| Worker variable | Value |
+| --- | --- |
+| `TOKEN_PUBLIC_KEY` | The public half of `TOKEN_SIGNING_KEY`. Print it with `radio -token-public-key`. |
+| `TOKEN_ISSUER` | The same value as `PUBLIC_BASE_URL` |
+| `SITE_ORIGIN` | The scheme and host of `PUBLIC_BASE_URL` |
+| `MEDIA` (R2 binding) | The bucket named in `R2_BUCKET` |
+
+If the key, issuer or origin do not match the application's, the Worker refuses every stream.
+
+## Abuse thresholds
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ABUSE_RULES_FILE` | empty | Path to a private JSON file of fake-play thresholds |
+
+The file is kept outside the repository. Built-in conservative defaults apply when the variable is
+empty or the file is absent. One file holds both sets of keys:
+
+- playback limits, shown in `internal/media/abuse-rules.example.json`;
+- payout review rules, shown in `internal/payouts/abuse-rules.example.json`.
+
+A file that exists but cannot be parsed, or has a misspelt payout key, fails the payout run, so a
+typo cannot silently loosen the rules.
+
+## Container entrypoint
+
+These are read by `deploy/image/entrypoint.sh`, not by the binary.
+
+| Variable | Purpose |
+| --- | --- |
+| `PEER_HEALTH_URL` | The other site's `/healthz`. A site set active refuses to start while the other answers active. |
+| `FENCE_FILE` | Path of the marker that fences a site (default `/fence/FENCED`) |
+| `FENCE_HOLD_SECONDS` | Pause before exiting when fenced, so a restart policy does not spin |
+
+## Tests
+
+| Variable | Purpose |
+| --- | --- |
+| `RADIO_TEST_PG` | Admin connection string for database tests. Defaults to the local `radio-pg` container; tests skip when it cannot be reached. |
+
+## Smallest useful set-ups
+
+Local development, with sign-in links printed in the log:
+
+```
+DATABASE_URL=postgres://postgres:postgres@127.0.0.1:54329/postgres?sslmode=disable
+SITE_NAME=Working Name
+DEV_MODE=true
+```
+
+A public site needs at least: `DATABASE_URL`, `SITE_NAME`, `PUBLIC_BASE_URL`, `TOKEN_SIGNING_KEY`,
+`IP_HASH_SALT`, `CLIENT_IP_HEADER`, the four email settings, the three Stripe settings, the four
+R2 settings and `MEDIA_BASE_URL`.

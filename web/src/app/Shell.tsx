@@ -91,7 +91,7 @@ export function Shell({ children }: { children: ReactNode }) {
                 items={[
                   { label: 'Account settings', href: '/account' },
                   { label: 'Membership', href: '/membership' },
-                  { label: 'Where my fee went', href: '/membership/fee' },
+                  { label: 'Where my subscription went', href: '/membership/subscription' },
                   user.artistId ? { label: 'Artist dashboard', href: '/artist' } : { label: 'Upload your music', href: '/artist/start' },
                   { label: 'Log out', onSelect: () => void logout() },
                 ]}

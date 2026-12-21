@@ -25,7 +25,7 @@ for the rule and for what it does not guarantee.
 ## Configuration
 
 `wrangler.toml` holds placeholders only. Per deployment set the R2 bucket name
-and the variables `TOKEN_PUBLIC_KEY` (from `media.Module.PublicKeyBase64()`),
+and the variables `TOKEN_PUBLIC_KEY` (print it with `radio -token-public-key`),
 `TOKEN_ISSUER` (the application's `PUBLIC_BASE_URL`) and `SITE_ORIGIN`. None
 of these is a secret. With no public key configured the Worker refuses every
 protected request.
