@@ -170,3 +170,39 @@ WHERE id = $1 AND status IN ('live', 'failed') AND deleted_at IS NULL AND hls_pr
 SELECT id FROM tracks
 WHERE id = $1 AND status = 'processing' AND deleted_at IS NULL AND original_key IS NOT NULL
 FOR UPDATE;
+
+-- Automatic lyric sync ------------------------------------------------------
+
+-- name: GetTrackForAutosync :one
+SELECT id, artist_id, status, duration_ms, original_key, deleted_at
+FROM tracks WHERE id = $1;
+
+-- name: CountAutosyncsSince :one
+SELECT count(*) FROM lyrics_autosyncs
+WHERE artist_id = $1 AND requested_at > sqlc.arg(since)::timestamptz;
+
+-- name: SupersedeAutosyncs :exec
+UPDATE lyrics_autosyncs SET status = 'superseded', finished_at = sqlc.arg(now)::timestamptz
+WHERE track_id = $1 AND status IN ('queued', 'running');
+
+-- name: InsertAutosync :exec
+INSERT INTO lyrics_autosyncs (id, track_id, artist_id, status, lines, requested_at)
+VALUES ($1, $2, $3, 'queued', $4, $5);
+
+-- name: LatestAutosync :one
+SELECT * FROM lyrics_autosyncs
+WHERE track_id = $1 AND status <> 'superseded'
+ORDER BY requested_at DESC LIMIT 1;
+
+-- name: GetAutosync :one
+SELECT * FROM lyrics_autosyncs WHERE id = $1;
+
+-- name: StartAutosync :execrows
+UPDATE lyrics_autosyncs SET status = 'running', started_at = sqlc.arg(now)::timestamptz
+WHERE id = $1 AND status IN ('queued', 'running');
+
+-- name: FinishAutosync :execrows
+UPDATE lyrics_autosyncs
+SET status = sqlc.arg(status), result = sqlc.narg(result), error = sqlc.narg(error),
+    finished_at = sqlc.arg(now)::timestamptz
+WHERE id = $1 AND status = 'running';

@@ -59,6 +59,16 @@ type Config struct {
 	MediaBaseURL      string // public URL of the edge Worker in front of the bucket
 	FFmpegPath        string
 
+	// Automatic lyric sync: the worker runs whisper.cpp on the track to
+	// suggest line times. Off unless a model file is set. LyricsSyncModel must
+	// be readable by the worker; the web process only reads it to know the
+	// feature is on.
+	LyricsSyncModel    string // path of a ggml whisper model, such as /models/ggml-small.bin
+	LyricsSyncDTW      string // whisper-cli --dtw preset; empty: worked out from the model's file name
+	LyricsSyncLanguage string // a language code, or "auto" to detect it per track
+	LyricsSyncThreads  int
+	WhisperPath        string
+
 	// Playback tokens: Ed25519, signed here, verified by the edge Worker
 	TokenSigningKey string // base64 Ed25519 seed (32 bytes)
 	TokenTTL        time.Duration
@@ -90,6 +100,9 @@ type Config struct {
 func (c *Config) GoogleEnabled() bool  { return c.GoogleClientID != "" && c.GoogleClientSecret != "" }
 func (c *Config) DiscordEnabled() bool { return c.DiscordClientID != "" && c.DiscordClientSecret != "" }
 func (c *Config) TwitchEnabled() bool  { return c.TwitchClientID != "" && c.TwitchClientSecret != "" }
+
+// LyricsAutoSyncEnabled: artists may ask the worker to sync lyrics for them.
+func (c *Config) LyricsAutoSyncEnabled() bool { return c.LyricsSyncModel != "" }
 
 // SignInMethods lists the configured methods, email first.
 func (c *Config) SignInMethods() []string {
@@ -143,6 +156,12 @@ func Load() (*Config, error) {
 		R2Bucket:          env("R2_BUCKET", ""),
 		MediaBaseURL:      strings.TrimRight(env("MEDIA_BASE_URL", ""), "/"),
 		FFmpegPath:        env("FFMPEG_PATH", "ffmpeg"),
+
+		LyricsSyncModel:    env("LYRICS_SYNC_MODEL", ""),
+		LyricsSyncDTW:      env("LYRICS_SYNC_DTW", ""),
+		LyricsSyncLanguage: env("LYRICS_SYNC_LANGUAGE", "auto"),
+		LyricsSyncThreads:  int(envInt("LYRICS_SYNC_THREADS", 4)),
+		WhisperPath:        env("WHISPER_PATH", "whisper-cli"),
 
 		TokenSigningKey: env("TOKEN_SIGNING_KEY", ""),
 		TokenTTL:        envDur("TOKEN_TTL", 20*time.Minute),

@@ -226,3 +226,5 @@ button.lyrics-line:focus-visible { outline: 2px solid var(--color-accent); outli
 .lyrics-sync-text { text-align: left; border: 0; background: none; font: inherit; color: inherit; padding: 4px; cursor: pointer; border-radius: var(--radius-inner); }
 .lyrics-sync-text:hover { background: var(--color-background-muted); }
 .lyrics-sync-text:focus-visible { outline: 2px solid var(--color-accent); }
+.lyrics-sync li.is-unsure { box-shadow: inset 3px 0 0 var(--color-warning, #c98a00); }
+.lyrics-autosync { padding: 10px 12px; border: 1px dashed var(--color-border); border-radius: var(--radius-inner); }

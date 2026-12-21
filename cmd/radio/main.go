@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"syscall"
 	"time"
@@ -67,6 +68,17 @@ func run(log *slog.Logger) error {
 	web.FreshWindow = cfg.FreshConfirmWindow
 	if cfg.DevMode {
 		log.Warn("DEV_MODE is on: destructive actions and email changes skip the emailed confirmation. Never use it on a site with real accounts.")
+	}
+	if cfg.RunsWorker() && cfg.LyricsAutoSyncEnabled() {
+		// The web process offers automatic lyric sync when LYRICS_SYNC_MODEL is
+		// set; say so here if this worker cannot do it, rather than when an
+		// artist asks.
+		if _, err := os.Stat(cfg.LyricsSyncModel); err != nil {
+			log.Warn("lyric sync: the model file cannot be read", "LYRICS_SYNC_MODEL", cfg.LyricsSyncModel, "err", err)
+		}
+		if _, err := exec.LookPath(cfg.WhisperPath); err != nil {
+			log.Warn("lyric sync: whisper-cli was not found", "WHISPER_PATH", cfg.WhisperPath, "err", err)
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -132,7 +144,11 @@ func run(log *slog.Logger) error {
 	// declares no queues, so it never works them.
 	rcfg := &river.Config{Workers: workers, Logger: log}
 	if cfg.RunsWorker() {
-		rcfg.Queues = map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: 4}}
+		rcfg.Queues = map[string]river.QueueConfig{
+			river.QueueDefault: {MaxWorkers: 4},
+			// Speech recognition takes every core it is given: one at a time.
+			media.AutosyncQueue: {MaxWorkers: 1},
+		}
 		rcfg.PeriodicJobs = periodic
 	}
 	client, err := river.NewClient[pgx.Tx](riverpgxv5.New(pool), rcfg)

@@ -43,7 +43,13 @@ spec:
             limits: { memory: 2Gi }
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
+            - { name: models, mountPath: /models, readOnly: true }
       volumes:
         # ffmpeg scratch space for conversion.
         - name: tmp
           emptyDir: { sizeLimit: 10Gi }
+        # whisper models for automatic lyric sync (LYRICS_SYNC_MODEL). Put the
+        # same file there as at Bristol; an empty directory leaves the feature
+        # failing with "not available" if LYRICS_SYNC_MODEL is set.
+        - name: models
+          hostPath: { path: /var/lib/radio/models, type: DirectoryOrCreate }

@@ -26,9 +26,11 @@ type Module struct {
 	d          *app.Deps
 	storage    Storage
 	transcoder Transcoder
-	signer     *signer
-	rules      AbuseRules
-	now        func() time.Time
+	// Hears the words in a track for automatic lyric sync.
+	transcriber Transcriber
+	signer      *signer
+	rules       AbuseRules
+	now         func() time.Time
 }
 
 var _ app.Module = (*Module)(nil)
@@ -37,10 +39,11 @@ var _ app.Module = (*Module)(nil)
 // "build it from the configuration", so cmd/radio calls New and tests call
 // NewWithOptions with fakes.
 type Options struct {
-	Storage    Storage
-	Transcoder Transcoder
-	Now        func() time.Time
-	Rules      *AbuseRules
+	Storage     Storage
+	Transcoder  Transcoder
+	Transcriber Transcriber
+	Now         func() time.Time
+	Rules       *AbuseRules
 }
 
 // New builds the module from d.Cfg.
@@ -48,7 +51,7 @@ func New(d *app.Deps) (*Module, error) { return NewWithOptions(d, Options{}) }
 
 func NewWithOptions(d *app.Deps, o Options) (*Module, error) {
 	cfg := d.Cfg
-	m := &Module{d: d, storage: o.Storage, transcoder: o.Transcoder, now: o.Now}
+	m := &Module{d: d, storage: o.Storage, transcoder: o.Transcoder, transcriber: o.Transcriber, now: o.Now}
 
 	if m.now == nil {
 		m.now = time.Now
@@ -63,6 +66,19 @@ func NewWithOptions(d *app.Deps, o Options) (*Module, error) {
 	}
 	if m.transcoder == nil {
 		m.transcoder = ffmpegTranscoder{Path: cfg.FFmpegPath}
+	}
+	if m.transcriber == nil {
+		dtw := cfg.LyricsSyncDTW
+		if dtw == "" {
+			dtw = dtwPreset(cfg.LyricsSyncModel)
+		}
+		if cfg.LyricsAutoSyncEnabled() && dtw == "" {
+			d.Log.Warn("media: LYRICS_SYNC_DTW is not set and the model's file name does not say which it is; lyric times will be rough", "model", cfg.LyricsSyncModel)
+		}
+		m.transcriber = whisperTranscriber{
+			FFmpeg: cfg.FFmpegPath, Whisper: cfg.WhisperPath, Model: cfg.LyricsSyncModel,
+			DTW: dtw, Language: cfg.LyricsSyncLanguage, Threads: cfg.LyricsSyncThreads,
+		}
 	}
 
 	seed := cfg.TokenSigningKey
@@ -113,6 +129,8 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	mux.Handle("POST /api/artist/tracks/{id}/artwork", artist(m.handleTrackArtworkUpload))
 	mux.Handle("POST /api/artist/tracks/{id}/artwork/complete", artist(m.handleTrackArtworkComplete))
 	mux.Handle("DELETE /api/artist/tracks/{id}/artwork", artist(m.handleTrackArtworkDelete))
+	mux.Handle("POST /api/artist/tracks/{id}/lyrics/autosync", artist(m.handleAutosyncStart))
+	mux.Handle("GET /api/artist/tracks/{id}/lyrics/autosync", artist(m.handleAutosyncGet))
 	mux.Handle("POST /api/artist/image", artist(m.handleArtistImageUpload))
 	mux.Handle("POST /api/artist/image/complete", artist(m.handleArtistImageComplete))
 
@@ -127,6 +145,7 @@ func (m *Module) Workers(w *river.Workers) {
 	river.AddWorker(w, &convertWorker{m: m})
 	river.AddWorker(w, &purgeWorker{m: m})
 	river.AddWorker(w, &sweepWorker{m: m})
+	river.AddWorker(w, &autosyncWorker{m: m})
 }
 
 // Periodic schedules the stream sweep, so cleanup after a takedown or a

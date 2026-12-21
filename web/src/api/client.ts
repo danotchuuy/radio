@@ -203,6 +203,10 @@ export function createApi(options: ApiOptions = {}) {
     ownLyrics: (trackId: string, signal?: AbortSignal) => get<T.Lyrics>(`/api/artist/tracks/${id(trackId)}/lyrics`, undefined, signal),
     saveLyrics: (trackId: string, lines: T.LyricLine[]) => put<T.Lyrics>(`/api/artist/tracks/${id(trackId)}/lyrics`, { lines }),
     deleteLyrics: (trackId: string) => del(`/api/artist/tracks/${id(trackId)}/lyrics`),
+    /** Ask the server to listen to the track and suggest when each of these lines starts. */
+    startAutosync: (trackId: string, lines: string[]) => post<T.Autosync>(`/api/artist/tracks/${id(trackId)}/lyrics/autosync`, { lines }),
+    /** The newest automatic sync of the track; 404 when there has been none. */
+    autosync: (trackId: string, signal?: AbortSignal) => get<T.Autosync>(`/api/artist/tracks/${id(trackId)}/lyrics/autosync`, undefined, signal),
     imageUpload: (body: { contentType: string; sizeBytes: number }) =>
       post<T.ImageUploadLink>('/api/artist/image', body),
     imageComplete: (key: string) => post<{ imageUrl: string }>('/api/artist/image/complete', { key }),

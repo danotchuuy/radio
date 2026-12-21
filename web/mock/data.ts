@@ -24,6 +24,7 @@ export const site: T.Site = {
   mediaBaseUrl: '/mock-media',
   termsVersion: '0.1-draft',
   signInMethods: ['email', 'google', 'discord', 'twitch'],
+  lyricsAutoSync: true,
   minimumAge: 13,
   membershipPriceCents: 500,
   currency: 'USD',

@@ -84,6 +84,7 @@ type Site = { name: string; tagline: string; baseUrl: string; supportEmail: stri
   copyrightEmail: string; legalEntityName: string; accentColor: string;
   logoUrl: string; iconUrl: string; mediaBaseUrl: string; termsVersion: string;
   signInMethods: ('email'|'google'|'discord'|'twitch')[]; minimumAge: number;
+  lyricsAutoSync: boolean;    // LYRICS_SYNC_MODEL is set: artists may sync lyrics automatically
   membershipPriceCents: number | null; currency: string }
 type Me = { user: null | { id: string; email: string; displayName: string; isAdmin: boolean;
   artistId: string | null; membership: Membership | null; freshUntil: string | null } }
@@ -142,6 +143,23 @@ times on blank lines and blank lines at either end, and answers 422 `invalid` wh
 more than 500 lines, a line over 300 characters, more than 20,000 characters, or a time that is negative,
 earlier than a line above it, or more than 5 s past the end of the track. The 30-second preview starts at
 0:00, so lyric times line up with previews too.
+
+Automatic sync (media; only when `Site.lyricsAutoSync`): the worker listens to the track and suggests
+line starts, which the editor applies and the artist checks before saving.
+
+| Route | Guard | Body → Response |
+| --- | --- | --- |
+| `POST /api/artist/tracks/{id}/lyrics/autosync` | artist (own, live track) | `{lines: string[]}` → 202 `Autosync`. 503 `unavailable` when off, 409 when the track is not live, 422 with no words or a track over 30 min, 429 after 20 requests in 24 h. A newer request replaces one still waiting |
+| `GET /api/artist/tracks/{id}/lyrics/autosync` | artist (own) | → the newest `Autosync`; 404 when there has been none |
+
+```ts
+type Autosync = { status: 'queued'|'running'|'done'|'failed';
+  lines: string[];                           // the lines sent, trimmed
+  suggestions?: { timeMs: number | null;     // one per line, when done; null: not found
+                  sure: boolean }[];         // false: ask the artist to check it
+  error?: string;                            // when failed, for the artist
+  requestedAt: string; finishedAt?: string }
+```
 Public routes return only `live` tracks. Deleting a track or release withdraws it (`deleted_at`): the row
 is kept for the ledger and hidden from every route.
 

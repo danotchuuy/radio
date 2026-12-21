@@ -31,6 +31,8 @@ x-app: &app
     - ./branding:/branding:ro
     # Private files kept out of the repository (abuse thresholds).
     - ./private:/private:ro
+    # whisper models for automatic lyric sync: <appdata>/radio/models on the host.
+    - ./models:/models:ro
   stop_grace_period: 1m
 
 x-app-env: &app-env
@@ -68,6 +70,10 @@ x-app-env: &app-env
   R2_BUCKET: ${R2_BUCKET:?set R2_BUCKET}
   MEDIA_BASE_URL: ${MEDIA_BASE_URL:?set MEDIA_BASE_URL}
   FFMPEG_PATH: ffmpeg
+  # Automatic lyric sync: a model under ./models, such as /models/ggml-small.bin. Empty: off.
+  LYRICS_SYNC_MODEL: ${LYRICS_SYNC_MODEL:-}
+  LYRICS_SYNC_LANGUAGE: ${LYRICS_SYNC_LANGUAGE:-auto}
+  LYRICS_SYNC_THREADS: ${LYRICS_SYNC_THREADS:-2}
   TOKEN_SIGNING_KEY: ${TOKEN_SIGNING_KEY:?set TOKEN_SIGNING_KEY}
   TOKEN_TTL: ${TOKEN_TTL:-20m}
   IP_HASH_SALT: ${IP_HASH_SALT:?set IP_HASH_SALT}

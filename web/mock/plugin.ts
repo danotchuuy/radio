@@ -482,6 +482,27 @@ on('PUT', '/api/artist/tracks/{id}/lyrics', (c, id) => {
   t.hasLyrics = true
   return lyricsOf(t.id)
 })
+// Automatic sync: "listens" for 1.5 s, then spreads the lines over the track, unsure of the last.
+const autosyncs = new Map<string, { at: number; lines: string[] }>()
+const autosyncOf = (trackId: string): T.Autosync => {
+  const a = autosyncs.get(trackId) ?? fail(404, 'not_found', 'No automatic sync yet.')
+  const base = { lines: a.lines, requestedAt: new Date(a.at).toISOString() }
+  if (Date.now() - a.at < 1500) return { ...base, status: 'running' }
+  const t = db.tracks.find((x) => x.id === trackId)!
+  const words = a.lines.map((l, i) => (l ? i : -1)).filter((i) => i >= 0)
+  const step = Math.floor((t.durationMs || 30_000) / (words.length + 1))
+  const suggestions = a.lines.map((l, i) => (l ? { timeMs: (words.indexOf(i) + 1) * step, sure: i !== words.at(-1) } : { timeMs: null, sure: true }))
+  return { ...base, status: 'done', suggestions, finishedAt: new Date(a.at + 1500).toISOString() }
+}
+on('POST', '/api/artist/tracks/{id}/lyrics/autosync', (c, id) => {
+  const t = ownTrack(needArtist(c.req).artistId, id)
+  if (t.status !== 'live') fail(409, 'conflict', 'Syncing opens once the track is live.')
+  const lines = ((c.body.lines ?? []) as string[]).map((l) => String(l).trim())
+  if (!lines.some(Boolean)) fail(422, 'invalid', 'Write the words first.')
+  autosyncs.set(t.id, { at: Date.now(), lines })
+  return send(202, autosyncOf(t.id))
+})
+on('GET', '/api/artist/tracks/{id}/lyrics/autosync', (c, id) => autosyncOf(ownTrack(needArtist(c.req).artistId, id).id))
 on('DELETE', '/api/artist/tracks/{id}/lyrics', (c, id) => {
   const t = ownTrack(needArtist(c.req).artistId, id)
   db.lyrics.delete(t.id)

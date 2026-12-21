@@ -13,6 +13,8 @@ export type Site = {
   mediaBaseUrl: string
   termsVersion: string
   signInMethods: SignInMethod[]
+  /** Artists may ask the server to suggest lyric times (`api.artist.startAutosync`). */
+  lyricsAutoSync?: boolean
   minimumAge: number
   membershipPriceCents: number | null
   currency: string
@@ -124,6 +126,17 @@ export type Track = {
 export type LyricLine = { text: string; timeMs: number | null }
 /** `synced`: every line with words has a time, so the player can highlight along. */
 export type Lyrics = { lines: LyricLine[]; synced: boolean }
+/** A suggested line start; `sure: false` asks the artist to check it. */
+export type LineSuggestion = { timeMs: number | null; sure: boolean }
+/** The newest automatic sync of a track: `suggestions`, one per line sent, once `done`. */
+export type Autosync = {
+  status: 'queued' | 'running' | 'done' | 'failed'
+  lines: string[]
+  suggestions?: LineSuggestion[]
+  error?: string
+  requestedAt: string
+  finishedAt?: string
+}
 
 /** A one-time storage link. Send every header in `headers` and a body of exactly `sizeBytes`. */
 export type UploadLink = { uploadUrl: string; method: 'PUT'; headers: Record<string, string>; expiresAt: string }

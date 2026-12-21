@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, isApiError } from '../../api/client'
-import type { LyricLine, Track } from '../../api/types'
+import type { Autosync, LyricLine, Track } from '../../api/types'
+import { useSite } from '../../app/site'
 import { ActionError, Loading } from '../../app/states'
 import { useAction } from '../../app/useQuery'
 import { activeLine, formatLyricTime, isLrc, isSynced, parseLyrics, parseLyricTime, retime, toLrc, toPlainText } from '../../lib/lyrics'
 import { lyricsChanged } from '../../player/Lyrics'
 import { usePlayer, usePlayerState } from '../../player/PlayerContext'
-import { Badge, Button, ConfirmDialog, Dialog, Notice, Tabs, TextArea, useToast } from '../../ui'
+import { Badge, Button, ConfirmDialog, Dialog, Notice, Spinner, Tabs, TextArea, useToast } from '../../ui'
 
 type Step = 'write' | 'sync'
 
@@ -38,6 +39,8 @@ export function LyricsEditor({ track, onClose, onChange }: { track: Track; onClo
   const [loadError, setLoadError] = useState<unknown>(null)
   const [step, setStep] = useState<Step>('write')
   const [removing, setRemoving] = useState(false)
+  // Lines an automatic sync was unsure of, until the artist sets their time.
+  const [unsure, setUnsure] = useState<ReadonlySet<number>>(new Set())
 
   useEffect(() => {
     if (!track.hasLyrics) return
@@ -88,7 +91,17 @@ export function LyricsEditor({ track, onClose, onChange }: { track: Track; onClo
               { value: 'sync', label: 'Sync to the music' },
             ]}
           />
-          {step === 'write' ? <WriteStep lines={lines} setLines={setLines} /> : <SyncStep track={track} lines={lines} setLines={setLines} />}
+          {step === 'write' ? (
+            <WriteStep
+              lines={lines}
+              setLines={(l) => {
+                setLines(l)
+                setUnsure(new Set()) // the lines may have moved
+              }}
+            />
+          ) : (
+            <SyncStep track={track} lines={lines} setLines={setLines} unsure={unsure} setUnsure={setUnsure} />
+          )}
 
           <div className="row between" style={{ alignItems: 'center' }}>
             <span className="muted" style={{ fontSize: 14 }} role="status">
@@ -96,6 +109,11 @@ export function LyricsEditor({ track, onClose, onChange }: { track: Track; onClo
               {lines.length && isSynced(lines) ? <Badge tone="success">Synced</Badge> : null}
             </span>
           </div>
+          {unsure.size > 0 ? (
+            <Notice tone="warning" title={`Check ${unsure.size === 1 ? '1 line' : `${unsure.size} lines`} marked “Check”`}>
+              The automatic sync was not sure of {unsure.size === 1 ? 'its time' : 'their times'}. Play from just before each one and fix it, or press Now as it starts.
+            </Notice>
+          ) : null}
           {badOrder >= 0 ? (
             <Notice tone="error" title={`Line ${badOrder + 1} starts before the line above it`}>
               Fix its time, or sync again from the line above.
@@ -196,7 +214,16 @@ function WriteStep({ lines, setLines }: { lines: LyricLine[]; setLines: (l: Lyri
   )
 }
 
-function SyncStep({ track, lines, setLines }: { track: Track; lines: LyricLine[]; setLines: (l: LyricLine[]) => void }) {
+type SyncProps = {
+  track: Track
+  lines: LyricLine[]
+  setLines: (l: LyricLine[]) => void
+  unsure: ReadonlySet<number>
+  setUnsure: (s: ReadonlySet<number>) => void
+}
+
+function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
+  const site = useSite()
   const player = usePlayer()
   const mine = usePlayerState((s) => s.current?.id === track.id)
   const positionMs = usePlayerState((s) => (s.current?.id === track.id ? s.positionMs : 0))
@@ -220,7 +247,17 @@ function SyncStep({ track, lines, setLines }: { track: Track; lines: LyricLine[]
   }
   if (words === 0) return <Notice tone="info" title="Write the words first">Syncing sets when each line starts.</Notice>
 
-  const setTime = (i: number, t: number | null) => setLines(lines.map((l, j) => (j === i ? { ...l, timeMs: t } : l)))
+  const setTime = (i: number, t: number | null) => {
+    setLines(lines.map((l, j) => (j === i ? { ...l, timeMs: t } : l)))
+    if (unsure.has(i)) setUnsure(new Set([...unsure].filter((x) => x !== i)))
+  }
+  const applySuggestions = (a: Autosync) => {
+    const s = a.suggestions ?? []
+    // A line the sync could not place keeps whatever time it had.
+    setLines(lines.map((l, i) => (l.text === '' || s[i]?.timeMs == null ? l : { ...l, timeMs: s[i]!.timeMs })))
+    setUnsure(new Set(lines.flatMap((l, i) => (l.text !== '' && !s[i]?.sure ? [i] : []))))
+    setCursor(lines.findIndex((l, i) => l.text !== '' && s[i]?.timeMs == null && l.timeMs === null))
+  }
   const stamp = () => {
     if (cursor < 0 || !mine) return
     setTime(cursor, positionMs)
@@ -251,23 +288,135 @@ function SyncStep({ track, lines, setLines }: { track: Track; lines: LyricLine[]
         <span className="num" aria-label="Position" style={{ minWidth: 72 }}>{formatLyricTime(positionMs)}</span>
         <Button label={cursor < 0 ? 'All lines synced' : 'Next line'} variant="primary" disabled={!mine || cursor < 0} onClick={stamp} />
         <Button label="Undo" size="sm" variant="ghost" disabled={cursor === nextWords(lines, 0)} onClick={undo} />
-        <Button label="Clear all times" size="sm" variant="ghost" onClick={() => { setLines(lines.map((l) => ({ ...l, timeMs: null }))); setCursor(nextWords(lines, 0)) }} />
+        <Button
+          label="Clear all times"
+          size="sm"
+          variant="ghost"
+          onClick={() => {
+            setLines(lines.map((l) => ({ ...l, timeMs: null })))
+            setUnsure(new Set())
+            setCursor(nextWords(lines, 0))
+          }}
+        />
       </div>
+      {site.lyricsAutoSync ? <AutoSync track={track} lines={lines} onApply={applySuggestions} /> : null}
       <ol ref={listRef} className="lyrics-sync">
         {lines.map((l, i) =>
           l.text === '' ? (
             <li key={i} className="lyrics-gap" aria-hidden="true" />
           ) : (
-            <li key={i} data-line={i} className={[i === cursor ? 'is-next' : '', i === active ? 'is-active' : ''].join(' ')} aria-current={i === active ? 'true' : undefined}>
+            <li
+              key={i}
+              data-line={i}
+              className={[i === cursor ? 'is-next' : '', i === active ? 'is-active' : '', unsure.has(i) ? 'is-unsure' : ''].join(' ')}
+              aria-current={i === active ? 'true' : undefined}
+            >
               <TimeInput label={`Time of line ${i + 1}`} value={l.timeMs} onChange={(t) => setTime(i, t)} />
-              <button type="button" className="lyrics-sync-text" onClick={() => setCursor(i)} aria-label={`Sync from “${l.text}”`}>
+              <button type="button" className="lyrics-sync-text" onClick={() => setCursor(i)} aria-label={`Sync from “${l.text}”${unsure.has(i) ? ', time needs checking' : ''}`}>
                 {l.text}
+                {unsure.has(i) ? (
+                  <>
+                    {' '}
+                    <Badge tone="warning">Check</Badge>
+                  </>
+                ) : null}
               </button>
               <Button label="Now" size="sm" variant="ghost" disabled={!mine} onClick={() => setTime(i, positionMs)} />
             </li>
           ),
         )}
       </ol>
+    </div>
+  )
+}
+
+const sameWords = (a: string[], lines: LyricLine[]) => a.length === lines.length && a.every((t, i) => t === lines[i]!.text.trim())
+
+/**
+ * Asks the server to listen to the track and suggest when each line starts. It takes a few
+ * minutes, so the request outlives this dialog: opening it again picks up where it is.
+ */
+function AutoSync({ track, lines, onApply }: { track: Track; lines: LyricLine[]; onApply: (a: Autosync) => void }) {
+  const [job, setJob] = useState<Autosync | null | undefined>(undefined) // undefined: not loaded yet
+  const [applied, setApplied] = useState<string | null>(null) // requestedAt of the suggestions in use
+  const busy = job?.status === 'queued' || job?.status === 'running'
+
+  useEffect(() => {
+    const ctrl = new AbortController()
+    const load = () =>
+      api.autosync(track.id, ctrl.signal).then(
+        (j) => setJob(j),
+        (e: unknown) => !ctrl.signal.aborted && isApiError(e, 'not_found') && setJob(null),
+      )
+    void load()
+    if (!busy) return () => ctrl.abort()
+    const t = window.setInterval(() => void load(), 3000)
+    return () => {
+      ctrl.abort()
+      window.clearInterval(t)
+    }
+  }, [track.id, busy])
+
+  const start = useAction(async () => {
+    setJob(await api.startAutosync(track.id, lines.map((l) => l.text)))
+    setApplied(null)
+  })
+
+  if (job === undefined) return null
+  const startButton = (label: string) => <Button label={label} size="sm" loading={start.pending} onClick={() => void start.run()} />
+  const found = job?.suggestions?.filter((s, i) => job.lines[i] !== '' && s.timeMs !== null).length ?? 0
+  const total = job?.lines.filter((l) => l !== '').length ?? 0
+
+  return (
+    <div className="lyrics-autosync" aria-live="polite">
+      {busy ? (
+        <div className="row" style={{ alignItems: 'center' }}>
+          <Spinner size="sm" label="Listening" />
+          <span>
+            <strong>Listening to the track…</strong> <span className="muted">This can take a few minutes. You can close this and come back.</span>
+          </span>
+        </div>
+      ) : job?.status === 'done' && sameWords(job.lines, lines) ? (
+        applied === job.requestedAt ? (
+          <div className="row between" style={{ alignItems: 'center' }}>
+            <span>
+              Suggested times are in use: {found} of {total} lines found. <span className="muted">Play it through to check them, then save.</span>
+            </span>
+            {startButton('Sync automatically again')}
+          </div>
+        ) : (
+          <div className="row between" style={{ alignItems: 'center' }}>
+            <span>
+              <strong>Suggested times are ready:</strong> {found} of {total} lines found.
+            </span>
+            <Button
+              label="Use the suggested times"
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                onApply(job)
+                setApplied(job.requestedAt)
+              }}
+            />
+          </div>
+        )
+      ) : (
+        <div className="row between" style={{ alignItems: 'center' }}>
+          <span className="muted" style={{ fontSize: 14 }}>
+            {job?.status === 'failed' ? (
+              <span role="alert" style={{ color: 'var(--color-text-error)' }}>
+                {job.error}
+              </span>
+            ) : job?.status === 'done' ? (
+              'The words have changed since the last automatic sync.'
+            ) : (
+              'Or let the server listen to the track and suggest when each line starts. You check the times before saving.'
+            )}
+          </span>
+          {startButton(job?.status === 'failed' ? 'Try again' : 'Sync automatically')}
+        </div>
+      )}
+      <ActionError error={start.error} />
     </div>
   )
 }

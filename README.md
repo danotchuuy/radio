@@ -56,6 +56,7 @@ what happens when a setting is missing, is in [docs/configuration.md](docs/confi
 | Memberships and artist payouts | `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET` |
 | Uploads and conversion | `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, and ffmpeg |
 | Streaming | `MEDIA_BASE_URL`, `TOKEN_SIGNING_KEY`, and the edge Worker's variables |
+| Automatic lyric sync | `LYRICS_SYNC_MODEL`, a whisper model file mounted in the worker |
 | Running behind the Cloudflare tunnel | `CLIENT_IP_HEADER=CF-Connecting-IP` |
 | Two sites with failover | `SITE_ACTIVE` (`true` at one site only) |
 | Private fake-play thresholds | `ABUSE_RULES_FILE` |

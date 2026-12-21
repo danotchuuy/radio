@@ -22,6 +22,7 @@ Durations use Go syntax (`20m`, `72h`). Both sites run with the same values, apa
 | Artist payouts | The Stripe settings, and `SITE_ACTIVE=true` | No transfers are made; balances carry forward |
 | Uploads and conversion | The four R2 settings, ffmpeg, `SITE_ACTIVE=true` | Upload routes return 503 |
 | Streaming | `MEDIA_BASE_URL`, plus the edge Worker's own variables | Players get addresses that do not resolve |
+| Automatic lyric sync | `LYRICS_SYNC_MODEL` (a whisper model file the worker can read) | The "Sync automatically" button is hidden and its routes return 503 |
 | Correct per-visitor rate limits behind the tunnel | `CLIENT_IP_HEADER` | Every visitor shares one rate-limit bucket |
 
 ## Always required
@@ -196,6 +197,44 @@ dashboard:
 | `MEDIA` (R2 binding) | The bucket named in `R2_BUCKET` |
 
 If the key, issuer or origin do not match the application's, the Worker refuses every stream.
+
+## Automatic lyric sync (whisper.cpp)
+
+Artists can ask the worker to listen to a track and suggest when each line of its lyrics starts.
+The worker turns the original upload into 16 kHz mono with ffmpeg, runs whisper.cpp's `whisper-cli`
+(built into the image) with DTW word timestamps, and matches the words it hears against the
+artist's lyrics. The artist reviews the suggestions in the editor; lines it was unsure of are
+marked "Check". Nothing is published until the artist saves. Audio never leaves the worker.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `LYRICS_SYNC_MODEL` | empty | Path of a ggml whisper model, such as `/models/ggml-small.bin`. Set it on the web process too: that is how the site knows to offer the button. Empty turns the feature off |
+| `LYRICS_SYNC_DTW` | from the file name | whisper-cli `--dtw` preset (`small`, `base.en`, `large.v3.turbo`, ...). Worked out from names like `ggml-small.bin` or `ggml-base.en-q5_1.bin`; set it for a renamed model, or times are rough |
+| `LYRICS_SYNC_LANGUAGE` | `auto` | Language code passed to whisper, or `auto` to detect it per track |
+| `LYRICS_SYNC_THREADS` | `4` | CPU threads for one recognition |
+| `WHISPER_PATH` | `whisper-cli` | The whisper.cpp program. The container image includes it |
+
+Get a model from the whisper.cpp project, for example:
+
+```
+curl -L -o ggml-small.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin
+```
+
+`small` (466 MiB, multilingual) is the suggested default. On the build host (Ryzen 9 7945HX) it took
+about 15 s per 30 s of audio on 2 threads, so about 2 minutes for a 4-minute song, and it needs
+about 1 GiB of memory while it runs. `base` (142 MiB) is about four times faster and heard a few
+more words wrong in the same test. The `.en` models are smaller and better for English only.
+A slower CPU takes proportionally longer; requests wait in their own queue, one at a time, so
+they never hold up uploads.
+
+Requests run on the worker's `lyrics` queue, one at a time, and only at the active site. Each
+artist may make 20 a day; tracks over 30 minutes are refused. The worker logs a warning at start
+when the model or `whisper-cli` cannot be found. The image's `whisper-cli` is built for x86-64 CPUs
+with AVX2 (2013 and later).
+
+Measured on a test track (spoken lines over a backing track), lines started within 0.15 s of when
+they were sung. Real singing over a full mix is harder: expect some lines to be marked "Check",
+especially dense choruses and heavily processed vocals.
 
 ## Abuse thresholds
 
