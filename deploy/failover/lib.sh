@@ -40,6 +40,7 @@ mode_banner() {
 }
 
 # parse_common_flag FLAG [VALUE]: returns 0 and sets SHIFT_N when it consumed the flag.
+# shellcheck disable=SC2034 # SHIFT_N is read by the scripts that source this file.
 parse_common_flag() {
 	SHIFT_N=1
 	case "$1" in
