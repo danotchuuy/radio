@@ -7,7 +7,9 @@ import { readFileDetails } from '../../lib/audioTags'
 import { formatDuration } from '../../lib/format'
 import { Button, Checkbox, ConfirmDialog, Dialog, EmptyState, Notice, Progress, TextArea, TextField, useToast } from '../../ui'
 import { putFile } from '../../api/upload'
-import { AUDIO_ACCEPT, contentTypeOf, TrackStatusBadge, useTrackPolling, useUpload } from './common'
+import { AUDIO_ACCEPT, contentTypeOf, IMAGE_ACCEPT, TrackStatusBadge, useTrackPolling, useUpload } from './common'
+import { LyricsEditor } from './LyricsEditor'
+import { PictureEditor, type PreviewSpec } from './PictureEditor'
 
 const parseCredits = (text: string): Credit[] =>
   text
@@ -136,10 +138,84 @@ function TrackDialog(props: {
   )
 }
 
+/** Track artwork shows wherever the track does: on its own, in lists and in the player. */
+const TRACK_ART_PREVIEWS: PreviewSpec[] = [
+  { size: 160, round: false, label: 'Track' },
+  { size: 80, round: false, label: 'Lists' },
+  { size: 40, round: false, label: 'Player' },
+]
+
+/** A track's own artwork: chosen, cropped and uploaded here, or removed to show the release's again. */
+function TrackArtwork({ track, onChange }: { track: Track; onChange: (t: Track) => void }) {
+  const toast = useToast()
+  const [editing, setEditing] = useState<File | null>(null)
+  const up = useUpload(
+    (file) => api.trackArtworkUpload(track.id, { contentType: contentTypeOf(file, 'image/jpeg'), sizeBytes: file.size }),
+    async (link) => {
+      onChange(await api.trackArtworkComplete(track.id, link.key))
+      toast(`Artwork saved for “${track.title}”`)
+    },
+  )
+  const remove = useAction(async () => {
+    onChange(await api.removeTrackArtwork(track.id))
+    toast(track.releaseId ? `“${track.title}” uses the release artwork again` : `Artwork removed from “${track.title}”`)
+  })
+  const busy = up.state.phase === 'uploading' || up.state.phase === 'finishing'
+  const inputId = `track-art-${track.id}`
+  const own = !!track.ownArtwork
+  return (
+    <div className="row" style={{ alignItems: 'center', gap: 12 }}>
+      {track.artworkUrl ? (
+        <img src={track.artworkUrl} alt={own ? `Artwork for ${track.title}` : `Release artwork shown for ${track.title}`} width={40} height={40} style={{ borderRadius: 4, objectFit: 'cover' }} />
+      ) : (
+        <div className="art-fallback" style={{ width: 40, height: 40, borderRadius: 4 }} aria-hidden="true" />
+      )}
+      <div className="stack tight" style={{ flex: '1 1 220px' }}>
+        <label htmlFor={inputId} style={{ fontSize: 14 }}>
+          {own ? 'Change the artwork' : 'Add artwork'} for “{track.title}” <span className="muted">· {own ? 'its own' : track.releaseId ? 'now uses the release artwork' : 'none yet'}</span>
+        </label>
+        <input
+          id={inputId}
+          className="file-input"
+          type="file"
+          accept={IMAGE_ACCEPT}
+          disabled={busy}
+          onChange={(e) => {
+            const f = e.target.files?.[0]
+            if (f) setEditing(f)
+            e.target.value = ''
+          }}
+        />
+      </div>
+      {own ? <Button label={track.releaseId ? 'Use release artwork' : 'Remove artwork'} size="sm" variant="ghost" loading={remove.pending} onClick={() => void remove.run()} /> : null}
+      {up.state.phase === 'uploading' ? <div style={{ flex: '1 1 160px' }}><Progress label="Uploading artwork" value={up.state.fraction} /></div> : null}
+      {up.state.phase === 'error' ? <div role="alert"><Notice tone="error" title={up.state.message} onDismiss={up.reset} /></div> : null}
+      <ActionError error={remove.error} />
+      {editing ? (
+        <Dialog open onClose={() => setEditing(null)} title={`Artwork for “${track.title}”`} width={640}>
+          <PictureEditor
+            file={editing}
+            previews={TRACK_ART_PREVIEWS}
+            outputMax={3000}
+            softBelow={1400}
+            baseName="track-artwork"
+            onCancel={() => setEditing(null)}
+            onSave={(cropped) => {
+              setEditing(null)
+              void up.start(cropped)
+            }}
+          />
+        </Dialog>
+      ) : null}
+    </div>
+  )
+}
+
 function TrackRow({ track, onChange, onRemoved, initialFile }: { track: Track; onChange: (t: Track) => void; onRemoved: (id: string) => void; initialFile?: File }) {
   const toast = useToast()
   const [editing, setEditing] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [lyricsOpen, setLyricsOpen] = useState(false)
   useTrackPolling(track, (t) => {
     onChange(t)
     toast(t.status === 'live' ? `“${t.title}” is live` : `“${t.title}” could not be converted`, { tone: t.status === 'live' ? 'info' : 'error' })
@@ -178,10 +254,12 @@ function TrackRow({ track, onChange, onRemoved, initialFile }: { track: Track; o
         </div>
         <div className="row">
           <Button label={`Edit ${track.title}`} size="sm" onClick={() => setEditing(true)} />
+          <Button label={`${track.hasLyrics ? 'Edit lyrics' : 'Add lyrics'} for ${track.title}`} size="sm" onClick={() => setLyricsOpen(true)} />
           <Button label={`Delete ${track.title}`} size="sm" variant="ghost" loading={remove.pending} onClick={() => setDeleting(true)} />
         </div>
       </div>
       {track.credits.length ? <span className="muted" style={{ fontSize: 14 }}>{track.credits.map((c) => `${c.role}: ${c.name}`).join(' · ')}</span> : null}
+      {track.status !== 'taken_down' ? <TrackArtwork track={track} onChange={onChange} /> : null}
 
       {track.status === 'processing' ? (
         <div role="status" className="stack tight">
@@ -213,6 +291,7 @@ function TrackRow({ track, onChange, onRemoved, initialFile }: { track: Track; o
       ) : null}
       <ActionError error={remove.error} />
 
+      {lyricsOpen ? <LyricsEditor track={track} onClose={() => setLyricsOpen(false)} onChange={onChange} /> : null}
       {editing ? <TrackDialog open onClose={() => setEditing(false)} track={track} nextPosition={track.position} onSaved={onChange} /> : null}
       <ConfirmDialog
         open={deleting}

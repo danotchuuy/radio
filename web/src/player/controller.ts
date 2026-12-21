@@ -148,7 +148,9 @@ export class PlayerController {
     })
 
     const user = this.deps.getUser()
-    if (user?.membership?.active) {
+    // Artists hear their own music in full without a membership; those plays earn them nothing.
+    const ownMusic = !!user?.artistId && track.artist.id === user.artistId
+    if (user?.membership?.active || ownMusic) {
       try {
         const grant = await this.deps.api.play(track.id, { device: 'web' })
         if (gen !== this.generation) {

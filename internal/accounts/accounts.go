@@ -65,7 +65,12 @@ type Module struct {
 	httpClient *http.Client // talks to the sign-in providers
 	google     providerEndpoints
 	discord    providerEndpoints
+	twitch     providerEndpoints
 	stateKey   []byte // signs the short-lived OAuth state cookie
+
+	// skipConfirmation: a development instance (DEV_MODE) treats every
+	// session as freshly confirmed and applies email changes at once.
+	skipConfirmation bool
 }
 
 var _ app.Module = (*Module)(nil)
@@ -89,7 +94,10 @@ func New(d *app.Deps) *Module {
 		httpClient: &http.Client{Timeout: 10 * time.Second},
 		google:     googleEndpoints,
 		discord:    discordEndpoints,
+		twitch:     twitchEndpoints,
 		stateKey:   deriveStateKey(d),
+
+		skipConfirmation: d.Cfg.DevMode,
 	}
 }
 
@@ -147,6 +155,8 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	mux.Handle("POST /api/auth/email/finish", m.h(m.emailFinish))
 	mux.HandleFunc("GET /api/auth/oauth/{provider}/start", m.oauthStart)
 	mux.HandleFunc("GET /api/auth/oauth/{provider}/callback", m.oauthCallback)
+	mux.Handle("GET /api/auth/signup", m.h(m.getSignup))
+	mux.Handle("POST /api/auth/signup", m.h(m.finishSignup))
 	mux.Handle("POST /api/auth/logout", web.RequireUser(m.h(m.logout)))
 	mux.Handle("POST /api/auth/confirm/start", web.RequireUser(m.h(m.confirmStart)))
 

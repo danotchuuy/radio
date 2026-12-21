@@ -1,9 +1,10 @@
 import { useEffect, useId, useState } from 'react'
 import { Link } from 'react-router'
-import { CloseIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, QueueIcon, VolumeIcon } from '../app/icons'
+import { CloseIcon, LyricsIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, QueueIcon, VolumeIcon } from '../app/icons'
 import { useSite } from '../app/site'
 import { formatDuration } from '../lib/format'
 import { Button } from '../ui'
+import { LyricsPanel, useHasLyrics } from './Lyrics'
 import { usePlayer, usePlayerState } from './PlayerContext'
 
 /** Where single-key shortcuts must stay out of the way: text entry, and open dialogs and menus. */
@@ -21,9 +22,13 @@ export function PlayerBar() {
   const player = usePlayer()
   const site = useSite()
   const s = usePlayerState((x) => x)
-  const [queueOpen, setQueueOpen] = useState(false)
+  // One panel at a time above the bar: the queue or the lyrics.
+  const [panel, setPanel] = useState<'queue' | 'lyrics' | null>(null)
+  const queueOpen = panel === 'queue'
   const queueId = useId()
+  const lyricsId = useId()
   const { current } = s
+  const hasLyrics = useHasLyrics(current)
 
   // Keyboard: space or K play/pause, J and L seek 10 s, Shift+N / Shift+P next and previous, M mute.
   useEffect(() => {
@@ -168,17 +173,23 @@ export function PlayerBar() {
             style={{ '--fill': `${(s.muted ? 0 : s.volume) * 100}%` } as React.CSSProperties}
             onChange={(e) => player.setVolume(Number(e.target.value))}
           />
-          <button type="button" className="icon-button" aria-label="Queue" aria-expanded={queueOpen} aria-controls={queueId} onClick={() => setQueueOpen((o) => !o)}>
+          {hasLyrics ? (
+            <button type="button" className="icon-button" aria-label="Lyrics" aria-expanded={panel === 'lyrics'} aria-controls={lyricsId} onClick={() => setPanel((p) => (p === 'lyrics' ? null : 'lyrics'))}>
+              <LyricsIcon />
+            </button>
+          ) : null}
+          <button type="button" className="icon-button" aria-label="Queue" aria-expanded={queueOpen} aria-controls={queueId} onClick={() => setPanel((p) => (p === 'queue' ? null : 'queue'))}>
             <QueueIcon />
           </button>
         </div>
       </div>
 
+      {panel === 'lyrics' && hasLyrics ? <LyricsPanel track={current} id={lyricsId} onClose={() => setPanel(null)} /> : null}
       {queueOpen ? (
         <div id={queueId} className="queue t-pop" role="region" aria-label="Queue">
           <div className="queue-head">
             <strong>Queue</strong>
-            <button type="button" className="icon-button" aria-label="Close queue" onClick={() => setQueueOpen(false)}>
+            <button type="button" className="icon-button" aria-label="Close queue" onClick={() => setPanel(null)}>
               <CloseIcon />
             </button>
           </div>

@@ -16,11 +16,13 @@ Durations use Go syntax (`20m`, `72h`). Both sites run with the same values, apa
 | Sign-in by emailed link | The four email settings | No link is sent, so nobody can sign in (in `DEV_MODE` the link is logged) |
 | Sign-in with Google | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | The button is hidden and the routes return 404 |
 | Sign-in with Discord | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | The button is hidden and the routes return 404 |
+| Linking Twitch, then signing in with it | `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET` | The link and log-in buttons are hidden and the routes return 404 |
 | Bounce and complaint handling | `SES_TOPIC_ARN` | `POST /api/ses/notifications` returns 404 |
 | Memberships | `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET` | Billing routes return 503 `billing_unconfigured` |
 | Artist payouts | The Stripe settings, and `SITE_ACTIVE=true` | No transfers are made; balances carry forward |
 | Uploads and conversion | The four R2 settings, ffmpeg, `SITE_ACTIVE=true` | Upload routes return 503 |
 | Streaming | `MEDIA_BASE_URL`, plus the edge Worker's own variables | Players get addresses that do not resolve |
+| Automatic lyric sync | `LYRICS_SYNC_MODEL` (a whisper model file the worker can read), or `LYRICS_SYNC_URL` and `LYRICS_SYNC_TOKEN` (the lyrics service) | The "Sync automatically" button is hidden and its routes return 503 |
 | Correct per-visitor rate limits behind the tunnel | `CLIENT_IP_HEADER` | Every visitor shares one rate-limit bucket |
 
 ## Always required
@@ -37,7 +39,7 @@ Durations use Go syntax (`20m`, `72h`). Both sites run with the same values, apa
 | `MODE` | `all` | `web` serves HTTP, `worker` runs background jobs, `all` does both. The `-mode` flag overrides it. |
 | `LISTEN_ADDR` | `:8080` | Address the HTTP server listens on. |
 | `SITE_ACTIVE` | `true` | `true` only at the site that is serving. Payout runs, upload conversion and the cleanup jobs do nothing elsewhere. |
-| `DEV_MODE` | `false` | Local development only. Drops the cookie `Secure` flag, logs emails when SES is not set, and uses a temporary token key when `TOKEN_SIGNING_KEY` is empty. Never set it on a public site. |
+| `DEV_MODE` | `false` | Development and test instances only. Drops the cookie `Secure` flag, logs emails when SES is not set, uses a temporary token key when `TOKEN_SIGNING_KEY` is empty, and skips the emailed confirmation: deleting an account, release or live track needs no link, and an email change applies at once. Never set it on a site with real accounts. |
 | `CLIENT_IP_HEADER` | empty | Header a trusted proxy sets with the visitor's address. Behind the Cloudflare tunnel set it to `CF-Connecting-IP`. Leave it empty when clients connect directly, because a direct client could forge the header. |
 
 ## Branding
@@ -70,12 +72,14 @@ only when configured.
 | `FRESH_CONFIRM_WINDOW` | `10m` | How long an email confirmation unlocks destructive actions |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | empty | Google sign-in. Both must be set. |
 | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | empty | Discord sign-in. Both must be set. |
+| `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET` | empty | Twitch, linked from account settings and then used to sign in. It never creates an account. Both must be set. |
 | `IP_HASH_SALT` | empty | Salt for hashing visitor addresses in sign-in links and the play log. Set a long random value: `openssl rand -hex 32`. |
 
 Register these callback addresses with the providers, and update them if the domain changes:
 
 - Google: `PUBLIC_BASE_URL/api/auth/oauth/google/callback`
 - Discord: `PUBLIC_BASE_URL/api/auth/oauth/discord/callback`
+- Twitch: `PUBLIC_BASE_URL/api/auth/oauth/twitch/callback`
 
 The cookie that carries a Google or Discord sign-in between the redirect and the callback is
 signed with a key derived from `TOKEN_SIGNING_KEY` and `IP_HASH_SALT`. If both are empty the key
@@ -193,6 +197,55 @@ dashboard:
 | `MEDIA` (R2 binding) | The bucket named in `R2_BUCKET` |
 
 If the key, issuer or origin do not match the application's, the Worker refuses every stream.
+
+## Automatic lyric sync (whisper.cpp)
+
+Artists can ask the worker to listen to a track and suggest when each line of its lyrics starts.
+The worker turns the original upload into 16 kHz mono with ffmpeg, runs whisper.cpp's `whisper-cli`
+(built into the image) with DTW word timestamps, and matches the words it hears against the
+artist's lyrics. The artist reviews the suggestions in the editor; lines it was unsure of are
+marked "Check". Nothing is published until the artist saves. Audio never leaves the worker.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `LYRICS_SYNC_MODEL` | empty | Path of a ggml whisper model, such as `/models/ggml-small.bin`. Set it on the web process too: that is how the site knows to offer the button. Empty turns the feature off |
+| `LYRICS_SYNC_DTW` | from the file name | whisper-cli `--dtw` preset (`small`, `base.en`, `large.v3.turbo`, ...). Worked out from names like `ggml-small.bin` or `ggml-base.en-q5_1.bin`; set it for a renamed model, or times are rough |
+| `LYRICS_SYNC_LANGUAGE` | `auto` | Language code passed to whisper, or `auto` to detect it per track |
+| `LYRICS_SYNC_THREADS` | `4` | CPU threads for one recognition |
+| `WHISPER_PATH` | `whisper-cli` | The whisper.cpp program. The container image includes it |
+| `LYRICS_SYNC_URL` | empty | Address of the lyrics service on another machine (`radio -mode=lyrics`). When set, the worker sends speech there and needs no model of its own |
+| `LYRICS_SYNC_TOKEN` | empty | Secret shared with the lyrics service |
+
+### On another machine: the lyrics service
+
+`radio -mode=lyrics` (or the `lyrics` image, `make push-lyrics`) runs only the recogniser, as
+an HTTP service, on a faster machine. The worker
+converts the track with ffmpeg and sends the speech file and a token; everything else stays
+at the site. It needs only `LYRICS_SYNC_MODEL`, `LYRICS_SYNC_TOKEN` and optionally `LISTEN_ADDR`
+(default `:8090`), `LYRICS_SYNC_THREADS`, `LYRICS_SYNC_LANGUAGE` and `LYRICS_SYNC_DTW`; no
+database or site settings. Images, settings and example stacks: [deploy/lyrics](../deploy/lyrics/README.md).
+
+Get a model from the whisper.cpp project, for example:
+
+```
+curl -L -o ggml-small.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin
+```
+
+`small` (466 MiB, multilingual) is the suggested default. On the build host (Ryzen 9 7945HX) it took
+about 15 s per 30 s of audio on 2 threads, so about 2 minutes for a 4-minute song, and it needs
+about 1 GiB of memory while it runs. `base` (142 MiB) is about four times faster and heard a few
+more words wrong in the same test. The `.en` models are smaller and better for English only.
+A slower CPU takes proportionally longer; requests wait in their own queue, one at a time, so
+they never hold up uploads.
+
+Requests run on the worker's `lyrics` queue, one at a time, and only at the active site. Each
+artist may make 20 a day; tracks over 30 minutes are refused. The worker logs a warning at start
+when the model or `whisper-cli` cannot be found. The image's `whisper-cli` is built for x86-64 CPUs
+with AVX2 (2013 and later).
+
+Measured on a test track (spoken lines over a backing track), lines started within 0.15 s of when
+they were sung. Real singing over a full mix is harder: expect some lines to be marked "Check",
+especially dense choruses and heavily processed vocals.
 
 ## Abuse thresholds
 

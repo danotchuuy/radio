@@ -123,6 +123,7 @@ export function createApi(options: ApiOptions = {}) {
   const get = <R>(path: string, query?: Query, signal?: AbortSignal) => request<R>('GET', path, { query, signal })
   const post = <R>(path: string, body?: unknown) => request<R>('POST', path, { body })
   const patch = <R>(path: string, body: unknown) => request<R>('PATCH', path, { body })
+  const put = <R>(path: string, body: unknown) => request<R>('PUT', path, { body })
   const del = <R = void>(path: string, body?: unknown) => request<R>('DELETE', path, { body })
   const list = <I>(path: string, query?: Query, signal?: AbortSignal) => get<T.List<I>>(path, query, signal)
   const id = encodeURIComponent
@@ -140,10 +141,14 @@ export function createApi(options: ApiOptions = {}) {
     emailStart: (body: { email: string; next?: string }) => post<void>('/api/auth/email/start', body),
     emailFinish: (token: string) => post<T.LinkResult>('/api/auth/email/finish', { token }),
     confirmStart: (body: { next?: string } = {}) => post<void>('/api/auth/confirm/start', body),
+    pendingSignup: (signal?: AbortSignal) => get<T.PendingSignup>('/api/auth/signup', undefined, signal),
+    /** The provider's address creates the account (a `LinkResult`); another one is emailed a link (`{sentTo}`). */
+    finishSignup: (email: string) => post<T.LinkResult | { sentTo: string }>('/api/auth/signup', { email }),
     logout: () => post<void>('/api/auth/logout'),
     updateMe: (body: { displayName?: string }) => patch<T.Me>('/api/me', body),
     deleteMe: () => del('/api/me'),
-    changeEmail: (newEmail: string) => post<void>('/api/me/email', { newEmail }),
+    /** Sends two links (202, no body); a development instance changes the address at once (`{me}`). */
+    changeEmail: (newEmail: string) => post<{ me: T.Me } | undefined>('/api/me/email', { newEmail }),
     identities: (signal?: AbortSignal) => get<{ items: T.Identity[] }>('/api/me/identities', undefined, signal),
     unlinkIdentity: (provider: T.SignInMethod) => del(`/api/me/identities/${id(provider)}`),
     sessions: (signal?: AbortSignal) => get<{ items: T.Session[] }>('/api/me/sessions', undefined, signal),
@@ -187,6 +192,21 @@ export function createApi(options: ApiOptions = {}) {
       post<T.ImageUploadLink>(`/api/artist/releases/${id(releaseId)}/artwork`, body),
     artworkComplete: (releaseId: string, key: string) =>
       post<{ artworkUrl: string }>(`/api/artist/releases/${id(releaseId)}/artwork/complete`, { key }),
+    trackArtworkUpload: (trackId: string, body: { contentType: string; sizeBytes: number }) =>
+      post<T.ImageUploadLink>(`/api/artist/tracks/${id(trackId)}/artwork`, body),
+    trackArtworkComplete: (trackId: string, key: string) => post<T.Track>(`/api/artist/tracks/${id(trackId)}/artwork/complete`, { key }),
+    /** Removes the track's own artwork; it shows its release's again. */
+    removeTrackArtwork: (trackId: string) => del<T.Track>(`/api/artist/tracks/${id(trackId)}/artwork`),
+    /** Lyrics of a track the public can see; 404 when it has none. */
+    lyrics: (trackId: string, signal?: AbortSignal) => get<T.Lyrics>(`/api/tracks/${id(trackId)}/lyrics`, undefined, signal),
+    /** Lyrics of one of the artist's own tracks, whatever its status. */
+    ownLyrics: (trackId: string, signal?: AbortSignal) => get<T.Lyrics>(`/api/artist/tracks/${id(trackId)}/lyrics`, undefined, signal),
+    saveLyrics: (trackId: string, lines: T.LyricLine[]) => put<T.Lyrics>(`/api/artist/tracks/${id(trackId)}/lyrics`, { lines }),
+    deleteLyrics: (trackId: string) => del(`/api/artist/tracks/${id(trackId)}/lyrics`),
+    /** Ask the server to listen to the track and suggest when each of these lines starts. */
+    startAutosync: (trackId: string, lines: string[]) => post<T.Autosync>(`/api/artist/tracks/${id(trackId)}/lyrics/autosync`, { lines }),
+    /** The newest automatic sync of the track; 404 when there has been none. */
+    autosync: (trackId: string, signal?: AbortSignal) => get<T.Autosync>(`/api/artist/tracks/${id(trackId)}/lyrics/autosync`, undefined, signal),
     imageUpload: (body: { contentType: string; sizeBytes: number }) =>
       post<T.ImageUploadLink>('/api/artist/image', body),
     imageComplete: (key: string) => post<{ imageUrl: string }>('/api/artist/image/complete', { key }),
@@ -242,8 +262,8 @@ export type Api = ReturnType<typeof createApi>
 
 export const api = createApi()
 
-/** Where a sign-in with Google or Discord starts. A plain navigation, not a fetch. */
-export function oauthStartUrl(provider: 'google' | 'discord', opts: { next?: string; link?: boolean } = {}): string {
+/** Where a sign-in with Google, Discord or Twitch starts. A plain navigation, not a fetch. */
+export function oauthStartUrl(provider: T.OAuthProvider, opts: { next?: string; link?: boolean } = {}): string {
   return buildUrl(`/api/auth/oauth/${provider}/start`, { next: opts.next, link: opts.link ? 1 : undefined })
 }
 

@@ -23,6 +23,9 @@ export const VolumeIcon = ({ muted }: { muted: boolean }) => (
 export const QueueIcon = () => (
   <svg {...line}><path d="M4 6h16M4 12h10M4 18h10M18 12v6m-3-3h6" /></svg>
 )
+export const LyricsIcon = () => (
+  <svg {...line}><path d="M4 6h11M4 10h11M4 14h6" /><circle cx="15.5" cy="18" r="2" /><path d="M17.5 18V10.5l3-1" /></svg>
+)
 export const CloseIcon = () => (
   <svg {...line}><path d="m6 6 12 12M18 6 6 18" /></svg>
 )

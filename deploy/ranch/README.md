@@ -27,24 +27,30 @@ Build either overlay locally with `kubectl kustomize deploy/ranch/overlays/stand
 
    | Secret | Keys |
    | --- | --- |
-   | `radio-secrets` | `DATABASE_URL` (`postgres://radio:<POSTGRES_PASSWORD>@radio-postgres:5432/radio?sslmode=disable`), `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (comma-separated: the account endpoint's and the Connect endpoint's signing secrets), `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `TOKEN_SIGNING_KEY`, `IP_HASH_SALT`, `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY`, and when those providers are on: `GOOGLE_CLIENT_SECRET`, `DISCORD_CLIENT_SECRET` |
+   | `radio-secrets` | `DATABASE_URL` (`postgres://radio:<POSTGRES_PASSWORD>@radio-postgres:5432/radio?sslmode=disable`), `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (comma-separated: the account endpoint's and the Connect endpoint's signing secrets), `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `TOKEN_SIGNING_KEY`, `IP_HASH_SALT`, `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY`, and when those providers are on: `GOOGLE_CLIENT_SECRET`, `DISCORD_CLIENT_SECRET`, `TWITCH_CLIENT_SECRET`; with the lyrics service: `LYRICS_SYNC_TOKEN` |
    | `radio-postgres` | `POSTGRES_PASSWORD`, `REPLICATION_PASSWORD` (the `replicator` role's password, as set in Bristol's `.env`) |
    | `radio-cloudflared` | `TUNNEL_TOKEN` of the ranch's own tunnel |
 
-   `GOOGLE_CLIENT_ID` and `DISCORD_CLIENT_ID` are not secret and live in `base/settings.env`;
+   `GOOGLE_CLIENT_ID`, `DISCORD_CLIENT_ID` and `TWITCH_CLIENT_ID` are not secret and live in `base/settings.env`;
    a provider is offered only when both its id and its secret are set.
-3. **Optional `radio-branding` ConfigMap** with the logo, icon and link-preview image
+3. **Optional whisper model** for automatic lyric sync: if Bristol sets `LYRICS_SYNC_MODEL`,
+   put the same model file in `/var/lib/radio/models` on the node that runs the worker (the
+   worker mounts that host directory at `/models`) and set the same value in `base/settings.env`.
+   The small model needs about 1 GiB of the worker's memory while it runs. Or run the lyrics
+   service on a faster machine and set `LYRICS_SYNC_URL` instead
+   ([deploy/lyrics](../lyrics/README.md); `k8s.example.yaml` there runs it on a chosen node).
+4. **Optional `radio-branding` ConfigMap** with the logo, icon and link-preview image
    (mounted at `/branding`; under 1 MiB in total).
-4. **Cloudflare tunnel.** Create a second, remotely managed tunnel for the ranch. Give it two
+5. **Cloudflare tunnel.** Create a second, remotely managed tunnel for the ranch. Give it two
    public hostnames, both to `http://radio-web.radio.svc.cluster.local:8080`:
    the site's hostname (so only the DNS record has to move at failover) and a ranch-only
    origin hostname restricted to the path `^/healthz$` (used by Bristol's site guard and by
    monitoring). Do **not** create a DNS record for the site's hostname on this tunnel; the
    existing record keeps pointing at Bristol's tunnel.
-5. **Link.** Bristol's database must be reachable from the pod at `UPSTREAM_HOST:UPSTREAM_PORT`,
+6. **Link.** Bristol's database must be reachable from the pod at `UPSTREAM_HOST:UPSTREAM_PORT`,
    and `radio-postgres-link` (NodePort 30432) must be reachable from Bristol, both only over the
    site-to-site link. Firewall the NodePort to the link.
-6. Bristol must be running first: the PostgreSQL pod's init container clones Bristol with
+7. Bristol must be running first: the PostgreSQL pod's init container clones Bristol with
    `pg_basebackup` through the replication slot `ranch` that Bristol's `db-init` service creates.
 
 ## How it behaves

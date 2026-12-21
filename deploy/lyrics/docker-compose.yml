@@ -1,0 +1,29 @@
+# The lyrics service on its own machine. See README.md here.
+#
+#   1. Put a model in ./models (ggml-small.bin to start with).
+#   2. Create .env next to this file:
+#        LYRICS_IMAGE=danotchuuy/radio:<version>-lyrics   (the same version as the sites)
+#        LYRICS_SYNC_MODEL=/models/ggml-small.bin
+#        LYRICS_SYNC_TOKEN=<openssl rand -hex 32, the same as the sites'>
+#        LYRICS_SYNC_THREADS=<about the machine's physical cores>
+#   3. docker compose up -d
+#   4. At both sites set LYRICS_SYNC_URL=http://<this machine>:8090 and the same token.
+
+name: radio-lyrics
+
+services:
+  lyrics:
+    image: ${LYRICS_IMAGE:?set LYRICS_IMAGE}
+    restart: unless-stopped
+    environment:
+      LYRICS_SYNC_MODEL: ${LYRICS_SYNC_MODEL:?set LYRICS_SYNC_MODEL}
+      LYRICS_SYNC_TOKEN: ${LYRICS_SYNC_TOKEN:?set LYRICS_SYNC_TOKEN}
+      LYRICS_SYNC_THREADS: ${LYRICS_SYNC_THREADS:-4}
+      LYRICS_SYNC_LANGUAGE: ${LYRICS_SYNC_LANGUAGE:-auto}
+    volumes:
+      - ./models:/models:ro
+    ports:
+      # Bind to the address the sites reach this machine on (a private network
+      # or the site-to-site link), not to the internet.
+      - "${LYRICS_BIND_ADDR:-0.0.0.0}:${LYRICS_PORT:-8090}:8090"
+    mem_limit: ${LYRICS_MEMORY:-3g}

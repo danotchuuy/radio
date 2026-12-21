@@ -31,7 +31,8 @@ UPDATE tracks SET status = 'failed' WHERE id = $1 AND status = 'processing';
 -- name: GetTrackView :one
 SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
        a.id AS artist_id, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key AS release_artwork_key
+       r.artwork_key AS release_artwork_key, t.artwork_key AS track_artwork_key,
+       (t.lyrics IS NOT NULL)::boolean AS has_lyrics
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -42,6 +43,15 @@ SELECT id, artwork_key FROM releases WHERE id = $1 AND artist_id = $2 AND delete
 
 -- name: SetReleaseArtwork :exec
 UPDATE releases SET artwork_key = $2 WHERE id = $1;
+
+-- name: LockTrackArtwork :one
+SELECT id, artwork_key FROM tracks WHERE id = $1 AND artist_id = $2 AND deleted_at IS NULL FOR UPDATE;
+
+-- name: SetTrackArtwork :exec
+UPDATE tracks SET artwork_key = $2 WHERE id = $1;
+
+-- name: TrackOwnedByArtist :one
+SELECT EXISTS (SELECT 1 FROM tracks WHERE id = $1 AND artist_id = $2 AND deleted_at IS NULL);
 
 -- name: LockArtist :one
 SELECT id, image_key FROM artists WHERE id = $1 FOR UPDATE;
@@ -77,7 +87,9 @@ RETURNING id;
 -- name: LockPlaySession :one
 SELECT p.id, p.user_id, p.track_id, p.started_at, p.last_heartbeat_at, p.ended_at, p.seconds_listened,
        p.credited_seconds, t.duration_ms,
-       (t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL)::boolean AS playable
+       (t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL)::boolean AS playable,
+       -- An artist listening to their own music: allowed without a membership, never credited.
+       (a.user_id = p.user_id)::boolean AS own_music
 FROM play_sessions p
 JOIN tracks t ON t.id = p.track_id
 JOIN artists a ON a.id = t.artist_id
@@ -158,3 +170,39 @@ WHERE id = $1 AND status IN ('live', 'failed') AND deleted_at IS NULL AND hls_pr
 SELECT id FROM tracks
 WHERE id = $1 AND status = 'processing' AND deleted_at IS NULL AND original_key IS NOT NULL
 FOR UPDATE;
+
+-- Automatic lyric sync ------------------------------------------------------
+
+-- name: GetTrackForAutosync :one
+SELECT id, artist_id, status, duration_ms, original_key, deleted_at
+FROM tracks WHERE id = $1;
+
+-- name: CountAutosyncsSince :one
+SELECT count(*) FROM lyrics_autosyncs
+WHERE artist_id = $1 AND requested_at > sqlc.arg(since)::timestamptz;
+
+-- name: SupersedeAutosyncs :exec
+UPDATE lyrics_autosyncs SET status = 'superseded', finished_at = sqlc.arg(now)::timestamptz
+WHERE track_id = $1 AND status IN ('queued', 'running');
+
+-- name: InsertAutosync :exec
+INSERT INTO lyrics_autosyncs (id, track_id, artist_id, status, lines, requested_at)
+VALUES ($1, $2, $3, 'queued', $4, $5);
+
+-- name: LatestAutosync :one
+SELECT * FROM lyrics_autosyncs
+WHERE track_id = $1 AND status <> 'superseded'
+ORDER BY requested_at DESC LIMIT 1;
+
+-- name: GetAutosync :one
+SELECT * FROM lyrics_autosyncs WHERE id = $1;
+
+-- name: StartAutosync :execrows
+UPDATE lyrics_autosyncs SET status = 'running', started_at = sqlc.arg(now)::timestamptz
+WHERE id = $1 AND status IN ('queued', 'running');
+
+-- name: FinishAutosync :execrows
+UPDATE lyrics_autosyncs
+SET status = sqlc.arg(status), result = sqlc.narg(result), error = sqlc.narg(error),
+    finished_at = sqlc.arg(now)::timestamptz
+WHERE id = $1 AND status = 'running';

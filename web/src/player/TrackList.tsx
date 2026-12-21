@@ -17,7 +17,9 @@ export function TrackList({ tracks, showArtist }: { tracks: Track[]; showArtist?
       {tracks.map((t, i) => {
         const isCurrent = t.id === currentId
         const playing = isCurrent && active
-        const verb = playing ? 'Pause' : member ? 'Play' : 'Play preview of'
+        // Artists hear their own tracks in full without a membership.
+        const full = member || (!!user?.artistId && t.artist.id === user.artistId)
+        const verb = playing ? 'Pause' : full ? 'Play' : 'Play preview of'
         return (
           <li key={t.id} className={isCurrent ? 'track is-current' : 'track'}>
             <button

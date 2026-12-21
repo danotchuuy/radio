@@ -93,6 +93,9 @@ func (m *Module) handlePlay(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if !id.MemberActive && (!id.IsArtist() || track.ArtistID != id.ArtistID) {
+		return web.ErrMembership
+	}
 	if err := q.LockMemberListening(ctx, id.UserID); err != nil {
 		return err
 	}
@@ -144,7 +147,7 @@ func (m *Module) handleHeartbeat(w http.ResponseWriter, r *http.Request) error {
 	if err := decodeBody(w, r, &ignored); err != nil {
 		return err
 	}
-	res, err := m.recordListening(r.Context(), id.UserID, sessionID, false)
+	res, err := m.recordListening(r.Context(), id, sessionID, false)
 	if err != nil {
 		return err
 	}
@@ -165,7 +168,7 @@ func (m *Module) handleEnd(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if _, err := m.recordListening(r.Context(), id.UserID, sessionID, true); err != nil {
+	if _, err := m.recordListening(r.Context(), id, sessionID, true); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -180,9 +183,10 @@ type listeningResult struct {
 }
 
 // recordListening applies one heartbeat (or the end of the session) to a play
-// session that must belong to userID.
-func (m *Module) recordListening(ctx context.Context, userID, sessionID uuid.UUID, end bool) (listeningResult, error) {
+// session that must belong to the caller.
+func (m *Module) recordListening(ctx context.Context, who web.Identity, sessionID uuid.UUID, end bool) (listeningResult, error) {
 	var res listeningResult
+	userID := who.UserID
 	now := m.now().UTC()
 
 	tx, err := m.d.Pool.Begin(ctx)
@@ -205,6 +209,10 @@ func (m *Module) recordListening(ctx context.Context, userID, sessionID uuid.UUI
 	if s.UserID != userID {
 		// Someone else's session: answer as if it does not exist.
 		return res, web.ErrNotFound
+	}
+	if !who.MemberActive && !s.OwnMusic {
+		// The membership lapsed while the track played.
+		return res, web.ErrMembership
 	}
 	res = listeningResult{trackID: s.TrackID, startedAt: s.StartedAt, previousAt: s.LastHeartbeatAt, now: now}
 
@@ -300,11 +308,12 @@ func accrue(seconds int, started, last, now time.Time, durationMs int) (int, tim
 }
 
 // credited is how much of a session's listening counts toward payouts:
-// nothing before 30 seconds; nothing for plays of the same track beyond the
-// per-day repeat limit; and no more than 24 hours per member per UTC day.
+// nothing for an artist listening to their own music; nothing before 30
+// seconds; nothing for plays of the same track beyond the per-day repeat
+// limit; and no more than 24 hours per member per UTC day.
 // A session belongs to the UTC day it started on.
 func (m *Module) credited(ctx context.Context, q *store.Queries, s store.LockPlaySessionRow, seconds int) (int, error) {
-	if seconds < minCreditSeconds {
+	if s.OwnMusic || seconds < minCreditSeconds {
 		return 0, nil
 	}
 	dayStart := s.StartedAt.UTC().Truncate(24 * time.Hour)

@@ -42,6 +42,7 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	mux.Handle("GET /api/artists/{slug}", pub(m.artistPage))
 	mux.Handle("GET /api/releases/{id}", pub(m.getRelease))
 	mux.Handle("GET /api/tracks/{id}", pub(m.getTrack))
+	mux.Handle("GET /api/tracks/{id}/lyrics", pub(m.getLyrics))
 	mux.Handle("GET /api/browse/recent", pub(m.recentReleases))
 
 	mux.Handle("GET /api/artist/releases", artist(m.ownReleases))
@@ -53,6 +54,9 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	mux.Handle("POST /api/artist/tracks", artist(m.createTrack))
 	mux.Handle("PATCH /api/artist/tracks/{id}", artist(m.updateTrack))
 	mux.Handle("DELETE /api/artist/tracks/{id}", artist(m.deleteTrack))
+	mux.Handle("GET /api/artist/tracks/{id}/lyrics", artist(m.getOwnLyrics))
+	mux.Handle("PUT /api/artist/tracks/{id}/lyrics", artist(m.putLyrics))
+	mux.Handle("DELETE /api/artist/tracks/{id}/lyrics", artist(m.deleteLyrics))
 }
 
 // logged records errors that will reach the client as a bare 500.
@@ -147,7 +151,8 @@ func (m *Module) loadReleases(ctx context.Context, f releaseFilter) ([]Release, 
 		out[i].Tracks = append(out[i].Tracks, m.urls.Track(TrackFields{
 			ID: t.ID, ReleaseID: t.ReleaseID, Title: t.Title, Position: t.Position,
 			DurationMs: t.DurationMs, Credits: t.Credits, Status: t.Status,
-			PreviewKey: t.PreviewKey, ArtworkKey: artwork[*t.ReleaseID],
+			PreviewKey: t.PreviewKey, ArtworkKey: artwork[*t.ReleaseID], TrackArtworkKey: t.TrackArtworkKey,
+			HasLyrics: t.HasLyrics,
 		}, out[i].Artist))
 	}
 	return out, next, nil
@@ -179,7 +184,8 @@ func (m *Module) loadTracks(ctx context.Context, artistID uuid.UUID, standaloneL
 		out[i] = m.urls.Track(TrackFields{
 			ID: t.ID, ReleaseID: t.ReleaseID, Title: t.Title, Position: t.Position,
 			DurationMs: t.DurationMs, Credits: t.Credits, Status: t.Status,
-			PreviewKey: t.PreviewKey, ArtworkKey: t.ArtworkKey,
+			PreviewKey: t.PreviewKey, ArtworkKey: t.ArtworkKey, TrackArtworkKey: t.TrackArtworkKey,
+			HasLyrics: t.HasLyrics,
 		}, m.urls.Artist(t.ArtistID, t.ArtistSlug, t.ArtistName, t.ArtistImageKey))
 	}
 	return out, next, nil
@@ -200,7 +206,8 @@ func trackFromRow(u URLs, t store.GetTrackRow) Track {
 	return u.Track(TrackFields{
 		ID: t.ID, ReleaseID: t.ReleaseID, Title: t.Title, Position: t.Position,
 		DurationMs: t.DurationMs, Credits: t.Credits, Status: t.Status,
-		PreviewKey: t.PreviewKey, ArtworkKey: t.ArtworkKey,
+		PreviewKey: t.PreviewKey, ArtworkKey: t.ArtworkKey, TrackArtworkKey: t.TrackArtworkKey,
+		HasLyrics: t.HasLyrics,
 	}, u.Artist(t.ArtistID, t.ArtistSlug, t.ArtistName, t.ArtistImageKey))
 }
 

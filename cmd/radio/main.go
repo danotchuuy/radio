@@ -30,6 +30,7 @@ import (
 	"github.com/danotchuuy/radio/internal/moderation"
 	"github.com/danotchuuy/radio/internal/payouts"
 	"github.com/danotchuuy/radio/internal/web"
+	"github.com/danotchuuy/radio/internal/whisper"
 )
 
 var version = "dev"
@@ -43,7 +44,7 @@ func main() {
 }
 
 func run(log *slog.Logger) error {
-	mode := flag.String("mode", "", "web, worker or all (default: MODE, then all)")
+	mode := flag.String("mode", "", "web, worker, all or lyrics (default: MODE, then all)")
 	reconcile := flag.Bool("reconcile", false, "re-sync memberships and charges from Stripe, then exit (failover step)")
 	storageCORS := flag.Bool("storage-cors", false, "set the bucket CORS policy that browser uploads need, then exit")
 	tokenKey := flag.Bool("token-public-key", false, "print the playback token public key for the edge Worker (TOKEN_PUBLIC_KEY), then exit")
@@ -52,6 +53,11 @@ func run(log *slog.Logger) error {
 	if *showVersion {
 		fmt.Println(version)
 		return nil
+	}
+
+	// The lyrics service stands alone: no database, site or storage.
+	if *mode == "lyrics" || (*mode == "" && os.Getenv("MODE") == "lyrics") {
+		return runLyrics(log)
 	}
 
 	cfg, err := config.Load()
@@ -65,6 +71,22 @@ func run(log *slog.Logger) error {
 		}
 	}
 	web.FreshWindow = cfg.FreshConfirmWindow
+	if cfg.DevMode {
+		log.Warn("DEV_MODE is on: destructive actions and email changes skip the emailed confirmation. Never use it on a site with real accounts.")
+	}
+	if cfg.RunsWorker() && cfg.LyricsAutoSyncEnabled() {
+		// The web process offers automatic lyric sync when it is configured;
+		// say so here if this worker cannot do it, rather than when an artist asks.
+		if cfg.LyricsSyncURL != "" {
+			c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if err := (whisper.Client{URL: cfg.LyricsSyncURL}).Check(c); err != nil {
+				log.Warn("lyric sync: the lyrics service is not ready", "LYRICS_SYNC_URL", cfg.LyricsSyncURL, "err", err)
+			}
+			cancel()
+		} else if err := cfg.WhisperRunner().Check(); err != nil {
+			log.Warn("lyric sync: whisper cannot run here", "LYRICS_SYNC_MODEL", cfg.LyricsSyncModel, "WHISPER_PATH", cfg.WhisperPath, "err", err)
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -129,7 +151,11 @@ func run(log *slog.Logger) error {
 	// declares no queues, so it never works them.
 	rcfg := &river.Config{Workers: workers, Logger: log}
 	if cfg.RunsWorker() {
-		rcfg.Queues = map[string]river.QueueConfig{river.QueueDefault: {MaxWorkers: 4}}
+		rcfg.Queues = map[string]river.QueueConfig{
+			river.QueueDefault: {MaxWorkers: 4},
+			// Speech recognition takes every core it is given: one at a time.
+			media.AutosyncQueue: {MaxWorkers: 1},
+		}
 		rcfg.PeriodicJobs = periodic
 	}
 	client, err := river.NewClient[pgx.Tx](riverpgxv5.New(pool), rcfg)
@@ -239,4 +265,45 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		next.ServeHTTP(w, r)
 	})
+}
+
+// runLyrics serves whisper over HTTP for workers on other machines
+// (LYRICS_SYNC_URL there). See internal/whisper.
+func runLyrics(log *slog.Logger) error {
+	cfg, err := config.LoadLyrics()
+	if err != nil {
+		return err
+	}
+	runner := cfg.WhisperRunner()
+	if runner.DTW == "" {
+		log.Warn("lyrics: LYRICS_SYNC_DTW is not set and the model's file name does not say which it is; times will be rough", "model", cfg.LyricsSyncModel)
+	}
+	if err := runner.Check(); err != nil {
+		log.Warn("lyrics: whisper cannot run yet", "err", err)
+	}
+	srv := &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           (&whisper.Server{Hearer: runner, Token: cfg.LyricsSyncToken, Check: runner.Check, Log: log}).Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		// No write timeout: hearing a long track takes minutes.
+		IdleTimeout: 2 * time.Minute,
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	errc := make(chan error, 1)
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errc <- err
+		}
+	}()
+	log.Info("started", "version", version, "mode", "lyrics", "addr", cfg.ListenAddr, "model", cfg.LyricsSyncModel, "dtw", runner.DTW, "threads", runner.Threads)
+	select {
+	case <-ctx.Done():
+	case err := <-errc:
+		return err
+	}
+	// Let a recognition in progress finish, within reason.
+	shutdown, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	return srv.Shutdown(shutdown)
 }

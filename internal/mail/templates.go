@@ -125,6 +125,23 @@ func SignInLink(cfg *config.Config, to, linkURL string, ttl time.Duration) Messa
 	})
 }
 
+// SignUpLink confirms the address someone chose for a new account that
+// signs in with a provider (Google, Discord).
+func SignUpLink(cfg *config.Config, to, providerName, linkURL string, ttl time.Duration) Message {
+	return Compose(cfg, Content{
+		To:      to,
+		Subject: "Confirm your email address for " + cfg.SiteName,
+		Heading: "Confirm your email address",
+		Paragraphs: []string{
+			"You are creating an account on " + cfg.SiteName + " that signs in with " + providerName + ", and you chose this address for it.",
+			"Open this link in the same browser to finish. It works once and expires in " + minutes(ttl) + ".",
+		},
+		ActionLabel: "Confirm and create my account",
+		ActionURL:   linkURL,
+		Closing:     []string{"If you did not ask for this, ignore this email: no account is created."},
+	})
+}
+
 // EmailSignInOff tells someone who asked for a sign-in link that their
 // account has email-link sign-in turned off.
 func EmailSignInOff(cfg *config.Config, to, signInURL string) Message {

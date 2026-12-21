@@ -1,0 +1,74 @@
+# The lyrics service on a chosen cluster node (a faster one). An example, not
+# part of deploy/ranch. Put the model on that node at /var/lib/radio/models,
+# set the nodeSelector, and create the secret:
+#
+#   kubectl -n radio create secret generic radio-lyrics --from-literal=LYRICS_SYNC_TOKEN=$(openssl rand -hex 32)
+#
+# Then give the worker LYRICS_SYNC_URL=http://radio-lyrics.radio.svc.cluster.local:8090
+# and the same LYRICS_SYNC_TOKEN (add it to radio-secrets).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: radio-lyrics
+  namespace: radio
+  labels:
+    app.kubernetes.io/name: radio-lyrics
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: radio-lyrics
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: radio-lyrics
+    spec:
+      # nodeSelector: { kubernetes.io/hostname: fast-node }
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: lyrics
+          image: danotchuuy/radio:lyrics   # pin <version>-lyrics, the same version as the worker
+          ports:
+            - { name: http, containerPort: 8090 }
+          env:
+            - { name: LYRICS_SYNC_MODEL, value: /models/ggml-small.bin }
+            - { name: LYRICS_SYNC_THREADS, value: "4" }
+          envFrom:
+            - secretRef: { name: radio-lyrics }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 30
+          livenessProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 30
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: "2", memory: 1Gi }
+            limits: { memory: 3Gi }
+          volumeMounts:
+            - { name: models, mountPath: /models, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: models
+          hostPath: { path: /var/lib/radio/models, type: Directory }
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: radio-lyrics
+  namespace: radio
+spec:
+  selector:
+    app.kubernetes.io/name: radio-lyrics
+  ports:
+    - { name: http, port: 8090, targetPort: http }

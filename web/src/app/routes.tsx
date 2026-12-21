@@ -4,7 +4,7 @@ import { Shell } from './Shell'
 import { Loading, RequireAdmin, RequireArtist, RequireUser } from './states'
 import { Browse } from '../pages/Browse'
 import { ArtistPublic, ReleasePublic } from '../pages/Catalog'
-import { AuthError, AuthLink, SignIn } from '../pages/Auth'
+import { AuthError, AuthLink, SignIn, Welcome } from '../pages/Auth'
 import { NotFound } from '../pages/NotFound'
 
 // Screens most visitors never open are split out so the listening path stays small.
@@ -44,6 +44,7 @@ export function AppRoutes() {
           <Route path="/signup" element={<ToSignIn />} />
           <Route path="/auth/link" element={<AuthLink />} />
           <Route path="/auth/error" element={<AuthError />} />
+          <Route path="/auth/welcome" element={<Welcome />} />
           <Route path="/account" element={<RequireUser><Account /></RequireUser>} />
           <Route path="/membership" element={<Membership />} />
           <Route path="/membership/subscription" element={<RequireUser><FeeReport /></RequireUser>} />

@@ -23,6 +23,7 @@ const (
 	purposeConfirm   = "confirm"
 	purposeChangeOld = "email_change_old"
 	purposeChangeNew = "email_change_new"
+	purposeSignUp    = "sign_up"
 )
 
 // linkPayload is what a sign_in_links row carries besides its columns.
@@ -35,6 +36,12 @@ type linkPayload struct {
 	ChangeID string `json:"changeId,omitempty"`
 	NewEmail string `json:"newEmail,omitempty"`
 	OldEmail string `json:"oldEmail,omitempty"`
+	// Sign-up with a provider at an address the person typed: the identity to
+	// link, and the sign-up it belongs to (its cookie must come with the link).
+	SignupID string `json:"signupId,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	Subject  string `json:"subject,omitempty"`
+	Name     string `json:"name,omitempty"`
 }
 
 var errLinkUsed = invalid("This link has expired or was already used. Ask for a new one.")
@@ -242,6 +249,24 @@ func (m *Module) emailFinish(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 
+	case purposeSignUp:
+		userID, err := m.finishSignupLink(ctx, r, q, link.Email, p)
+		if err != nil {
+			return err
+		}
+		token, err := m.newSession(ctx, q, r, userID)
+		if err != nil {
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		m.setSessionCookie(w, token)
+		http.SetCookie(w, m.signupCookie("", -1))
+		if out.Me, err = m.loadMe(ctx, userID, time.Time{}); err != nil {
+			return err
+		}
+
 	case purposeConfirm:
 		if link.UserID == nil || link.SessionID == nil {
 			return errLinkUsed
@@ -408,8 +433,56 @@ func (m *Module) confirmStart(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// changeEmailNow applies an email change at once, without the two links. Only
+// a development instance (DEV_MODE) does this.
+func (m *Module) changeEmailNow(w http.ResponseWriter, r *http.Request, id web.Identity, newEmail string) error {
+	ctx := r.Context()
+	tx, err := m.d.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	q := m.q.WithTx(tx)
+	if _, err := q.LockUser(ctx, id.UserID); err != nil {
+		return err
+	}
+	taken := conflict("That email address already has an account.")
+	if err := q.UpdateUserEmail(ctx, store.UpdateUserEmailParams{ID: id.UserID, Email: newEmail}); err != nil {
+		if _, dup := uniqueViolation(err); dup {
+			return taken
+		}
+		return err
+	}
+	if err := q.UpdateEmailIdentity(ctx, store.UpdateEmailIdentityParams{UserID: id.UserID, ProviderUserID: newEmail}); err != nil {
+		if _, dup := uniqueViolation(err); dup {
+			return taken
+		}
+		return err
+	}
+	if err := q.DeleteUnusedUserLinks(ctx, &id.UserID); err != nil {
+		return err
+	}
+	err = audit.Write(ctx, tx, audit.Entry{
+		ActorUserID: id.UserID, Actor: "user", Action: "account.email_change",
+		SubjectType: "user", SubjectID: id.UserID.String(),
+		Details: map[string]any{"devMode": true},
+	})
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	me, err := m.loadMe(ctx, id.UserID, id.ConfirmedAt)
+	if err != nil {
+		return err
+	}
+	web.WriteJSON(w, http.StatusOK, map[string]any{"me": me})
+	return nil
+}
+
 // changeEmail sends one link to the current address and one to the new one.
-// The change applies when both have been used.
+// The change applies when both have been used. In DEV_MODE it applies at once.
 func (m *Module) changeEmail(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	id := web.IdentityFrom(ctx)
@@ -430,6 +503,9 @@ func (m *Module) changeEmail(w http.ResponseWriter, r *http.Request) error {
 		return conflict("That email address already has an account.")
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err
+	}
+	if m.skipConfirmation {
+		return m.changeEmailNow(w, r, id, newEmail)
 	}
 	hit, err := m.checkLimits(ctx, r, newEmail)
 	if err != nil {

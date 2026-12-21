@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { useLocation } from 'react-router'
 import { api, isApiError, oauthStartUrl } from '../api/client'
-import type { Identity, Session, SignInMethod } from '../api/types'
+import type { Identity, OAuthProvider, Session, SignInMethod } from '../api/types'
 import { useSession } from '../app/session'
 import { useSite } from '../app/site'
 import { ActionError, Page, QueryView, Section } from '../app/states'
@@ -10,7 +10,7 @@ import { formatDate, formatDateTime } from '../lib/format'
 import { usePlayer } from '../player/PlayerContext'
 import { Badge, Button, ConfirmDialog, DataTable, Notice, TextField, useToast } from '../ui'
 
-const METHOD_NAME: Record<SignInMethod, string> = { email: 'Email link', google: 'Google', discord: 'Discord' }
+const METHOD_NAME: Record<SignInMethod, string> = { email: 'Email link', google: 'Google', discord: 'Discord', twitch: 'Twitch' }
 
 function DisplayName() {
   const { user, setMe } = useSession()
@@ -41,15 +41,22 @@ function DisplayName() {
 }
 
 function ChangeEmail() {
-  const { user } = useSession()
+  const { user, setMe } = useSession()
+  const toast = useToast()
   const [email, setEmail] = useState('')
   const [sentTo, setSentTo] = useState<string | null>(null)
   const [invalid, setInvalid] = useState<string | null>(null)
   const change = useAction(async (address: string) => {
     // A "fresh" route: the API client runs the confirmation dialog and retries by itself.
-    await api.changeEmail(address)
-    setSentTo(address)
+    const result = await api.changeEmail(address)
     setEmail('')
+    // A development instance changes the address at once instead of sending links.
+    if (result?.me) {
+      setMe(result.me)
+      toast('Email address changed')
+      return
+    }
+    setSentTo(address)
   })
   return (
     <Section title="Email address">
@@ -108,7 +115,7 @@ function SignInMethods() {
       <QueryView query={q}>
         {({ items }) => {
           const linked = new Set(items.map((i) => i.provider))
-          const linkable = site.signInMethods.filter((m): m is 'google' | 'discord' => m !== 'email' && !linked.has(m))
+          const linkable = site.signInMethods.filter((m): m is OAuthProvider => m !== 'email' && !linked.has(m))
           const last = items.length <= 1
           return (
             <div className="stack">

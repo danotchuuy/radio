@@ -31,12 +31,15 @@ x-app: &app
     - ./branding:/branding:ro
     # Private files kept out of the repository (abuse thresholds).
     - ./private:/private:ro
+    # whisper models for automatic lyric sync: <appdata>/radio/models on the host.
+    - ./models:/models:ro
   stop_grace_period: 1m
 
 x-app-env: &app-env
   LISTEN_ADDR: ":8080"
   SITE_ACTIVE: ${SITE_ACTIVE:-true}
-  DEV_MODE: "false"
+  # true only for a test instance: it skips emailed confirmations (docs/configuration.md).
+  DEV_MODE: ${DEV_MODE:-false}
   # The visitor's address as Cloudflare reports it; without it every per-IP
   # rate limit treats all visitors as one address. Trusting this header is
   # safe only because every request arrives through the tunnel: web is
@@ -67,6 +70,13 @@ x-app-env: &app-env
   R2_BUCKET: ${R2_BUCKET:?set R2_BUCKET}
   MEDIA_BASE_URL: ${MEDIA_BASE_URL:?set MEDIA_BASE_URL}
   FFMPEG_PATH: ffmpeg
+  # Automatic lyric sync: a model under ./models, such as /models/ggml-small.bin. Empty: off.
+  LYRICS_SYNC_MODEL: ${LYRICS_SYNC_MODEL:-}
+  LYRICS_SYNC_LANGUAGE: ${LYRICS_SYNC_LANGUAGE:-auto}
+  LYRICS_SYNC_THREADS: ${LYRICS_SYNC_THREADS:-2}
+  # Or the lyrics service on another machine (deploy/lyrics); then no model here.
+  LYRICS_SYNC_URL: ${LYRICS_SYNC_URL:-}
+  LYRICS_SYNC_TOKEN: ${LYRICS_SYNC_TOKEN:-}
   TOKEN_SIGNING_KEY: ${TOKEN_SIGNING_KEY:?set TOKEN_SIGNING_KEY}
   TOKEN_TTL: ${TOKEN_TTL:-20m}
   IP_HASH_SALT: ${IP_HASH_SALT:?set IP_HASH_SALT}
@@ -78,6 +88,8 @@ x-app-env: &app-env
   GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
   DISCORD_CLIENT_ID: ${DISCORD_CLIENT_ID:-}
   DISCORD_CLIENT_SECRET: ${DISCORD_CLIENT_SECRET:-}
+  TWITCH_CLIENT_ID: ${TWITCH_CLIENT_ID:-}
+  TWITCH_CLIENT_SECRET: ${TWITCH_CLIENT_SECRET:-}
   SES_REGION: ${SES_REGION:?set SES_REGION}
   SES_ACCESS_KEY_ID: ${SES_ACCESS_KEY_ID:?set SES_ACCESS_KEY_ID}
   SES_SECRET_ACCESS_KEY: ${SES_SECRET_ACCESS_KEY:?set SES_SECRET_ACCESS_KEY}

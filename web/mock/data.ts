@@ -23,7 +23,8 @@ export const site: T.Site = {
   iconUrl: '/mock-media/art/site-icon.svg',
   mediaBaseUrl: '/mock-media',
   termsVersion: '0.1-draft',
-  signInMethods: ['email', 'google', 'discord'],
+  signInMethods: ['email', 'google', 'discord', 'twitch'],
+  lyricsAutoSync: true,
   minimumAge: 13,
   membershipPriceCents: 500,
   currency: 'USD',
@@ -180,3 +181,19 @@ export const adminPayouts: T.AdminPayout[] = [
   { id: randomUUID(), month: month(-2), amountCents: 12_660, status: 'paid', paidAt: iso(-25), artist: artists[0]!, needsReview: false, failureReason: null, stripeTransferId: 'tr_mock_0001', createdAt: iso(-25) },
   { id: randomUUID(), month: month(-2), amountCents: 2310, status: 'failed', paidAt: null, artist: artists[2]!, needsReview: false, failureReason: 'The payout account is restricted.', stripeTransferId: null, createdAt: iso(-25) },
 ]
+
+/** Lyrics by track id. "Pluie Fine" has synced lines across the mock stream; "Small Hours" has plain ones. */
+export const lyrics = new Map<string, T.LyricLine[]>()
+{
+  const step = Math.floor(STREAM_MS / 10)
+  const pluie = tracks.find((t) => t.title === 'Pluie Fine')!
+  const words = ['Rain on the window', 'Counting the drops', '', 'Fine rain, falling', 'Over the rooftops', 'Grey on the river', '', 'Pluie fine', 'All through the night', 'Until the morning']
+  lyrics.set(
+    pluie.id,
+    words.map((text, i) => ({ text, timeMs: text ? i * step + 500 : null })),
+  )
+  pluie.hasLyrics = true
+  const small = tracks.find((t) => t.title === 'Small Hours')!
+  lyrics.set(small.id, [{ text: 'Small hours, small lights', timeMs: null }, { text: 'Nobody else awake', timeMs: null }])
+  small.hasLyrics = true
+}

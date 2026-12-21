@@ -24,8 +24,10 @@ address creates the account.
 | `GET /api/site/brand/{file}` | public | logo, icon, link-preview image from `BRAND_ASSETS_DIR` |
 | `POST /api/auth/email/start` | public | `{email,next?}` → 202 always (never reveals whether the address has an account) |
 | `POST /api/auth/email/finish` | public | `{token}` → `{me: Me, purpose, next}` (sets the cookie for `sign_in`) |
-| `GET /api/auth/oauth/{provider}/start` | public | `?next=&link=1` → 302 to Google or Discord; 404 when not configured |
-| `GET /api/auth/oauth/{provider}/callback` | public | → 302 to `next`, or to `/auth/error?code=...` |
+| `GET /api/auth/oauth/{provider}/start` | public | `?next=&link=1` → 302 to Google, Discord or Twitch; 404 when not configured |
+| `GET /api/auth/oauth/{provider}/callback` | public | → 302 to `next`, to `/auth/welcome` for a new account, or to `/auth/error?code=...` |
+| `GET /api/auth/signup` | public, sign-up cookie | → `{provider, email, name}`; 404 with no sign-up in progress |
+| `POST /api/auth/signup` | public, sign-up cookie | `{email}` → `{me, purpose: 'sign_up', next}` (account created, cookie set) for the provider's address; 202 `{sentTo}` for another; 409 if it has an account |
 | `POST /api/auth/logout` | user | → 204 |
 | `POST /api/auth/confirm/start` | user | → 202; emails a link that marks this session freshly confirmed |
 | `GET /api/me` | public | → `Me` (`user:null` when signed out) |
@@ -45,34 +47,50 @@ address creates the account.
 Emailed links point at the single-page app, `PUBLIC_BASE_URL/auth/link?token=...`, which posts
 the token to `POST /api/auth/email/finish`. A GET never consumes a token, so mail scanners that
 prefetch links cannot use it up. `purpose` in the response is `sign_in`, `confirm`,
-`email_change_old` or `email_change_new`; an email change takes effect once both of its links
+`email_change_old`, `email_change_new` or `sign_up`; an email change takes effect once both of its links
 have been used (the response for the first carries `pending: true`).
 
 Routes marked **fresh** return 403 `confirmation_required` unless this session used a `confirm`
 link within the last few minutes. The front end then calls `POST /api/auth/confirm/start`, tells
 the person to check their email, and retries after the link is opened.
 
+With `DEV_MODE=true` every session counts as freshly confirmed, so fresh routes never answer
+`confirmation_required`, and `POST /api/me/email` changes the address at once and answers 200
+`{me}` instead of sending the two links (202).
+
 `POST /api/auth/email/finish` returns 422 `invalid` for an unknown, used or expired token.
 `POST /api/auth/confirm/start` accepts an optional `{next}`. Provider failures redirect to
 `/auth/error?code=` with one of `invalid_state`, `provider_denied`, `provider_error`,
-`email_unverified`, `conflict`, `unauthenticated`, `server_error`. A new account made by email link
+`email_unverified`, `conflict`, `unauthenticated`, `not_linked`, `server_error`. A new account made by email link
 has an empty display name; the front end prompts for one.
 
 Linking: `GET /api/auth/oauth/{provider}/start?link=1` while signed in attaches that provider to
-the current account. A provider sign-in is accepted only when the provider reports the email as
-verified; it attaches to the account with that address or creates one.
+the current account. A Google or Discord sign-in is accepted only when the provider reports the
+email as verified; it signs in to the account linked to that provider identity, else attaches to
+the account with that address.
+
+New accounts from Google or Discord: when neither matches, nothing is created. The callback sets a
+signed `radio_signup` cookie (path `/api/auth`, 30 minutes) and redirects to `/auth/welcome`, which
+reads `GET /api/auth/signup` and lets the person keep the provider's address or type another.
+Keeping it creates the account at once. Another address gets a `sign_up` link; it finishes only in
+the browser holding the cookie (422 `invalid` elsewhere), and never attaches the provider to an
+existing account.
+
+Twitch never creates or matches an account: it signs in only to an account it was linked to,
+otherwise the callback redirects to `/auth/error?code=not_linked`.
 
 ```ts
 type Site = { name: string; tagline: string; baseUrl: string; supportEmail: string;
   copyrightEmail: string; legalEntityName: string; accentColor: string;
   logoUrl: string; iconUrl: string; mediaBaseUrl: string; termsVersion: string;
-  signInMethods: ('email'|'google'|'discord')[]; minimumAge: number;
+  signInMethods: ('email'|'google'|'discord'|'twitch')[]; minimumAge: number;
+  lyricsAutoSync: boolean;    // LYRICS_SYNC_MODEL is set: artists may sync lyrics automatically
   membershipPriceCents: number | null; currency: string }
 type Me = { user: null | { id: string; email: string; displayName: string; isAdmin: boolean;
   artistId: string | null; membership: Membership | null; freshUntil: string | null } }
 type Membership = { status: 'incomplete'|'active'|'past_due'|'canceled'; active: boolean;
   currentPeriodEnd: string | null; cancelAtPeriodEnd: boolean }
-type Identity = { provider: 'email'|'google'|'discord'; linkedAt: string }
+type Identity = { provider: 'email'|'google'|'discord'|'twitch'; linkedAt: string }
 type Session = { id: string; device: string; createdAt: string; lastUsedAt: string; current: boolean }
 type ArtistProfile = { id: string; slug: string; name: string; bio: string;
   links: {label: string; url: string}[]; imageUrl: string | null; termsAcceptedAt: string | null;
@@ -89,6 +107,7 @@ type AuditEntry = { id: number; actor: string; actorUserId: string | null; actio
 | `GET /api/artists/{slug}` | public | → `ArtistPage` |
 | `GET /api/releases/{id}` | public | → `Release` |
 | `GET /api/tracks/{id}` | public | → `Track` |
+| `GET /api/tracks/{id}/lyrics` | public | → `Lyrics`; 404 `not_found` when the track has none or the public cannot see it |
 | `GET /api/browse/recent` | public | list of `Release` |
 | `GET /api/artist/releases` | artist | list of `Release` (own, including non-live tracks) |
 | `POST /api/artist/releases` | artist | `{title,kind,releaseDate?}` → `Release` |
@@ -109,7 +128,37 @@ type Release = { id: string; artist: ArtistCard; title: string; kind: 'album'|'e
 type Track = { id: string; artist: ArtistCard; releaseId: string | null; title: string; position: number;
   durationMs: number; credits: {role: string; name: string}[];
   status: 'pending_upload'|'processing'|'live'|'failed'|'taken_down';
-  previewUrl: string | null; artworkUrl: string | null }
+  previewUrl: string | null;
+  artworkUrl: string | null;  // the track's own artwork if it has one, else its release's
+  ownArtwork: boolean;        // whether artworkUrl is the track's own
+  hasLyrics: boolean }        // whether GET /api/tracks/{id}/lyrics has lyrics
+type LyricLine = { text: string;   // "" is a gap between verses
+  timeMs: number | null }          // when the line starts, from the start of the track
+type Lyrics = { lines: LyricLine[];
+  synced: boolean }                // every line with words has a time, so players highlight along
+```
+Artists manage lyrics with `GET`, `PUT {lines}` (→ `Lyrics`) and `DELETE` (→ 204) on
+`/api/artist/tracks/{id}/lyrics`, for their own tracks whatever their status. `PUT` trims each line, drops
+times on blank lines and blank lines at either end, and answers 422 `invalid` when there are no words,
+more than 500 lines, a line over 300 characters, more than 20,000 characters, or a time that is negative,
+earlier than a line above it, or more than 5 s past the end of the track. The 30-second preview starts at
+0:00, so lyric times line up with previews too.
+
+Automatic sync (media; only when `Site.lyricsAutoSync`): the worker listens to the track and suggests
+line starts, which the editor applies and the artist checks before saving.
+
+| Route | Guard | Body → Response |
+| --- | --- | --- |
+| `POST /api/artist/tracks/{id}/lyrics/autosync` | artist (own, live track) | `{lines: string[]}` → 202 `Autosync`. 503 `unavailable` when off, 409 when the track is not live, 422 with no words or a track over 30 min, 429 after 20 requests in 24 h. A newer request replaces one still waiting |
+| `GET /api/artist/tracks/{id}/lyrics/autosync` | artist (own) | → the newest `Autosync`; 404 when there has been none |
+
+```ts
+type Autosync = { status: 'queued'|'running'|'done'|'failed';
+  lines: string[];                           // the lines sent, trimmed
+  suggestions?: { timeMs: number | null;     // one per line, when done; null: not found
+                  sure: boolean }[];         // false: ask the artist to check it
+  error?: string;                            // when failed, for the artist
+  requestedAt: string; finishedAt?: string }
 ```
 Public routes return only `live` tracks. Deleting a track or release withdraws it (`deleted_at`): the row
 is kept for the ledger and hidden from every route.
@@ -122,16 +171,22 @@ is kept for the ledger and hidden from every route.
 | `POST /api/artist/tracks/{id}/upload/complete` | artist | → `Track` (status `processing`; conversion job enqueued) |
 | `POST /api/artist/releases/{id}/artwork` | artist | `{contentType,sizeBytes}` → upload link as above, plus `key` |
 | `POST /api/artist/releases/{id}/artwork/complete` | artist | `{key}` → `{artworkUrl}` |
+| `POST /api/artist/tracks/{id}/artwork` | artist | `{contentType,sizeBytes}` → upload link as above, plus `key` |
+| `POST /api/artist/tracks/{id}/artwork/complete` | artist | `{key}` → `Track` (`ownArtwork: true`) |
+| `DELETE /api/artist/tracks/{id}/artwork` | artist | → `Track`, showing its release's artwork again |
 | `POST /api/artist/image` | artist | `{contentType,sizeBytes}` → upload link as above, plus `key` |
 | `POST /api/artist/image/complete` | artist | `{key}` → `{imageUrl}` |
-| `POST /api/play/{trackId}` | member | `{device?}` → `PlayGrant` |
-| `POST /api/play/sessions/{id}/heartbeat` | member | `{positionMs,segment}` → `{token?,expiresAt?}` (new token when near expiry) |
-| `POST /api/play/sessions/{id}/end` | member | → 204 |
+| `POST /api/play/{trackId}` | member, or the track's artist | `{device?}` → `PlayGrant` (402 for anyone else) |
+| `POST /api/play/sessions/{id}/heartbeat` | member, or the track's artist | `{positionMs,segment}` → `{token?,expiresAt?}` (new token when near expiry) |
+| `POST /api/play/sessions/{id}/end` | member, or the track's artist | → 204 |
 
 ```ts
 type PlayGrant = { sessionId: string; playlistUrl: string; token: string; expiresAt: string;
   heartbeatSeconds: number }
 ```
+Own music: an artist may play their own live tracks in full without a membership. Those
+sessions are recorded like any other but credit nothing (`credited_seconds` stays 0), whether
+or not the artist is also a member, so they never move money between artists.
 Uploads: the PUT must send every header in `headers` and a body of exactly `sizeBytes`; the link lasts
 15 minutes. Upload routes answer 503 when storage is not configured, 404 for a withdrawn track and
 409 for a taken-down one.

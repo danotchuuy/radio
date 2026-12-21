@@ -26,6 +26,7 @@ type siteJSON struct {
 	MediaBaseURL         string   `json:"mediaBaseUrl"`
 	TermsVersion         string   `json:"termsVersion"`
 	SignInMethods        []string `json:"signInMethods"`
+	LyricsAutoSync       bool     `json:"lyricsAutoSync"`
 	MinimumAge           int      `json:"minimumAge"`
 	MembershipPriceCents *int64   `json:"membershipPriceCents"`
 	Currency             string   `json:"currency"`
@@ -55,6 +56,7 @@ func (m *Module) getSite(w http.ResponseWriter, r *http.Request) error {
 		MediaBaseURL:    c.MediaBaseURL,
 		TermsVersion:    c.TermsVersion,
 		SignInMethods:   c.SignInMethods(),
+		LyricsAutoSync:  c.LyricsAutoSyncEnabled(),
 		MinimumAge:      MinimumAge,
 	}
 	if m.priceLookup != nil {

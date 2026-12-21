@@ -19,6 +19,7 @@ import (
 
 	"github.com/danotchuuy/radio/internal/app"
 	"github.com/danotchuuy/radio/internal/web"
+	"github.com/danotchuuy/radio/internal/whisper"
 )
 
 // Module implements app.Module.
@@ -26,9 +27,11 @@ type Module struct {
 	d          *app.Deps
 	storage    Storage
 	transcoder Transcoder
-	signer     *signer
-	rules      AbuseRules
-	now        func() time.Time
+	// Hears the words in a track for automatic lyric sync.
+	transcriber Transcriber
+	signer      *signer
+	rules       AbuseRules
+	now         func() time.Time
 }
 
 var _ app.Module = (*Module)(nil)
@@ -37,10 +40,11 @@ var _ app.Module = (*Module)(nil)
 // "build it from the configuration", so cmd/radio calls New and tests call
 // NewWithOptions with fakes.
 type Options struct {
-	Storage    Storage
-	Transcoder Transcoder
-	Now        func() time.Time
-	Rules      *AbuseRules
+	Storage     Storage
+	Transcoder  Transcoder
+	Transcriber Transcriber
+	Now         func() time.Time
+	Rules       *AbuseRules
 }
 
 // New builds the module from d.Cfg.
@@ -48,7 +52,7 @@ func New(d *app.Deps) (*Module, error) { return NewWithOptions(d, Options{}) }
 
 func NewWithOptions(d *app.Deps, o Options) (*Module, error) {
 	cfg := d.Cfg
-	m := &Module{d: d, storage: o.Storage, transcoder: o.Transcoder, now: o.Now}
+	m := &Module{d: d, storage: o.Storage, transcoder: o.Transcoder, transcriber: o.Transcriber, now: o.Now}
 
 	if m.now == nil {
 		m.now = time.Now
@@ -63,6 +67,20 @@ func NewWithOptions(d *app.Deps, o Options) (*Module, error) {
 	}
 	if m.transcoder == nil {
 		m.transcoder = ffmpegTranscoder{Path: cfg.FFmpegPath}
+	}
+	if m.transcriber == nil {
+		var h whisper.Hearer
+		if cfg.LyricsSyncURL != "" {
+			// The lyrics service on another machine (radio -mode=lyrics).
+			h = whisper.Client{URL: cfg.LyricsSyncURL, Token: cfg.LyricsSyncToken}
+		} else {
+			r := cfg.WhisperRunner()
+			if cfg.LyricsSyncModel != "" && r.DTW == "" {
+				d.Log.Warn("media: LYRICS_SYNC_DTW is not set and the model's file name does not say which it is; lyric times will be rough", "model", cfg.LyricsSyncModel)
+			}
+			h = r
+		}
+		m.transcriber = speechTranscriber{FFmpeg: cfg.FFmpegPath, Hearer: h}
 	}
 
 	seed := cfg.TokenSigningKey
@@ -104,24 +122,32 @@ func (m *Module) PublicKeyBase64() string {
 
 func (m *Module) Routes(mux *http.ServeMux) {
 	artist := func(h web.HandlerFunc) http.Handler { return web.RequireArtist(m.handler(h)) }
-	member := func(h web.HandlerFunc) http.Handler { return web.RequireMember(m.handler(h)) }
+	user := func(h web.HandlerFunc) http.Handler { return web.RequireUser(m.handler(h)) }
 
 	mux.Handle("POST /api/artist/tracks/{id}/upload", artist(m.handleTrackUpload))
 	mux.Handle("POST /api/artist/tracks/{id}/upload/complete", artist(m.handleTrackUploadComplete))
 	mux.Handle("POST /api/artist/releases/{id}/artwork", artist(m.handleArtworkUpload))
 	mux.Handle("POST /api/artist/releases/{id}/artwork/complete", artist(m.handleArtworkComplete))
+	mux.Handle("POST /api/artist/tracks/{id}/artwork", artist(m.handleTrackArtworkUpload))
+	mux.Handle("POST /api/artist/tracks/{id}/artwork/complete", artist(m.handleTrackArtworkComplete))
+	mux.Handle("DELETE /api/artist/tracks/{id}/artwork", artist(m.handleTrackArtworkDelete))
+	mux.Handle("POST /api/artist/tracks/{id}/lyrics/autosync", artist(m.handleAutosyncStart))
+	mux.Handle("GET /api/artist/tracks/{id}/lyrics/autosync", artist(m.handleAutosyncGet))
 	mux.Handle("POST /api/artist/image", artist(m.handleArtistImageUpload))
 	mux.Handle("POST /api/artist/image/complete", artist(m.handleArtistImageComplete))
 
-	mux.Handle("POST /api/play/{trackId}", member(m.handlePlay))
-	mux.Handle("POST /api/play/sessions/{id}/heartbeat", member(m.handleHeartbeat))
-	mux.Handle("POST /api/play/sessions/{id}/end", member(m.handleEnd))
+	// Signed in is enough to reach these: members may play anything, and an
+	// artist may play their own music without a membership. The handlers check which.
+	mux.Handle("POST /api/play/{trackId}", user(m.handlePlay))
+	mux.Handle("POST /api/play/sessions/{id}/heartbeat", user(m.handleHeartbeat))
+	mux.Handle("POST /api/play/sessions/{id}/end", user(m.handleEnd))
 }
 
 func (m *Module) Workers(w *river.Workers) {
 	river.AddWorker(w, &convertWorker{m: m})
 	river.AddWorker(w, &purgeWorker{m: m})
 	river.AddWorker(w, &sweepWorker{m: m})
+	river.AddWorker(w, &autosyncWorker{m: m})
 }
 
 // Periodic schedules the stream sweep, so cleanup after a takedown or a

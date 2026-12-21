@@ -17,7 +17,13 @@ import * as db from './data.ts'
 import { artSvg, encryptedSegment, playlist, previewWav, SEGMENT_COUNT, STREAM_MS, trackKey } from './media.ts'
 
 type Sess = { id: string; userId: string; device: string; createdAt: string; lastUsedAt: string; freshUntil: number }
-type MailLink = { token: string; to: string; purpose: T.LinkPurpose; next: string; userId?: string; sessionId?: string; changeId?: string; used: boolean; at: string }
+type MailLink = { token: string; to: string; purpose: T.LinkPurpose; next: string; userId?: string; sessionId?: string; changeId?: string; signupId?: string; used: boolean; at: string }
+
+// First sign-ins with a provider wait here, keyed by the browser's mock_signup cookie, until the address is confirmed.
+type PendingSignup = T.PendingSignup & { id: string; next: string }
+const signups = new Map<string, PendingSignup>()
+const signupOf = (req: IncomingMessage) => signups.get(/(?:^|;\s*)mock_signup=([^;]+)/.exec(req.headers.cookie ?? '')?.[1] ?? '')
+const providerNameOf: Record<T.OAuthProvider, string> = { google: 'Google', discord: 'Discord', twitch: 'Twitch' }
 type Play = { id: string; userId: string; trackId: string; tokens: Map<string, number>; beats: number; ended: boolean }
 
 const sessions = new Map<string, Sess>()
@@ -26,7 +32,7 @@ const plays = new Map<string, Play>()
 const uploads = new Map<string, { kind: 'track' | 'artwork' | 'image'; id: string; size: number; received: number }>()
 const emailChanges = new Map<string, { userId: string; newEmail: string; old: boolean; new: boolean }>()
 // Counters the browser tests read from /api/_mock/state.
-const stats = { heartbeats: [] as { sessionId: string; positionMs: number; segment: number; at: number }[], ended: [] as string[], mediaOk: 0, mediaDenied: 0, tokensIssued: 0, csrfRejected: 0, uploadsBytes: 0, grants: 0 }
+const stats = { heartbeats: [] as { sessionId: string; positionMs: number; segment: number; at: number }[], ended: [] as string[], mediaOk: 0, mediaDenied: 0, tokensIssued: 0, csrfRejected: 0, uploadsBytes: 0, grants: 0, lastUpload: null as null | { kind: string; contentType: string; size: number; head: string } }
 
 class HttpError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {
@@ -112,6 +118,11 @@ const createUser = (email: string, displayName = ''): db.MockUser => {
 const page = (title: string, body: string) =>
   `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><style>body{font:16px/1.5 system-ui;max-width:640px;margin:48px auto;padding:0 16px}a.b,button{display:inline-block;margin:6px 8px 6px 0;padding:10px 18px;border-radius:8px;border:1px solid #888;background:#f4f4f4;color:#111;text-decoration:none;font:inherit;cursor:pointer}code{background:#eee;padding:2px 6px;border-radius:4px}li{margin:10px 0}</style><h1>${title}</h1><p><em>Mock page. In production this is the payment provider or your mailbox.</em></p>${body}`
 
+const lyricsOf = (trackId: string): T.Lyrics => {
+  const lines = db.lyrics.get(trackId) ?? fail(404, 'not_found', 'This track has no lyrics.')
+  const words = lines.filter((l) => l.text !== '')
+  return { lines, synced: words.length > 0 && words.every((l) => l.timeMs !== null) }
+}
 const ownTrack = (artistId: string, id: string) => db.tracks.find((t) => t.id === id && t.artist.id === artistId) ?? fail(404, 'not_found', 'Track not found.')
 const ownRelease = (artistId: string, id: string) => db.releases.find((r) => r.id === id && r.artist.id === artistId) ?? fail(404, 'not_found', 'Release not found.')
 
@@ -152,6 +163,20 @@ on('POST', '/api/auth/email/finish', (c) => {
     const { identities: _i, ...rest } = u
     return { me: { user: { ...rest, freshUntil: null } }, purpose: m.purpose, next: m.next } satisfies T.LinkResult
   }
+  if (m.purpose === 'sign_up') {
+    const p = signupOf(c.req)
+    if (!p || p.id !== m.signupId) {
+      m.used = false
+      return fail(422, 'invalid', 'Open this link in the browser where you started creating your account.')
+    }
+    if (findUser(m.to)) return fail(409, 'conflict', 'That email address already has an account.')
+    const u = createUser(m.to, p.name)
+    u.identities.push({ provider: p.provider, linkedAt: new Date().toISOString() })
+    signups.delete(p.id)
+    signIn(c.res, u.id, deviceOf(c.req))
+    const { identities: _i, ...rest } = u
+    return { me: { user: { ...rest, freshUntil: null } }, purpose: m.purpose, next: m.next } satisfies T.LinkResult
+  }
   if (m.purpose === 'confirm') {
     const s = sessions.get(m.sessionId ?? '')
     if (s) s.freshUntil = Date.now() + 5 * 60_000
@@ -176,8 +201,28 @@ on('POST', '/api/auth/confirm/start', (c) => {
   mail({ to: u.email, purpose: 'confirm', next: String(c.body.next ?? '/account'), sessionId: sessionOf(c.req)!.id }, c.origin)
   return send(202)
 })
+on('GET', '/api/auth/signup', (c) => {
+  const p = signupOf(c.req) ?? fail(404, 'not_found', 'There is no sign-up in progress in this browser.')
+  return { provider: p.provider, email: p.email, name: p.name } satisfies T.PendingSignup
+})
+on('POST', '/api/auth/signup', (c) => {
+  const p = signupOf(c.req) ?? fail(404, 'not_found', 'There is no sign-up in progress in this browser.')
+  const email = String(c.body.email ?? '').trim().toLowerCase()
+  if (!/^\S+@\S+\.\S+$/.test(email)) fail(422, 'invalid', 'Enter a valid email address.')
+  if (email === p.email.toLowerCase()) {
+    const u = createUser(p.email, p.name)
+    u.identities.push({ provider: p.provider, linkedAt: new Date().toISOString() })
+    signups.delete(p.id)
+    signIn(c.res, u.id, deviceOf(c.req))
+    const { identities: _i, ...rest } = u
+    return { me: { user: { ...rest, freshUntil: null } }, purpose: 'sign_up', next: p.next } satisfies T.LinkResult
+  }
+  if (findUser(email)) fail(409, 'conflict', `That email address already has an account. Log in with it, then link ${providerNameOf[p.provider]} from your account settings.`)
+  mail({ to: email, purpose: 'sign_up', next: p.next, signupId: p.id }, c.origin)
+  return send(202, { sentTo: email })
+})
 on('GET', '/api/auth/oauth/{provider}/start', (c, provider) => {
-  if (provider !== 'google' && provider !== 'discord') return fail(404, 'not_found', 'Not configured.')
+  if (provider !== 'google' && provider !== 'discord' && provider !== 'twitch') return fail(404, 'not_found', 'Not configured.')
   const next = c.url.searchParams.get('next') || '/browse'
   const go = (to: string) => {
     c.res.statusCode = 302
@@ -193,11 +238,26 @@ on('GET', '/api/auth/oauth/{provider}/start', (c, provider) => {
     u.identities.push({ provider, linkedAt: new Date().toISOString() })
     return go(next)
   }
+  // The mock's provider account for each service is "<provider>.person@mock.test".
   const email = `${provider}.person@mock.test`
-  const u = findUser(email) ?? createUser(email, `${provider[0]!.toUpperCase()}${provider.slice(1)} Person`)
-  if (!u.identities.some((i) => i.provider === provider)) u.identities = [{ provider, linkedAt: new Date().toISOString() }]
-  signIn(c.res, u.id, deviceOf(c.req))
-  return go(next)
+  const linked = db.users.find((u) => u.identities.some((i) => i.provider === provider) && (provider === 'twitch' || u.email === email))
+  if (linked) {
+    signIn(c.res, linked.id, deviceOf(c.req))
+    return go(next)
+  }
+  // Twitch only signs in to accounts it was linked to.
+  if (provider === 'twitch') return go('/auth/error?code=not_linked')
+  const existing = findUser(email)
+  if (existing) {
+    existing.identities.push({ provider, linkedAt: new Date().toISOString() })
+    signIn(c.res, existing.id, deviceOf(c.req))
+    return go(next)
+  }
+  // A new account: nothing is created until the address is confirmed on /auth/welcome.
+  const id = randomUUID()
+  signups.set(id, { id, provider, email, name: `${providerNameOf[provider]} Person`, next })
+  c.res.setHeader('Set-Cookie', `mock_signup=${id}; Path=/api/auth; HttpOnly; SameSite=Lax`)
+  return go('/auth/welcome')
 })
 on('PATCH', '/api/me', (c) => {
   const u = need(c.req)
@@ -289,6 +349,10 @@ on('GET', '/api/artists/{slug}', (_c, slug) => {
 })
 on('GET', '/api/releases/{id}', (_c, id) => db.releaseWithTracks(db.releases.find((r) => r.id === id) ?? fail(404, 'not_found', 'Release not found.'), false))
 on('GET', '/api/tracks/{id}', (_c, id) => db.tracks.find((t) => t.id === id && t.status === 'live') ?? fail(404, 'not_found', 'Track not found.'))
+on('GET', '/api/tracks/{id}/lyrics', (_c, id) => {
+  const t = db.tracks.find((x) => x.id === id && x.status === 'live') ?? fail(404, 'not_found', 'Track not found.')
+  return lyricsOf(t.id)
+})
 on('GET', '/api/browse/recent', (c) =>
   list(
     db.releases.map((r) => db.releaseWithTracks(r, false)).filter((r) => r.tracks.length).sort((a, b) => (b.releaseDate ?? '').localeCompare(a.releaseDate ?? '')),
@@ -382,8 +446,68 @@ on('POST', '/api/artist/releases/{id}/artwork/complete', (c, id) => {
   const r = ownRelease(needArtist(c.req).artistId, id)
   uploaded(c.body.key, 'artwork', id)
   r.artworkUrl = `/mock-media/art/${id}-${String(c.body.key).slice(0, 6)}.svg`
-  for (const t of db.tracks) if (t.releaseId === id) t.artworkUrl = r.artworkUrl
+  for (const t of db.tracks) if (t.releaseId === id && !t.ownArtwork) t.artworkUrl = r.artworkUrl
   return { artworkUrl: r.artworkUrl }
+})
+on('POST', '/api/artist/tracks/{id}/artwork', (c, id) => (ownTrack(needArtist(c.req).artistId, id), uploadLink(c.origin, 'artwork', id, c.body)))
+on('POST', '/api/artist/tracks/{id}/artwork/complete', (c, id) => {
+  const t = ownTrack(needArtist(c.req).artistId, id)
+  uploaded(c.body.key, 'artwork', id)
+  t.artworkUrl = `/mock-media/art/${id}-${String(c.body.key).slice(0, 6)}.svg`
+  t.ownArtwork = true
+  return t
+})
+on('DELETE', '/api/artist/tracks/{id}/artwork', (c, id) => {
+  const t = ownTrack(needArtist(c.req).artistId, id)
+  t.ownArtwork = false
+  t.artworkUrl = db.releases.find((r) => r.id === t.releaseId)?.artworkUrl ?? null
+  return t
+})
+on('GET', '/api/artist/tracks/{id}/lyrics', (c, id) => lyricsOf(ownTrack(needArtist(c.req).artistId, id).id))
+on('PUT', '/api/artist/tracks/{id}/lyrics', (c, id) => {
+  const t = ownTrack(needArtist(c.req).artistId, id)
+  const raw = (c.body.lines ?? []) as T.LyricLine[]
+  const lines = raw.map((l) => ({ text: String(l.text ?? '').trim(), timeMs: l.text?.trim() && typeof l.timeMs === 'number' ? Math.round(l.timeMs) : null }))
+  while (lines[0]?.text === '') lines.shift()
+  while (lines.at(-1)?.text === '') lines.pop()
+  if (!lines.length) fail(422, 'invalid', 'Enter the lyrics, or remove them instead.')
+  let last = -1
+  lines.forEach((l, i) => {
+    if (l.timeMs === null) return
+    if (l.timeMs < 0 || (t.durationMs && l.timeMs > t.durationMs + 5000)) fail(422, 'invalid', `The time on line ${i + 1} is outside the track.`)
+    if (l.timeMs < last) fail(422, 'invalid', `The time on line ${i + 1} is earlier than the line before it.`)
+    last = l.timeMs
+  })
+  db.lyrics.set(t.id, lines)
+  t.hasLyrics = true
+  return lyricsOf(t.id)
+})
+// Automatic sync: "listens" for 1.5 s, then spreads the lines over the track, unsure of the last.
+const autosyncs = new Map<string, { at: number; lines: string[] }>()
+const autosyncOf = (trackId: string): T.Autosync => {
+  const a = autosyncs.get(trackId) ?? fail(404, 'not_found', 'No automatic sync yet.')
+  const base = { lines: a.lines, requestedAt: new Date(a.at).toISOString() }
+  if (Date.now() - a.at < 1500) return { ...base, status: 'running' }
+  const t = db.tracks.find((x) => x.id === trackId)!
+  const words = a.lines.map((l, i) => (l ? i : -1)).filter((i) => i >= 0)
+  const step = Math.floor((t.durationMs || 30_000) / (words.length + 1))
+  const suggestions = a.lines.map((l, i) => (l ? { timeMs: (words.indexOf(i) + 1) * step, sure: i !== words.at(-1) } : { timeMs: null, sure: true }))
+  return { ...base, status: 'done', suggestions, finishedAt: new Date(a.at + 1500).toISOString() }
+}
+on('POST', '/api/artist/tracks/{id}/lyrics/autosync', (c, id) => {
+  const t = ownTrack(needArtist(c.req).artistId, id)
+  if (t.status !== 'live') fail(409, 'conflict', 'Syncing opens once the track is live.')
+  const lines = ((c.body.lines ?? []) as string[]).map((l) => String(l).trim())
+  if (!lines.some(Boolean)) fail(422, 'invalid', 'Write the words first.')
+  autosyncs.set(t.id, { at: Date.now(), lines })
+  return send(202, autosyncOf(t.id))
+})
+on('GET', '/api/artist/tracks/{id}/lyrics/autosync', (c, id) => autosyncOf(ownTrack(needArtist(c.req).artistId, id).id))
+on('DELETE', '/api/artist/tracks/{id}/lyrics', (c, id) => {
+  const t = ownTrack(needArtist(c.req).artistId, id)
+  db.lyrics.delete(t.id)
+  t.hasLyrics = false
+  return send(204)
 })
 on('POST', '/api/artist/image', (c) => uploadLink(c.origin, 'image', needArtist(c.req).artistId, c.body))
 on('POST', '/api/artist/image/complete', (c) => {
@@ -400,8 +524,9 @@ const issue = (p: Play, ttlMs: number) => {
 }
 on('POST', '/api/play/{id}', (c, id) => {
   const u = need(c.req)
-  if (!u.membership?.active) fail(402, 'membership_required', 'An active membership is needed to play full tracks.')
   const t = db.tracks.find((x) => x.id === id && x.status === 'live') ?? fail(404, 'not_found', 'Track not found.')
+  // Artists may play their own music without a membership.
+  if (!u.membership?.active && !(u.artistId && t.artist.id === u.artistId)) fail(402, 'membership_required', 'An active membership is needed to play full tracks.')
   const open = [...plays.values()].filter((p) => p.userId === u.id && !p.ended)
   if (open.length >= 2) fail(429, 'rate_limited', 'Too many simultaneous play sessions.')
   const p: Play = { id: randomUUID(), userId: u.id, trackId: t.id, tokens: new Map(), beats: 0, ended: false }
@@ -605,6 +730,7 @@ async function mockPages(c: Ctx, path: string): Promise<boolean> {
     }
     u.received = body.length
     stats.uploadsBytes += body.length
+    stats.lastUpload = { kind: u.kind, contentType: String(req.headers['content-type'] ?? ''), size: body.length, head: body.subarray(0, 32).toString('base64') }
     res.statusCode = 200
     res.end()
     return true

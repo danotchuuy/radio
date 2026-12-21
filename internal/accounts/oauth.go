@@ -27,7 +27,7 @@ import (
 type providerEndpoints struct {
 	AuthURL  string
 	TokenURL string
-	UserURL  string   // Discord: the current-user endpoint
+	UserURL  string   // Discord and Twitch: the current-user endpoint
 	Issuers  []string // Google: accepted iss values of the ID token
 }
 
@@ -42,6 +42,15 @@ var discordEndpoints = providerEndpoints{
 	TokenURL: "https://discord.com/api/oauth2/token",
 	UserURL:  "https://discord.com/api/users/@me",
 }
+
+var twitchEndpoints = providerEndpoints{
+	AuthURL:  "https://id.twitch.tv/oauth2/authorize",
+	TokenURL: "https://id.twitch.tv/oauth2/token",
+	UserURL:  "https://api.twitch.tv/helix/users",
+}
+
+// providerNames are how providers are named to people.
+var providerNames = map[string]string{"google": "Google", "discord": "Discord", "twitch": "Twitch"}
 
 type oauthProvider struct {
 	name         string
@@ -58,6 +67,9 @@ func (m *Module) provider(name string) (oauthProvider, bool) {
 		return oauthProvider{name, c.GoogleClientID, c.GoogleClientSecret, "openid email profile", m.google}, true
 	case name == "discord" && c.DiscordEnabled():
 		return oauthProvider{name, c.DiscordClientID, c.DiscordClientSecret, "identify email", m.discord}, true
+	case name == "twitch" && c.TwitchEnabled():
+		// No scope: the user's id is all that linking and signing in need.
+		return oauthProvider{name, c.TwitchClientID, c.TwitchClientSecret, "", m.twitch}, true
 	}
 	return oauthProvider{}, false
 }
@@ -83,34 +95,42 @@ type oauthState struct {
 	Expires  int64      `json:"e"`
 }
 
-func (m *Module) sealState(s oauthState) (string, error) {
-	b, err := json.Marshal(s)
+// seal signs v for a cookie. The label keeps a value sealed for one cookie
+// from being accepted as another.
+func (m *Module) seal(label string, v any) (string, error) {
+	b, err := json.Marshal(v)
 	if err != nil {
 		return "", err
 	}
 	body := base64.RawURLEncoding.EncodeToString(b)
-	mac := hmac.New(sha256.New, m.stateKey)
-	mac.Write([]byte(body))
-	return body + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
+	return body + "." + base64.RawURLEncoding.EncodeToString(m.sealMAC(label, body)), nil
 }
+
+func (m *Module) sealMAC(label, body string) []byte {
+	mac := hmac.New(sha256.New, m.stateKey)
+	mac.Write([]byte(label + "\x00" + body))
+	return mac.Sum(nil)
+}
+
+// unseal checks a value made by seal with the same label and decodes it into v.
+func (m *Module) unseal(label, s string, v any) bool {
+	body, sig, ok := strings.Cut(s, ".")
+	if !ok {
+		return false
+	}
+	got, err := base64.RawURLEncoding.DecodeString(sig)
+	if err != nil || !hmac.Equal(got, m.sealMAC(label, body)) {
+		return false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(body)
+	return err == nil && json.Unmarshal(b, v) == nil
+}
+
+func (m *Module) sealState(s oauthState) (string, error) { return m.seal("oauth", s) }
 
 func (m *Module) openState(v string) (oauthState, bool) {
 	var s oauthState
-	body, sig, ok := strings.Cut(v, ".")
-	if !ok {
-		return s, false
-	}
-	got, err := base64.RawURLEncoding.DecodeString(sig)
-	if err != nil {
-		return s, false
-	}
-	mac := hmac.New(sha256.New, m.stateKey)
-	mac.Write([]byte(body))
-	if !hmac.Equal(got, mac.Sum(nil)) {
-		return s, false
-	}
-	b, err := base64.RawURLEncoding.DecodeString(body)
-	if err != nil || json.Unmarshal(b, &s) != nil {
+	if !m.unseal("oauth", v, &s) {
 		return s, false
 	}
 	return s, m.now().Unix() < s.Expires
@@ -185,6 +205,9 @@ func (m *Module) oauthStart(w http.ResponseWriter, r *http.Request) {
 	if prov.name == "google" {
 		v.Set("nonce", st.Nonce)
 	}
+	if prov.scope == "" {
+		v.Del("scope")
+	}
 	sep := "?"
 	if strings.Contains(prov.ep.AuthURL, "?") {
 		sep = "&"
@@ -232,12 +255,10 @@ func (m *Module) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		authError(w, r, "provider_error")
 		return
 	}
-	email, okEmail := normalizeEmail(p.Email)
-	if !p.Verified || !okEmail || p.Subject == "" {
-		authError(w, r, "email_unverified")
+	if p.Subject == "" {
+		authError(w, r, "provider_error")
 		return
 	}
-	p.Email = email
 
 	if st.LinkUser != nil {
 		id := web.IdentityFrom(ctx)
@@ -257,8 +278,31 @@ func (m *Module) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := m.signInByProvider(ctx, r, prov.name, p)
+	var token string
+	if prov.name == "twitch" {
+		// Twitch only signs in to accounts it was linked to; it never creates
+		// or matches one by address.
+		token, err = m.signInByIdentity(ctx, r, prov.name, p.Subject)
+	} else {
+		email, okEmail := normalizeEmail(p.Email)
+		if !p.Verified || !okEmail {
+			authError(w, r, "email_unverified")
+			return
+		}
+		p.Email = email
+		token, _, err = m.signInByProvider(ctx, r, prov.name, p, false)
+	}
 	switch {
+	case errors.Is(err, errNewAccount):
+		// Nothing is created yet: the person first confirms or changes the address.
+		if err := m.startSignup(w, prov.name, p, st.Next); err != nil {
+			m.log.ErrorContext(ctx, "accounts: start sign-up", "err", err)
+			authError(w, r, "server_error")
+			return
+		}
+		http.Redirect(w, r, "/auth/welcome", http.StatusFound)
+	case errors.Is(err, errNotLinked):
+		authError(w, r, "not_linked")
 	case errors.Is(err, errIdentityTaken):
 		authError(w, r, "conflict")
 	case err != nil:
@@ -270,7 +314,33 @@ func (m *Module) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-var errIdentityTaken = errors.New("accounts: sign-in identity belongs to another account")
+var (
+	errIdentityTaken = errors.New("accounts: sign-in identity belongs to another account")
+	errNewAccount    = errors.New("accounts: no account yet for this provider identity")
+	errNotLinked     = errors.New("accounts: provider identity is not linked to an account")
+)
+
+// signInByIdentity signs in to the account a provider identity is linked to.
+func (m *Module) signInByIdentity(ctx context.Context, r *http.Request, provider, subject string) (string, error) {
+	tx, err := m.d.Pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	q := m.q.WithTx(tx)
+	userID, err := q.GetIdentityUser(ctx, store.GetIdentityUserParams{Provider: provider, ProviderUserID: subject})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", errNotLinked
+	}
+	if err != nil {
+		return "", err
+	}
+	token, err := m.newSession(ctx, q, r, userID)
+	if err != nil {
+		return "", err
+	}
+	return token, tx.Commit(ctx)
+}
 
 // linkProvider attaches a provider identity to the signed-in account.
 func (m *Module) linkProvider(ctx context.Context, userID uuid.UUID, provider, subject string) error {
@@ -293,12 +363,13 @@ func (m *Module) linkProvider(ctx context.Context, userID uuid.UUID, provider, s
 }
 
 // signInByProvider resolves a verified provider profile to an account: by
-// (provider, subject) first, then by the verified address, else a new account.
+// (provider, subject) first, then by the verified address. With no such
+// account it returns errNewAccount, unless create is set, when it makes one.
 // It returns the new session's cookie value.
-func (m *Module) signInByProvider(ctx context.Context, r *http.Request, provider string, p profile) (string, error) {
+func (m *Module) signInByProvider(ctx context.Context, r *http.Request, provider string, p profile, create bool) (string, uuid.UUID, error) {
 	tx, err := m.d.Pool.Begin(ctx)
 	if err != nil {
-		return "", err
+		return "", uuid.Nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 	q := m.q.WithTx(tx)
@@ -309,6 +380,8 @@ func (m *Module) signInByProvider(ctx context.Context, r *http.Request, provider
 		switch {
 		case uerr == nil:
 			userID = u.ID
+		case errors.Is(uerr, pgx.ErrNoRows) && !create:
+			return "", uuid.Nil, errNewAccount
 		case errors.Is(uerr, pgx.ErrNoRows):
 			name, _ := cleanText(p.Name, maxDisplayNameLen, false)
 			userID, uerr = q.CreateUser(ctx, store.CreateUserParams{Email: p.Email, DisplayName: name})
@@ -322,26 +395,26 @@ func (m *Module) signInByProvider(ctx context.Context, r *http.Request, provider
 				uerr = q.EnsureIdentity(ctx, store.EnsureIdentityParams{UserID: userID, Provider: "email", ProviderUserID: p.Email})
 			}
 			if uerr != nil {
-				return "", uerr
+				return "", uuid.Nil, uerr
 			}
 		default:
-			return "", uerr
+			return "", uuid.Nil, uerr
 		}
 		err = q.InsertIdentity(ctx, store.InsertIdentityParams{UserID: userID, Provider: provider, ProviderUserID: p.Subject})
 		if _, dup := uniqueViolation(err); dup {
 			// The account with this address is already linked to a different
 			// identity at this provider.
-			return "", errIdentityTaken
+			return "", uuid.Nil, errIdentityTaken
 		}
 	}
 	if err != nil {
-		return "", err
+		return "", uuid.Nil, err
 	}
 	token, err := m.newSession(ctx, q, r, userID)
 	if err != nil {
-		return "", err
+		return "", uuid.Nil, err
 	}
-	return token, tx.Commit(ctx)
+	return token, userID, tx.Commit(ctx)
 }
 
 // fetchProfile exchanges the code (with the PKCE verifier) and reads the
@@ -380,6 +453,24 @@ func (m *Module) fetchProfile(ctx context.Context, prov oauthProvider, code stri
 	}
 	req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
 	req.Header.Set("Accept", "application/json")
+	if prov.name == "twitch" {
+		// Twitch's API wants the app's client id with every user token.
+		req.Header.Set("Client-Id", prov.clientID)
+		var tw struct {
+			Data []struct {
+				ID          string `json:"id"`
+				DisplayName string `json:"display_name"`
+			} `json:"data"`
+		}
+		if err := m.doJSON(req, &tw); err != nil {
+			return profile{}, fmt.Errorf("user lookup: %w", err)
+		}
+		if len(tw.Data) != 1 {
+			return profile{}, errors.New("user lookup: no user")
+		}
+		// No email: Twitch is never matched to an account by address.
+		return profile{Subject: tw.Data[0].ID, Name: tw.Data[0].DisplayName}, nil
+	}
 	var u struct {
 		ID         string `json:"id"`
 		Email      string `json:"email"`

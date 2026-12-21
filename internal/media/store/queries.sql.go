@@ -36,6 +36,23 @@ func (q *Queries) CloseAbandonedSessions(ctx context.Context, cutoff time.Time) 
 	return result.RowsAffected(), nil
 }
 
+const countAutosyncsSince = `-- name: CountAutosyncsSince :one
+SELECT count(*) FROM lyrics_autosyncs
+WHERE artist_id = $1 AND requested_at > $2::timestamptz
+`
+
+type CountAutosyncsSinceParams struct {
+	ArtistID uuid.UUID
+	Since    time.Time
+}
+
+func (q *Queries) CountAutosyncsSince(ctx context.Context, arg CountAutosyncsSinceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countAutosyncsSince, arg.ArtistID, arg.Since)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countEarlierPlaysOfTrack = `-- name: CountEarlierPlaysOfTrack :one
 SELECT count(*) FROM play_sessions p
 WHERE p.user_id = $1 AND p.track_id = $2
@@ -141,6 +158,57 @@ func (q *Queries) EndPlaySession(ctx context.Context, arg EndPlaySessionParams) 
 	return err
 }
 
+const finishAutosync = `-- name: FinishAutosync :execrows
+UPDATE lyrics_autosyncs
+SET status = $2, result = $3, error = $4,
+    finished_at = $5::timestamptz
+WHERE id = $1 AND status = 'running'
+`
+
+type FinishAutosyncParams struct {
+	ID     uuid.UUID
+	Status string
+	Result []byte
+	Error  *string
+	Now    time.Time
+}
+
+func (q *Queries) FinishAutosync(ctx context.Context, arg FinishAutosyncParams) (int64, error) {
+	result, err := q.db.Exec(ctx, finishAutosync,
+		arg.ID,
+		arg.Status,
+		arg.Result,
+		arg.Error,
+		arg.Now,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const getAutosync = `-- name: GetAutosync :one
+SELECT id, track_id, artist_id, status, lines, result, error, requested_at, started_at, finished_at FROM lyrics_autosyncs WHERE id = $1
+`
+
+func (q *Queries) GetAutosync(ctx context.Context, id uuid.UUID) (LyricsAutosync, error) {
+	row := q.db.QueryRow(ctx, getAutosync, id)
+	var i LyricsAutosync
+	err := row.Scan(
+		&i.ID,
+		&i.TrackID,
+		&i.ArtistID,
+		&i.Status,
+		&i.Lines,
+		&i.Result,
+		&i.Error,
+		&i.RequestedAt,
+		&i.StartedAt,
+		&i.FinishedAt,
+	)
+	return i, err
+}
+
 const getPlayableTrack = `-- name: GetPlayableTrack :one
 SELECT t.id, t.artist_id, t.hls_prefix, t.duration_ms
 FROM tracks t
@@ -165,6 +233,36 @@ func (q *Queries) GetPlayableTrack(ctx context.Context, id uuid.UUID) (GetPlayab
 		&i.ArtistID,
 		&i.HlsPrefix,
 		&i.DurationMs,
+	)
+	return i, err
+}
+
+const getTrackForAutosync = `-- name: GetTrackForAutosync :one
+
+SELECT id, artist_id, status, duration_ms, original_key, deleted_at
+FROM tracks WHERE id = $1
+`
+
+type GetTrackForAutosyncRow struct {
+	ID          uuid.UUID
+	ArtistID    uuid.UUID
+	Status      string
+	DurationMs  int32
+	OriginalKey *string
+	DeletedAt   *time.Time
+}
+
+// Automatic lyric sync ------------------------------------------------------
+func (q *Queries) GetTrackForAutosync(ctx context.Context, id uuid.UUID) (GetTrackForAutosyncRow, error) {
+	row := q.db.QueryRow(ctx, getTrackForAutosync, id)
+	var i GetTrackForAutosyncRow
+	err := row.Scan(
+		&i.ID,
+		&i.ArtistID,
+		&i.Status,
+		&i.DurationMs,
+		&i.OriginalKey,
+		&i.DeletedAt,
 	)
 	return i, err
 }
@@ -218,7 +316,8 @@ func (q *Queries) GetTrackStatusForArtist(ctx context.Context, arg GetTrackStatu
 const getTrackView = `-- name: GetTrackView :one
 SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
        a.id AS artist_id, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key AS release_artwork_key
+       r.artwork_key AS release_artwork_key, t.artwork_key AS track_artwork_key,
+       (t.lyrics IS NOT NULL)::boolean AS has_lyrics
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -239,6 +338,8 @@ type GetTrackViewRow struct {
 	ArtistName        string
 	ArtistImageKey    *string
 	ReleaseArtworkKey *string
+	TrackArtworkKey   *string
+	HasLyrics         bool
 }
 
 func (q *Queries) GetTrackView(ctx context.Context, id uuid.UUID) (GetTrackViewRow, error) {
@@ -258,8 +359,34 @@ func (q *Queries) GetTrackView(ctx context.Context, id uuid.UUID) (GetTrackViewR
 		&i.ArtistName,
 		&i.ArtistImageKey,
 		&i.ReleaseArtworkKey,
+		&i.TrackArtworkKey,
+		&i.HasLyrics,
 	)
 	return i, err
+}
+
+const insertAutosync = `-- name: InsertAutosync :exec
+INSERT INTO lyrics_autosyncs (id, track_id, artist_id, status, lines, requested_at)
+VALUES ($1, $2, $3, 'queued', $4, $5)
+`
+
+type InsertAutosyncParams struct {
+	ID          uuid.UUID
+	TrackID     uuid.UUID
+	ArtistID    uuid.UUID
+	Lines       []byte
+	RequestedAt time.Time
+}
+
+func (q *Queries) InsertAutosync(ctx context.Context, arg InsertAutosyncParams) error {
+	_, err := q.db.Exec(ctx, insertAutosync,
+		arg.ID,
+		arg.TrackID,
+		arg.ArtistID,
+		arg.Lines,
+		arg.RequestedAt,
+	)
+	return err
 }
 
 const insertPlaySession = `-- name: InsertPlaySession :one
@@ -289,6 +416,30 @@ func (q *Queries) InsertPlaySession(ctx context.Context, arg InsertPlaySessionPa
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const latestAutosync = `-- name: LatestAutosync :one
+SELECT id, track_id, artist_id, status, lines, result, error, requested_at, started_at, finished_at FROM lyrics_autosyncs
+WHERE track_id = $1 AND status <> 'superseded'
+ORDER BY requested_at DESC LIMIT 1
+`
+
+func (q *Queries) LatestAutosync(ctx context.Context, trackID uuid.UUID) (LyricsAutosync, error) {
+	row := q.db.QueryRow(ctx, latestAutosync, trackID)
+	var i LyricsAutosync
+	err := row.Scan(
+		&i.ID,
+		&i.TrackID,
+		&i.ArtistID,
+		&i.Status,
+		&i.Lines,
+		&i.Result,
+		&i.Error,
+		&i.RequestedAt,
+		&i.StartedAt,
+		&i.FinishedAt,
+	)
+	return i, err
 }
 
 const listTracksToPurge = `-- name: ListTracksToPurge :many
@@ -377,7 +528,9 @@ func (q *Queries) LockMemberListening(ctx context.Context, userID uuid.UUID) err
 const lockPlaySession = `-- name: LockPlaySession :one
 SELECT p.id, p.user_id, p.track_id, p.started_at, p.last_heartbeat_at, p.ended_at, p.seconds_listened,
        p.credited_seconds, t.duration_ms,
-       (t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL)::boolean AS playable
+       (t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL)::boolean AS playable,
+       -- An artist listening to their own music: allowed without a membership, never credited.
+       (a.user_id = p.user_id)::boolean AS own_music
 FROM play_sessions p
 JOIN tracks t ON t.id = p.track_id
 JOIN artists a ON a.id = t.artist_id
@@ -396,6 +549,7 @@ type LockPlaySessionRow struct {
 	CreditedSeconds int32
 	DurationMs      int32
 	Playable        bool
+	OwnMusic        bool
 }
 
 func (q *Queries) LockPlaySession(ctx context.Context, id uuid.UUID) (LockPlaySessionRow, error) {
@@ -412,6 +566,7 @@ func (q *Queries) LockPlaySession(ctx context.Context, id uuid.UUID) (LockPlaySe
 		&i.CreditedSeconds,
 		&i.DurationMs,
 		&i.Playable,
+		&i.OwnMusic,
 	)
 	return i, err
 }
@@ -446,6 +601,27 @@ type LockReleaseForArtistRow struct {
 func (q *Queries) LockReleaseForArtist(ctx context.Context, arg LockReleaseForArtistParams) (LockReleaseForArtistRow, error) {
 	row := q.db.QueryRow(ctx, lockReleaseForArtist, arg.ID, arg.ArtistID)
 	var i LockReleaseForArtistRow
+	err := row.Scan(&i.ID, &i.ArtworkKey)
+	return i, err
+}
+
+const lockTrackArtwork = `-- name: LockTrackArtwork :one
+SELECT id, artwork_key FROM tracks WHERE id = $1 AND artist_id = $2 AND deleted_at IS NULL FOR UPDATE
+`
+
+type LockTrackArtworkParams struct {
+	ID       uuid.UUID
+	ArtistID uuid.UUID
+}
+
+type LockTrackArtworkRow struct {
+	ID         uuid.UUID
+	ArtworkKey *string
+}
+
+func (q *Queries) LockTrackArtwork(ctx context.Context, arg LockTrackArtworkParams) (LockTrackArtworkRow, error) {
+	row := q.db.QueryRow(ctx, lockTrackArtwork, arg.ID, arg.ArtistID)
+	var i LockTrackArtworkRow
 	err := row.Scan(&i.ID, &i.ArtworkKey)
 	return i, err
 }
@@ -623,6 +799,38 @@ func (q *Queries) SetReleaseArtwork(ctx context.Context, arg SetReleaseArtworkPa
 	return err
 }
 
+const setTrackArtwork = `-- name: SetTrackArtwork :exec
+UPDATE tracks SET artwork_key = $2 WHERE id = $1
+`
+
+type SetTrackArtworkParams struct {
+	ID         uuid.UUID
+	ArtworkKey *string
+}
+
+func (q *Queries) SetTrackArtwork(ctx context.Context, arg SetTrackArtworkParams) error {
+	_, err := q.db.Exec(ctx, setTrackArtwork, arg.ID, arg.ArtworkKey)
+	return err
+}
+
+const startAutosync = `-- name: StartAutosync :execrows
+UPDATE lyrics_autosyncs SET status = 'running', started_at = $2::timestamptz
+WHERE id = $1 AND status IN ('queued', 'running')
+`
+
+type StartAutosyncParams struct {
+	ID  uuid.UUID
+	Now time.Time
+}
+
+func (q *Queries) StartAutosync(ctx context.Context, arg StartAutosyncParams) (int64, error) {
+	result, err := q.db.Exec(ctx, startAutosync, arg.ID, arg.Now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const sumOtherCreditedSeconds = `-- name: SumOtherCreditedSeconds :one
 SELECT COALESCE(sum(credited_seconds), 0)::bigint FROM play_sessions
 WHERE user_id = $1 AND id <> $2
@@ -646,6 +854,37 @@ func (q *Queries) SumOtherCreditedSeconds(ctx context.Context, arg SumOtherCredi
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const supersedeAutosyncs = `-- name: SupersedeAutosyncs :exec
+UPDATE lyrics_autosyncs SET status = 'superseded', finished_at = $2::timestamptz
+WHERE track_id = $1 AND status IN ('queued', 'running')
+`
+
+type SupersedeAutosyncsParams struct {
+	TrackID uuid.UUID
+	Now     time.Time
+}
+
+func (q *Queries) SupersedeAutosyncs(ctx context.Context, arg SupersedeAutosyncsParams) error {
+	_, err := q.db.Exec(ctx, supersedeAutosyncs, arg.TrackID, arg.Now)
+	return err
+}
+
+const trackOwnedByArtist = `-- name: TrackOwnedByArtist :one
+SELECT EXISTS (SELECT 1 FROM tracks WHERE id = $1 AND artist_id = $2 AND deleted_at IS NULL)
+`
+
+type TrackOwnedByArtistParams struct {
+	ID       uuid.UUID
+	ArtistID uuid.UUID
+}
+
+func (q *Queries) TrackOwnedByArtist(ctx context.Context, arg TrackOwnedByArtistParams) (bool, error) {
+	row := q.db.QueryRow(ctx, trackOwnedByArtist, arg.ID, arg.ArtistID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const updatePlaySession = `-- name: UpdatePlaySession :exec

@@ -3,3 +3,22 @@
 //   sqlc v1.31.1
 
 package store
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
+
+type LyricsAutosync struct {
+	ID          uuid.UUID
+	TrackID     uuid.UUID
+	ArtistID    uuid.UUID
+	Status      string
+	Lines       []byte
+	Result      []byte
+	Error       *string
+	RequestedAt time.Time
+	StartedAt   *time.Time
+	FinishedAt  *time.Time
+}

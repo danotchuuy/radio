@@ -3,26 +3,42 @@ import { api } from '../../api/client'
 import type { ArtistLink, ArtistProfile } from '../../api/types'
 import { ActionError, Page, QueryView, Section } from '../../app/states'
 import { useAction, useQuery } from '../../app/useQuery'
-import { Button, Link, Notice, Progress, TextArea, TextField, useToast } from '../../ui'
+import { Button, Dialog, Link, Notice, Progress, TextArea, TextField, useToast } from '../../ui'
 import { ArtistNav, contentTypeOf, IMAGE_ACCEPT, useUpload } from './common'
+import { PictureEditor } from './PictureEditor'
 
 function ImageUpload({ profile, onChanged }: { profile: ArtistProfile; onChanged: (imageUrl: string) => void }) {
   const up = useUpload(
     (file) => api.imageUpload({ contentType: contentTypeOf(file, 'image/jpeg'), sizeBytes: file.size }),
     async (link) => onChanged((await api.imageComplete(link.key)).imageUrl),
   )
+  // The picture chosen, waiting to be cropped before it is uploaded.
+  const [editing, setEditing] = useState<File | null>(null)
+  const busy = up.state.phase === 'uploading' || up.state.phase === 'finishing'
   return (
     <Section title="Picture">
       <div className="row" style={{ alignItems: 'flex-start', gap: 16 }}>
         {profile.imageUrl ? <img src={profile.imageUrl} alt="Current artist picture" width={96} height={96} style={{ borderRadius: '50%', objectFit: 'cover' }} /> : <div className="art-fallback" style={{ width: 96, height: 96, borderRadius: '50%' }} aria-hidden="true" />}
         <div className="stack tight">
-          <label htmlFor="artist-image">Choose a square JPEG, PNG or WebP image</label>
-          <input id="artist-image" className="file-input" type="file" accept={IMAGE_ACCEPT} disabled={up.state.phase === 'uploading' || up.state.phase === 'finishing'} onChange={(e) => { const f = e.target.files?.[0]; if (f) void up.start(f); e.target.value = '' }} />
+          <label htmlFor="artist-image">Choose a JPEG, PNG or WebP image. You can crop it and see how it will look before saving.</label>
+          <input id="artist-image" className="file-input" type="file" accept={IMAGE_ACCEPT} disabled={busy} onChange={(e) => { const f = e.target.files?.[0]; if (f) setEditing(f); e.target.value = '' }} />
           {up.state.phase === 'uploading' ? <Progress label="Uploading picture" value={up.state.fraction} /> : null}
           {up.state.phase === 'done' ? <p className="muted" role="status" style={{ margin: 0 }}>Picture saved.</p> : null}
           {up.state.phase === 'error' ? <div role="alert"><Notice tone="error" title={up.state.message} /></div> : null}
         </div>
       </div>
+      {editing ? (
+        <Dialog open onClose={() => setEditing(null)} title="Crop your picture" width={620}>
+          <PictureEditor
+            file={editing}
+            onCancel={() => setEditing(null)}
+            onSave={(cropped) => {
+              setEditing(null)
+              void up.start(cropped)
+            }}
+          />
+        </Dialog>
+      ) : null}
     </Section>
   )
 }

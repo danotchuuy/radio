@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -367,5 +368,50 @@ func TestR2PresignSignsTypeLengthAndOwner(t *testing.T) {
 	}
 	if headers["Content-Type"] != "audio/flac" || headers["X-Amz-Meta-Owner"] != "artist-1" || len(headers) != 2 {
 		t.Errorf("headers = %v", headers)
+	}
+}
+
+func TestTrackArtworkFlow(t *testing.T) {
+	e := newEnv(t)
+	artist, other := e.artist(), e.artist()
+	track := e.liveTrack(artist, time.Minute)
+	release := e.release(artist)
+	e.exec(`UPDATE releases SET artwork_key = 'art/release.png' WHERE id = $1`, release)
+	e.exec(`UPDATE tracks SET release_id = $2 WHERE id = $1`, track, release)
+	base := "/api/artist/tracks/" + track.String() + "/artwork"
+
+	if code, _ := e.do(other, "POST", base, map[string]any{"contentType": "image/png", "sizeBytes": len(pngBytes)}); code != http.StatusNotFound {
+		t.Errorf("another artist's track: %d", code)
+	}
+	code, link := e.do(artist, "POST", base, map[string]any{"contentType": "image/png", "sizeBytes": len(pngBytes)})
+	if code != http.StatusOK {
+		t.Fatalf("link: %d %v", code, link)
+	}
+	key := link["key"].(string)
+	e.storage.clientUpload(t, key, pngBytes)
+
+	// A key uploaded for this track cannot be used by another artist, or for a release.
+	if code, _ := e.do(other, "POST", base+"/complete", map[string]any{"key": key}); code != http.StatusNotFound {
+		t.Errorf("another artist completing: %d", code)
+	}
+	if code, _ := e.do(artist, "POST", "/api/artist/releases/"+release.String()+"/artwork/complete", map[string]any{"key": key}); code != http.StatusNotFound {
+		t.Errorf("track upload used for a release: %d", code)
+	}
+
+	code, body := e.do(artist, "POST", base+"/complete", map[string]any{"key": key})
+	if code != http.StatusOK || body["artworkUrl"] != testMediaURL+"/"+key || body["ownArtwork"] != true {
+		t.Fatalf("complete: %d %v", code, body)
+	}
+
+	// Removing it falls back to the release's artwork and deletes the object.
+	code, body = e.do(artist, "DELETE", base, nil)
+	if code != http.StatusOK || body["artworkUrl"] != testMediaURL+"/art/release.png" || body["ownArtwork"] != false {
+		t.Fatalf("remove: %d %v", code, body)
+	}
+	if _, ok := e.storage.get(key); ok {
+		t.Error("the removed artwork is still stored")
+	}
+	if code, _ := e.do(other, "DELETE", base, nil); code != http.StatusNotFound {
+		t.Errorf("another artist removing: %d", code)
 	}
 }
