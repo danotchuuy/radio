@@ -87,7 +87,7 @@ export function Membership() {
   const price = site.membershipPriceCents
 
   return (
-    <Page title="Membership" intro="One monthly fee. It is split among the artists you listen to, in proportion to your listening time.">
+    <Page title="Membership" intro="One monthly subscription. It is split among the artists you listen to, in proportion to your listening time.">
       {ret === 'waiting' ? (
         <div className="row" role="status" aria-live="polite">
           <Spinner label="Confirming your payment" size="sm" />
@@ -137,7 +137,7 @@ export function Membership() {
                 ) : (
                   <Button label={m.status === 'past_due' ? 'Update payment' : 'Manage membership'} variant={m.status === 'past_due' ? 'primary' : 'secondary'} loading={portal.pending} onClick={() => void portal.run()} />
                 )}
-                <Button label="Where my fee went" href="/membership/fee" />
+                <Button label="Where my subscription went" href="/membership/subscription" />
               </div>
               <p className="muted" style={{ margin: 0, fontSize: 14 }}>Card changes, receipts and cancelling are handled on our payment provider’s pages.</p>
             </div>
@@ -157,7 +157,7 @@ export function Membership() {
                 )}
               </p>
               <ul style={{ margin: 0, paddingLeft: 20 }}>
-                <li>Your fee goes only to the artists you play, by listening time.</li>
+                <li>Your subscription goes only to the artists you play, by listening time.</li>
                 <li>Each month you can see exactly where it went.</li>
                 <li>Cancel any time.</li>
               </ul>

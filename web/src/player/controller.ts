@@ -36,7 +36,7 @@ const initial: PlayerState = {
   notice: null,
 }
 
-const PREVIEW_JOIN = 'This is a 30-second preview. Join to hear the whole track and send your fee to the artists you play.'
+const PREVIEW_JOIN = 'This is a 30-second preview. Join to hear the whole track and send your subscription to the artists you play.'
 const PREVIEW_LOGIN = 'This is a 30-second preview. Log in or join to hear the whole track.'
 const VOLUME_KEY = 'radio.volume'
 

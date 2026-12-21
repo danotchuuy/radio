@@ -24,7 +24,7 @@ function Report({ data }: { data: MemberMonth }) {
   const rows = [...data.artists].sort((a, b) => b.amountCents - a.amountCents)
   const totalSeconds = rows.reduce((a, r) => a + r.seconds, 0)
   if (data.feeCents === 0) {
-    return <EmptyState compact title="No fee was charged this month" description="There is nothing to split for this month." />
+    return <EmptyState compact title="No subscription was charged this month" description="There is nothing to split for this month." />
   }
   return (
     <>
@@ -33,9 +33,9 @@ function Report({ data }: { data: MemberMonth }) {
           These figures are an estimate from your listening so far. They are settled when the month is closed, a few days after it ends.
         </Notice>
       ) : null}
-      <Section title="Your fee">
+      <Section title="Your subscription">
         <dl className="breakdown">
-          <div><dt>Membership fee</dt><dd>{money(data.feeCents)}</dd></div>
+          <div><dt>Subscription</dt><dd>{money(data.feeCents)}</dd></div>
           <div><dt>Card processing</dt><dd>−{money(data.processingCents)}</dd></div>
           <div><dt>Site share</dt><dd>−{money(data.siteShareCents)}</dd></div>
           <div className="total"><dt>{data.closed ? 'Paid to artists' : 'Going to artists'}</dt><dd>{money(data.distributedCents)}</dd></div>
@@ -88,7 +88,7 @@ export function FeeReport() {
   const month = raw && /^\d{4}-\d{2}$/.test(raw) ? raw : addMonths(latest, -1)
   const q = useQuery(`alloc:${month}`, (signal) => api.allocations(month, signal))
   return (
-    <Page title="Where my fee went" intro="Your fee is split among the artists you listened to, by listening time." actions={<MonthPicker month={month} latest={latest} onChange={(m) => setParams({ month: m })} />}>
+    <Page title="Where my subscription went" intro="Your subscription is split among the artists you listened to, by listening time." actions={<MonthPicker month={month} latest={latest} onChange={(m) => setParams({ month: m })} />}>
       <QueryView query={q}>{(data) => <Report data={data} />}</QueryView>
     </Page>
   )

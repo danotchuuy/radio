@@ -31,7 +31,7 @@ export function JoinPrompt({ message }: { message?: string }) {
   return (
     <EmptyState
       title="This is for members"
-      description={message ?? 'Join to stream every track. Your fee is split among the artists you listen to.'}
+      description={message ?? 'Join to stream every track. Your subscription is split among the artists you listen to.'}
       actions={<Button label="See membership" variant="primary" href="/membership" />}
     />
   )

@@ -72,10 +72,10 @@ func (n *notifier) MembershipReceipt(ctx context.Context, userID uuid.UUID, amou
 		Heading: "Membership receipt",
 		Paragraphs: []string{
 			fmt.Sprintf("We received your membership payment of %s on %s.", money(amountCents, currency), chargedAt.UTC().Format("2 January 2006")),
-			"After card processing and the site's share, your fee is divided among the artists you listen to this month. Your account page shows where it went once the month closes.",
+			"After card processing and the site's share, your subscription is divided among the artists you listen to this month. Your account page shows where it went once the month closes.",
 			"Reference: " + invoiceID,
 		},
-		ActionLabel: "See where your fee went",
+		ActionLabel: "See where your subscription went",
 		ActionURL:   n.cfg.PublicBaseURL + "/membership",
 	}))
 }
