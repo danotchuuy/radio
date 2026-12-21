@@ -23,7 +23,7 @@ export const site: T.Site = {
   iconUrl: '/mock-media/art/site-icon.svg',
   mediaBaseUrl: '/mock-media',
   termsVersion: '0.1-draft',
-  signInMethods: ['email', 'google', 'discord'],
+  signInMethods: ['email', 'google', 'discord', 'twitch'],
   minimumAge: 13,
   membershipPriceCents: 500,
   currency: 'USD',

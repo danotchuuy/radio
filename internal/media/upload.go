@@ -215,6 +215,7 @@ type trackJSON struct {
 	Status     string          `json:"status"`
 	PreviewURL *string         `json:"previewUrl"`
 	ArtworkURL *string         `json:"artworkUrl"`
+	OwnArtwork bool            `json:"ownArtwork"`
 }
 
 type artistCardJSON struct {
@@ -236,6 +237,10 @@ func (m *Module) writeTrack(ctx context.Context, w http.ResponseWriter, trackID 
 	if len(credits) == 0 {
 		credits = json.RawMessage("[]")
 	}
+	artwork := t.ReleaseArtworkKey
+	if t.TrackArtworkKey != nil {
+		artwork = t.TrackArtworkKey
+	}
 	web.WriteJSON(w, http.StatusOK, trackJSON{
 		ID: t.ID,
 		Artist: artistCardJSON{
@@ -243,7 +248,8 @@ func (m *Module) writeTrack(ctx context.Context, w http.ResponseWriter, trackID 
 		},
 		ReleaseID: t.ReleaseID, Title: t.Title, Position: t.Position, DurationMs: t.DurationMs,
 		Credits: credits, Status: t.Status,
-		PreviewURL: m.mediaURLPtr(t.PreviewKey), ArtworkURL: m.mediaURLPtr(t.ReleaseArtworkKey),
+		PreviewURL: m.mediaURLPtr(t.PreviewKey), ArtworkURL: m.mediaURLPtr(artwork),
+		OwnArtwork: t.TrackArtworkKey != nil,
 	})
 	return nil
 }
@@ -373,6 +379,76 @@ func (m *Module) handleArtworkComplete(w http.ResponseWriter, r *http.Request) e
 	m.replaceOld(ctx, rel.ArtworkKey, key)
 	web.WriteJSON(w, http.StatusOK, map[string]string{"artworkUrl": m.mediaURL(key)})
 	return nil
+}
+
+// POST /api/artist/tracks/{id}/artwork
+func (m *Module) handleTrackArtworkUpload(w http.ResponseWriter, r *http.Request) error {
+	id := web.IdentityFrom(r.Context())
+	trackID, err := pathUUID(r, "id")
+	if err != nil {
+		return err
+	}
+	owned, err := store.New(m.d.Pool).TrackOwnedByArtist(r.Context(), store.TrackOwnedByArtistParams{ID: trackID, ArtistID: id.ArtistID})
+	if err != nil {
+		return err
+	}
+	if !owned {
+		return web.ErrNotFound
+	}
+	return m.imageLink(w, r, id.ArtistID, "track:"+trackID.String())
+}
+
+// POST /api/artist/tracks/{id}/artwork/complete -> Track
+func (m *Module) handleTrackArtworkComplete(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	id := web.IdentityFrom(ctx)
+	trackID, err := pathUUID(r, "id")
+	if err != nil {
+		return err
+	}
+	key, err := m.confirmImage(w, r, id.ArtistID, "track:"+trackID.String())
+	if err != nil {
+		return err
+	}
+	return m.setTrackArtwork(ctx, w, id.ArtistID, trackID, &key)
+}
+
+// DELETE /api/artist/tracks/{id}/artwork -> Track (showing its release's artwork again)
+func (m *Module) handleTrackArtworkDelete(w http.ResponseWriter, r *http.Request) error {
+	id := web.IdentityFrom(r.Context())
+	trackID, err := pathUUID(r, "id")
+	if err != nil {
+		return err
+	}
+	return m.setTrackArtwork(r.Context(), w, id.ArtistID, trackID, nil)
+}
+
+func (m *Module) setTrackArtwork(ctx context.Context, w http.ResponseWriter, artistID, trackID uuid.UUID, key *string) error {
+	tx, err := m.d.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	q := store.New(tx)
+	t, err := q.LockTrackArtwork(ctx, store.LockTrackArtworkParams{ID: trackID, ArtistID: artistID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return web.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if err := q.SetTrackArtwork(ctx, store.SetTrackArtworkParams{ID: trackID, ArtworkKey: key}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	newKey := ""
+	if key != nil {
+		newKey = *key
+	}
+	m.replaceOld(ctx, t.ArtworkKey, newKey)
+	return m.writeTrack(ctx, w, trackID)
 }
 
 // POST /api/artist/image

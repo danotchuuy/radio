@@ -110,6 +110,9 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	mux.Handle("POST /api/artist/tracks/{id}/upload/complete", artist(m.handleTrackUploadComplete))
 	mux.Handle("POST /api/artist/releases/{id}/artwork", artist(m.handleArtworkUpload))
 	mux.Handle("POST /api/artist/releases/{id}/artwork/complete", artist(m.handleArtworkComplete))
+	mux.Handle("POST /api/artist/tracks/{id}/artwork", artist(m.handleTrackArtworkUpload))
+	mux.Handle("POST /api/artist/tracks/{id}/artwork/complete", artist(m.handleTrackArtworkComplete))
+	mux.Handle("DELETE /api/artist/tracks/{id}/artwork", artist(m.handleTrackArtworkDelete))
 	mux.Handle("POST /api/artist/image", artist(m.handleArtistImageUpload))
 	mux.Handle("POST /api/artist/image/complete", artist(m.handleArtistImageComplete))
 

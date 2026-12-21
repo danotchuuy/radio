@@ -244,7 +244,7 @@ func (m *Module) deleteIdentity(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	provider := r.PathValue("provider")
 	switch provider {
-	case "email", "google", "discord":
+	case "email", "google", "discord", "twitch":
 	default:
 		return web.ErrNotFound
 	}

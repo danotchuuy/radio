@@ -63,9 +63,9 @@ export function placement(img: Size, c: Crop, box: number): { width: number; hei
   return { width: img.width * scale, height: img.height * scale, left: -s.x * scale, top: -s.y * scale }
 }
 
-/** Pixel size of the saved picture. */
-export function outputSize(img: Size, c: Crop): number {
-  return Math.max(1, Math.round(Math.min(OUTPUT_MAX, sourceSquare(img, c).size)))
+/** Pixel size of the saved picture: the crop's own size, capped at `max`. */
+export function outputSize(img: Size, c: Crop, max: number = OUTPUT_MAX): number {
+  return Math.max(1, Math.round(Math.min(max, sourceSquare(img, c).size)))
 }
 
 /** Format to save in: PNG keeps transparency for PNG sources; everything else becomes JPEG. */

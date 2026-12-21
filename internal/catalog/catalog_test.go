@@ -626,3 +626,36 @@ func TestURLs(t *testing.T) {
 		t.Fatal("want nil preview")
 	}
 }
+
+func TestTrackOwnArtworkTakesPrecedence(t *testing.T) {
+	e := newEnv(t, 10)
+	a := e.artist("alpha", "Alpha")
+	rel := e.release(a, "First", "1 hour")
+	own := e.track(a, &rel, "Own art", "live", 1)
+	plain := e.track(a, &rel, "Release art", "live", 2)
+	single := e.track(a, nil, "Single", "live", 1)
+	e.exec(`UPDATE tracks SET artwork_key = 'art/own.jpg' WHERE id = ANY($1)`, []uuid.UUID{own, single})
+
+	var page ArtistPage
+	e.want(200, e.do(anon, "GET", "/api/artists/alpha", nil, &page), "artist page")
+	byID := map[uuid.UUID]Track{}
+	for _, tr := range append(page.Releases[0].Tracks, page.Tracks...) {
+		byID[tr.ID] = tr
+	}
+	check := func(id uuid.UUID, want string, wantOwn bool) {
+		t.Helper()
+		tr := byID[id]
+		if tr.ArtworkURL == nil || *tr.ArtworkURL != mediaBase+"/"+want || tr.OwnArtwork != wantOwn {
+			t.Errorf("%s: artworkUrl = %v, ownArtwork = %v", tr.Title, tr.ArtworkURL, tr.OwnArtwork)
+		}
+	}
+	check(own, "art/own.jpg", true)
+	check(plain, "art/cover.jpg", false)
+	check(single, "art/own.jpg", true)
+
+	var one Track
+	e.want(200, e.do(anon, "GET", "/api/tracks/"+own.String(), nil, &one), "one track")
+	if one.ArtworkURL == nil || *one.ArtworkURL != mediaBase+"/art/own.jpg" || !one.OwnArtwork {
+		t.Errorf("track page: %+v", one)
+	}
+}

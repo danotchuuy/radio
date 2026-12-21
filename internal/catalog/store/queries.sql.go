@@ -96,7 +96,7 @@ SELECT t.id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.cr
        t.preview_key,
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
        a.suspended_at AS artist_suspended_at,
-       r.artwork_key
+       r.artwork_key, t.artwork_key AS track_artwork_key
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -118,6 +118,7 @@ type GetTrackRow struct {
 	ArtistImageKey    *string
 	ArtistSuspendedAt *time.Time
 	ArtworkKey        *string
+	TrackArtworkKey   *string
 }
 
 func (q *Queries) GetTrack(ctx context.Context, id uuid.UUID) (GetTrackRow, error) {
@@ -138,6 +139,7 @@ func (q *Queries) GetTrack(ctx context.Context, id uuid.UUID) (GetTrackRow, erro
 		&i.ArtistImageKey,
 		&i.ArtistSuspendedAt,
 		&i.ArtworkKey,
+		&i.TrackArtworkKey,
 	)
 	return i, err
 }
@@ -344,7 +346,7 @@ const listTracks = `-- name: ListTracks :many
 SELECT t.id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status,
        t.preview_key, t.created_at,
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key
+       r.artwork_key, t.artwork_key AS track_artwork_key
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -367,20 +369,21 @@ type ListTracksParams struct {
 }
 
 type ListTracksRow struct {
-	ID             uuid.UUID
-	ArtistID       uuid.UUID
-	ReleaseID      *uuid.UUID
-	Title          string
-	Position       int32
-	DurationMs     int32
-	Credits        []byte
-	Status         string
-	PreviewKey     *string
-	CreatedAt      time.Time
-	ArtistSlug     string
-	ArtistName     string
-	ArtistImageKey *string
-	ArtworkKey     *string
+	ID              uuid.UUID
+	ArtistID        uuid.UUID
+	ReleaseID       *uuid.UUID
+	Title           string
+	Position        int32
+	DurationMs      int32
+	Credits         []byte
+	Status          string
+	PreviewKey      *string
+	CreatedAt       time.Time
+	ArtistSlug      string
+	ArtistName      string
+	ArtistImageKey  *string
+	ArtworkKey      *string
+	TrackArtworkKey *string
 }
 
 func (q *Queries) ListTracks(ctx context.Context, arg ListTracksParams) ([]ListTracksRow, error) {
@@ -414,6 +417,7 @@ func (q *Queries) ListTracks(ctx context.Context, arg ListTracksParams) ([]ListT
 			&i.ArtistName,
 			&i.ArtistImageKey,
 			&i.ArtworkKey,
+			&i.TrackArtworkKey,
 		); err != nil {
 			return nil, err
 		}
@@ -426,7 +430,8 @@ func (q *Queries) ListTracks(ctx context.Context, arg ListTracksParams) ([]ListT
 }
 
 const listTracksForReleases = `-- name: ListTracksForReleases :many
-SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key
+SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
+       t.artwork_key AS track_artwork_key
 FROM tracks t
 WHERE t.release_id = ANY($1::uuid[])
   AND t.deleted_at IS NULL
@@ -440,14 +445,15 @@ type ListTracksForReleasesParams struct {
 }
 
 type ListTracksForReleasesRow struct {
-	ID         uuid.UUID
-	ReleaseID  *uuid.UUID
-	Title      string
-	Position   int32
-	DurationMs int32
-	Credits    []byte
-	Status     string
-	PreviewKey *string
+	ID              uuid.UUID
+	ReleaseID       *uuid.UUID
+	Title           string
+	Position        int32
+	DurationMs      int32
+	Credits         []byte
+	Status          string
+	PreviewKey      *string
+	TrackArtworkKey *string
 }
 
 func (q *Queries) ListTracksForReleases(ctx context.Context, arg ListTracksForReleasesParams) ([]ListTracksForReleasesRow, error) {
@@ -468,6 +474,7 @@ func (q *Queries) ListTracksForReleases(ctx context.Context, arg ListTracksForRe
 			&i.Credits,
 			&i.Status,
 			&i.PreviewKey,
+			&i.TrackArtworkKey,
 		); err != nil {
 			return nil, err
 		}

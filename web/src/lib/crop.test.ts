@@ -41,6 +41,7 @@ describe('crop', () => {
   it('never enlarges a small crop when saving, and caps a large one', () => {
     expect(outputSize({ width: 300, height: 300 }, initialCrop({ width: 300, height: 300 }))).toBe(300)
     expect(outputSize({ width: 4000, height: 3000 }, initialCrop({ width: 4000, height: 3000 }))).toBe(1000)
+    expect(outputSize({ width: 4000, height: 3000 }, initialCrop({ width: 4000, height: 3000 }), 3000)).toBe(3000)
   })
 
   it('keeps PNG and turns other formats into JPEG', () => {

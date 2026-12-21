@@ -17,7 +17,13 @@ import * as db from './data.ts'
 import { artSvg, encryptedSegment, playlist, previewWav, SEGMENT_COUNT, STREAM_MS, trackKey } from './media.ts'
 
 type Sess = { id: string; userId: string; device: string; createdAt: string; lastUsedAt: string; freshUntil: number }
-type MailLink = { token: string; to: string; purpose: T.LinkPurpose; next: string; userId?: string; sessionId?: string; changeId?: string; used: boolean; at: string }
+type MailLink = { token: string; to: string; purpose: T.LinkPurpose; next: string; userId?: string; sessionId?: string; changeId?: string; signupId?: string; used: boolean; at: string }
+
+// First sign-ins with a provider wait here, keyed by the browser's mock_signup cookie, until the address is confirmed.
+type PendingSignup = T.PendingSignup & { id: string; next: string }
+const signups = new Map<string, PendingSignup>()
+const signupOf = (req: IncomingMessage) => signups.get(/(?:^|;\s*)mock_signup=([^;]+)/.exec(req.headers.cookie ?? '')?.[1] ?? '')
+const providerNameOf: Record<T.OAuthProvider, string> = { google: 'Google', discord: 'Discord', twitch: 'Twitch' }
 type Play = { id: string; userId: string; trackId: string; tokens: Map<string, number>; beats: number; ended: boolean }
 
 const sessions = new Map<string, Sess>()
@@ -152,6 +158,20 @@ on('POST', '/api/auth/email/finish', (c) => {
     const { identities: _i, ...rest } = u
     return { me: { user: { ...rest, freshUntil: null } }, purpose: m.purpose, next: m.next } satisfies T.LinkResult
   }
+  if (m.purpose === 'sign_up') {
+    const p = signupOf(c.req)
+    if (!p || p.id !== m.signupId) {
+      m.used = false
+      return fail(422, 'invalid', 'Open this link in the browser where you started creating your account.')
+    }
+    if (findUser(m.to)) return fail(409, 'conflict', 'That email address already has an account.')
+    const u = createUser(m.to, p.name)
+    u.identities.push({ provider: p.provider, linkedAt: new Date().toISOString() })
+    signups.delete(p.id)
+    signIn(c.res, u.id, deviceOf(c.req))
+    const { identities: _i, ...rest } = u
+    return { me: { user: { ...rest, freshUntil: null } }, purpose: m.purpose, next: m.next } satisfies T.LinkResult
+  }
   if (m.purpose === 'confirm') {
     const s = sessions.get(m.sessionId ?? '')
     if (s) s.freshUntil = Date.now() + 5 * 60_000
@@ -176,8 +196,28 @@ on('POST', '/api/auth/confirm/start', (c) => {
   mail({ to: u.email, purpose: 'confirm', next: String(c.body.next ?? '/account'), sessionId: sessionOf(c.req)!.id }, c.origin)
   return send(202)
 })
+on('GET', '/api/auth/signup', (c) => {
+  const p = signupOf(c.req) ?? fail(404, 'not_found', 'There is no sign-up in progress in this browser.')
+  return { provider: p.provider, email: p.email, name: p.name } satisfies T.PendingSignup
+})
+on('POST', '/api/auth/signup', (c) => {
+  const p = signupOf(c.req) ?? fail(404, 'not_found', 'There is no sign-up in progress in this browser.')
+  const email = String(c.body.email ?? '').trim().toLowerCase()
+  if (!/^\S+@\S+\.\S+$/.test(email)) fail(422, 'invalid', 'Enter a valid email address.')
+  if (email === p.email.toLowerCase()) {
+    const u = createUser(p.email, p.name)
+    u.identities.push({ provider: p.provider, linkedAt: new Date().toISOString() })
+    signups.delete(p.id)
+    signIn(c.res, u.id, deviceOf(c.req))
+    const { identities: _i, ...rest } = u
+    return { me: { user: { ...rest, freshUntil: null } }, purpose: 'sign_up', next: p.next } satisfies T.LinkResult
+  }
+  if (findUser(email)) fail(409, 'conflict', `That email address already has an account. Log in with it, then link ${providerNameOf[p.provider]} from your account settings.`)
+  mail({ to: email, purpose: 'sign_up', next: p.next, signupId: p.id }, c.origin)
+  return send(202, { sentTo: email })
+})
 on('GET', '/api/auth/oauth/{provider}/start', (c, provider) => {
-  if (provider !== 'google' && provider !== 'discord') return fail(404, 'not_found', 'Not configured.')
+  if (provider !== 'google' && provider !== 'discord' && provider !== 'twitch') return fail(404, 'not_found', 'Not configured.')
   const next = c.url.searchParams.get('next') || '/browse'
   const go = (to: string) => {
     c.res.statusCode = 302
@@ -193,11 +233,26 @@ on('GET', '/api/auth/oauth/{provider}/start', (c, provider) => {
     u.identities.push({ provider, linkedAt: new Date().toISOString() })
     return go(next)
   }
+  // The mock's provider account for each service is "<provider>.person@mock.test".
   const email = `${provider}.person@mock.test`
-  const u = findUser(email) ?? createUser(email, `${provider[0]!.toUpperCase()}${provider.slice(1)} Person`)
-  if (!u.identities.some((i) => i.provider === provider)) u.identities = [{ provider, linkedAt: new Date().toISOString() }]
-  signIn(c.res, u.id, deviceOf(c.req))
-  return go(next)
+  const linked = db.users.find((u) => u.identities.some((i) => i.provider === provider) && (provider === 'twitch' || u.email === email))
+  if (linked) {
+    signIn(c.res, linked.id, deviceOf(c.req))
+    return go(next)
+  }
+  // Twitch only signs in to accounts it was linked to.
+  if (provider === 'twitch') return go('/auth/error?code=not_linked')
+  const existing = findUser(email)
+  if (existing) {
+    existing.identities.push({ provider, linkedAt: new Date().toISOString() })
+    signIn(c.res, existing.id, deviceOf(c.req))
+    return go(next)
+  }
+  // A new account: nothing is created until the address is confirmed on /auth/welcome.
+  const id = randomUUID()
+  signups.set(id, { id, provider, email, name: `${providerNameOf[provider]} Person`, next })
+  c.res.setHeader('Set-Cookie', `mock_signup=${id}; Path=/api/auth; HttpOnly; SameSite=Lax`)
+  return go('/auth/welcome')
 })
 on('PATCH', '/api/me', (c) => {
   const u = need(c.req)
@@ -382,8 +437,22 @@ on('POST', '/api/artist/releases/{id}/artwork/complete', (c, id) => {
   const r = ownRelease(needArtist(c.req).artistId, id)
   uploaded(c.body.key, 'artwork', id)
   r.artworkUrl = `/mock-media/art/${id}-${String(c.body.key).slice(0, 6)}.svg`
-  for (const t of db.tracks) if (t.releaseId === id) t.artworkUrl = r.artworkUrl
+  for (const t of db.tracks) if (t.releaseId === id && !t.ownArtwork) t.artworkUrl = r.artworkUrl
   return { artworkUrl: r.artworkUrl }
+})
+on('POST', '/api/artist/tracks/{id}/artwork', (c, id) => (ownTrack(needArtist(c.req).artistId, id), uploadLink(c.origin, 'artwork', id, c.body)))
+on('POST', '/api/artist/tracks/{id}/artwork/complete', (c, id) => {
+  const t = ownTrack(needArtist(c.req).artistId, id)
+  uploaded(c.body.key, 'artwork', id)
+  t.artworkUrl = `/mock-media/art/${id}-${String(c.body.key).slice(0, 6)}.svg`
+  t.ownArtwork = true
+  return t
+})
+on('DELETE', '/api/artist/tracks/{id}/artwork', (c, id) => {
+  const t = ownTrack(needArtist(c.req).artistId, id)
+  t.ownArtwork = false
+  t.artworkUrl = db.releases.find((r) => r.id === t.releaseId)?.artworkUrl ?? null
+  return t
 })
 on('POST', '/api/artist/image', (c) => uploadLink(c.origin, 'image', needArtist(c.req).artistId, c.body))
 on('POST', '/api/artist/image/complete', (c) => {

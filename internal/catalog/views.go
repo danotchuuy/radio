@@ -56,7 +56,10 @@ type Track struct {
 	Credits    []Credit   `json:"credits"`
 	Status     string     `json:"status"`
 	PreviewURL *string    `json:"previewUrl"`
-	ArtworkURL *string    `json:"artworkUrl"`
+	// The track's own artwork if it has one, else its release's.
+	ArtworkURL *string `json:"artworkUrl"`
+	// Whether ArtworkURL is the track's own.
+	OwnArtwork bool `json:"ownArtwork"`
 }
 
 // List is the envelope of every list route.
@@ -95,15 +98,16 @@ func (u URLs) Artist(id uuid.UUID, slug, name string, imageKey *string) ArtistCa
 
 // TrackFields are the columns a Track is built from.
 type TrackFields struct {
-	ID         uuid.UUID
-	ReleaseID  *uuid.UUID
-	Title      string
-	Position   int32
-	DurationMs int32
-	Credits    []byte // jsonb
-	Status     string
-	PreviewKey *string
-	ArtworkKey *string // the release's artwork
+	ID              uuid.UUID
+	ReleaseID       *uuid.UUID
+	Title           string
+	Position        int32
+	DurationMs      int32
+	Credits         []byte // jsonb
+	Status          string
+	PreviewKey      *string
+	ArtworkKey      *string // the release's artwork
+	TrackArtworkKey *string // the track's own, which takes precedence
 }
 
 func (u URLs) Track(f TrackFields, artist ArtistCard) Track {
@@ -113,12 +117,16 @@ func (u URLs) Track(f TrackFields, artist ArtistCard) Track {
 			credits = []Credit{}
 		}
 	}
-	return Track{
+	t := Track{
 		ID: f.ID, Artist: artist, ReleaseID: f.ReleaseID, Title: f.Title, Position: f.Position,
 		DurationMs: f.DurationMs, Credits: credits, Status: f.Status,
 		PreviewURL: u.Preview(f.ID, f.Status, f.PreviewKey),
 		ArtworkURL: u.Art(f.ArtworkKey),
 	}
+	if f.TrackArtworkKey != nil {
+		t.ArtworkURL, t.OwnArtwork = u.Art(f.TrackArtworkKey), true
+	}
+	return t
 }
 
 // Pagination: keyset on (sort key, id). The cursor is opaque to clients.

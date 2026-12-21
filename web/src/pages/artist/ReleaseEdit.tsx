@@ -4,8 +4,9 @@ import { api } from '../../api/client'
 import type { Release, ReleaseKind } from '../../api/types'
 import { ActionError, ErrorView, Loading, Page, Section } from '../../app/states'
 import { useAction, useQuery } from '../../app/useQuery'
-import { Button, ConfirmDialog, EmptyState, Link, Notice, Progress, useToast } from '../../ui'
+import { Button, ConfirmDialog, Dialog, EmptyState, Link, Notice, Progress, useToast } from '../../ui'
 import { ArtistNav, contentTypeOf, IMAGE_ACCEPT, useUpload } from './common'
+import { PictureEditor, type PreviewSpec } from './PictureEditor'
 import { ReleaseFields, validDate } from './Releases'
 import { TrackManager } from './Tracks'
 
@@ -40,24 +41,49 @@ function Details({ release, onSaved }: { release: Release; onSaved: (r: Release)
   )
 }
 
+/** Release artwork is square everywhere: on the release page, in lists and in the player. */
+const ARTWORK_PREVIEWS: PreviewSpec[] = [
+  { size: 160, round: false, label: 'Release page' },
+  { size: 80, round: false, label: 'Lists' },
+  { size: 40, round: false, label: 'Player' },
+]
+
 function Artwork({ release, onChanged }: { release: Release; onChanged: (artworkUrl: string) => void }) {
   const up = useUpload(
     (file) => api.artworkUpload(release.id, { contentType: contentTypeOf(file, 'image/jpeg'), sizeBytes: file.size }),
     async (link) => onChanged((await api.artworkComplete(release.id, link.key)).artworkUrl),
   )
   const busy = up.state.phase === 'uploading' || up.state.phase === 'finishing'
+  // The image chosen, waiting to be cropped before it is uploaded.
+  const [editing, setEditing] = useState<File | null>(null)
   return (
     <Section title="Artwork">
       <div className="row" style={{ alignItems: 'flex-start', gap: 16 }}>
         {release.artworkUrl ? <img src={release.artworkUrl} alt="Current artwork" width={120} height={120} style={{ borderRadius: 8, objectFit: 'cover' }} /> : <div className="art-fallback" style={{ width: 120, height: 120, borderRadius: 8 }} aria-hidden="true" />}
         <div className="stack tight">
-          <label htmlFor="artwork-file">Choose a square image, at least 1400 pixels wide (JPEG, PNG or WebP)</label>
-          <input id="artwork-file" className="file-input" type="file" accept={IMAGE_ACCEPT} disabled={busy} onChange={(e) => { const f = e.target.files?.[0]; if (f) void up.start(f); e.target.value = '' }} />
+          <label htmlFor="artwork-file">Choose a JPEG, PNG or WebP image, at least 1400 pixels on its shorter side. You can crop it to a square and see how it will look before saving.</label>
+          <input id="artwork-file" className="file-input" type="file" accept={IMAGE_ACCEPT} disabled={busy} onChange={(e) => { const f = e.target.files?.[0]; if (f) setEditing(f); e.target.value = '' }} />
           {up.state.phase === 'uploading' ? <Progress label="Uploading artwork" value={up.state.fraction} /> : null}
           {up.state.phase === 'done' ? <p className="muted" role="status" style={{ margin: 0 }}>Artwork saved.</p> : null}
           {up.state.phase === 'error' ? <div role="alert"><Notice tone="error" title={up.state.message} /></div> : null}
         </div>
       </div>
+      {editing ? (
+        <Dialog open onClose={() => setEditing(null)} title="Crop your artwork" width={640}>
+          <PictureEditor
+            file={editing}
+            previews={ARTWORK_PREVIEWS}
+            outputMax={3000}
+            softBelow={1400}
+            baseName="artwork"
+            onCancel={() => setEditing(null)}
+            onSave={(cropped) => {
+              setEditing(null)
+              void up.start(cropped)
+            }}
+          />
+        </Dialog>
+      ) : null}
     </Section>
   )
 }

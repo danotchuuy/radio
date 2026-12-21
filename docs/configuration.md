@@ -16,6 +16,7 @@ Durations use Go syntax (`20m`, `72h`). Both sites run with the same values, apa
 | Sign-in by emailed link | The four email settings | No link is sent, so nobody can sign in (in `DEV_MODE` the link is logged) |
 | Sign-in with Google | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | The button is hidden and the routes return 404 |
 | Sign-in with Discord | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | The button is hidden and the routes return 404 |
+| Linking Twitch, then signing in with it | `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET` | The link and log-in buttons are hidden and the routes return 404 |
 | Bounce and complaint handling | `SES_TOPIC_ARN` | `POST /api/ses/notifications` returns 404 |
 | Memberships | `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET` | Billing routes return 503 `billing_unconfigured` |
 | Artist payouts | The Stripe settings, and `SITE_ACTIVE=true` | No transfers are made; balances carry forward |
@@ -37,7 +38,7 @@ Durations use Go syntax (`20m`, `72h`). Both sites run with the same values, apa
 | `MODE` | `all` | `web` serves HTTP, `worker` runs background jobs, `all` does both. The `-mode` flag overrides it. |
 | `LISTEN_ADDR` | `:8080` | Address the HTTP server listens on. |
 | `SITE_ACTIVE` | `true` | `true` only at the site that is serving. Payout runs, upload conversion and the cleanup jobs do nothing elsewhere. |
-| `DEV_MODE` | `false` | Local development only. Drops the cookie `Secure` flag, logs emails when SES is not set, and uses a temporary token key when `TOKEN_SIGNING_KEY` is empty. Never set it on a public site. |
+| `DEV_MODE` | `false` | Development and test instances only. Drops the cookie `Secure` flag, logs emails when SES is not set, uses a temporary token key when `TOKEN_SIGNING_KEY` is empty, and skips the emailed confirmation: deleting an account, release or live track needs no link, and an email change applies at once. Never set it on a site with real accounts. |
 | `CLIENT_IP_HEADER` | empty | Header a trusted proxy sets with the visitor's address. Behind the Cloudflare tunnel set it to `CF-Connecting-IP`. Leave it empty when clients connect directly, because a direct client could forge the header. |
 
 ## Branding
@@ -70,12 +71,14 @@ only when configured.
 | `FRESH_CONFIRM_WINDOW` | `10m` | How long an email confirmation unlocks destructive actions |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | empty | Google sign-in. Both must be set. |
 | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | empty | Discord sign-in. Both must be set. |
+| `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET` | empty | Twitch, linked from account settings and then used to sign in. It never creates an account. Both must be set. |
 | `IP_HASH_SALT` | empty | Salt for hashing visitor addresses in sign-in links and the play log. Set a long random value: `openssl rand -hex 32`. |
 
 Register these callback addresses with the providers, and update them if the domain changes:
 
 - Google: `PUBLIC_BASE_URL/api/auth/oauth/google/callback`
 - Discord: `PUBLIC_BASE_URL/api/auth/oauth/discord/callback`
+- Twitch: `PUBLIC_BASE_URL/api/auth/oauth/twitch/callback`
 
 The cookie that carries a Google or Discord sign-in between the redirect and the callback is
 signed with a key derived from `TOKEN_SIGNING_KEY` and `IP_HASH_SALT`. If both are empty the key

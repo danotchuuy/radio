@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Navigate, useNavigate, useSearchParams } from 'react-router'
 import { api, isApiError, oauthStartUrl, safeNext } from '../api/client'
-import type { LinkResult, SignInMethod } from '../api/types'
+import type { LinkResult, OAuthProvider } from '../api/types'
 import { useSession } from '../app/session'
 import { useSite } from '../app/site'
-import { ActionError, Loading, errorMessage, useTitle } from '../app/states'
-import { useAction } from '../app/useQuery'
+import { ActionError, ErrorView, Loading, errorMessage, useTitle } from '../app/states'
+import { useAction, useQuery } from '../app/useQuery'
 import { Button, Card, Link, Notice, TextField } from '../ui'
 
-const PROVIDER_NAME: Record<Exclude<SignInMethod, 'email'>, string> = { google: 'Google', discord: 'Discord' }
+const PROVIDER_NAME: Record<OAuthProvider, string> = { google: 'Google', discord: 'Discord', twitch: 'Twitch' }
 
 /** The statement shown wherever someone can create an account by continuing. */
 export function AgeAndTerms() {
@@ -53,7 +53,9 @@ export function SignIn() {
   }
 
   const methods = site.signInMethods
-  const providers = methods.filter((m): m is 'google' | 'discord' => m !== 'email')
+  // Twitch only signs in to accounts it was linked to, so it is offered apart from the others.
+  const providers = methods.filter((m): m is 'google' | 'discord' => m === 'google' || m === 'discord')
+  const twitch = methods.includes('twitch')
 
   return (
     <div className="narrow stack">
@@ -89,6 +91,12 @@ export function SignIn() {
               // A plain navigation: the server redirects to the provider and back.
               <Button key={p} label={`Continue with ${PROVIDER_NAME[p]}`} href={oauthStartUrl(p, { next })} />
             ))}
+            {twitch ? (
+              <div className="stack tight">
+                <Button label="Log in with Twitch" href={oauthStartUrl('twitch', { next })} />
+                <p className="muted" style={{ fontSize: 14, margin: 0 }}>For accounts that have linked Twitch in their account settings. Twitch cannot create a new account.</p>
+              </div>
+            ) : null}
             {methods.length === 0 ? <Notice tone="warning" title="Signing in is not available right now" /> : null}
             <AgeAndTerms />
           </div>
@@ -120,7 +128,7 @@ export function AuthLink() {
     api.emailFinish(token).then(
       (result) => {
         setMe(result.me)
-        if (result.purpose === 'sign_in') navigate(safeNext(result.next), { replace: true })
+        if (result.purpose === 'sign_in' || result.purpose === 'sign_up') navigate(safeNext(result.next), { replace: true })
         else setState({ status: 'done', result })
       },
       (error: unknown) => setState({ status: 'failed', error }),
@@ -164,12 +172,13 @@ export function AuthLink() {
   const expired = state.status === 'failed' && isApiError(state.error, 'invalid')
   return (
     <div className="narrow stack" role="alert">
-      <h1 className="page-title">{state.status === 'missing' ? 'This link is incomplete' : expired ? 'This link no longer works' : 'The link could not be checked'}</h1>
+      <h1 className="page-title">{state.status === 'missing' ? 'This link is incomplete' : expired ? 'This link did not work' : 'The link could not be checked'}</h1>
       <p>
         {state.status === 'missing'
           ? 'The address is missing its code. Open the link from the email again, or ask for a new one.'
           : expired
-            ? 'Links work once and expire after a short while. Ask for a new one below.'
+            ? // The server says why: used or expired, or opened in the wrong browser.
+              `${errorMessage(state.error)} Links work once and expire after a short while.`
             : errorMessage(state.error)}
       </p>
       <div className="row">
@@ -191,10 +200,117 @@ const AUTH_ERRORS: Record<string, string> = {
   email_unverified: 'That account’s email address has not been verified with the sign-in service, so it cannot be used here. Verify it there, or use an email link instead.',
   conflict: 'That account is already linked to a different person here, or your account already has another one from the same service. Sign in with an email link, then check “Ways to sign in” in your account settings.',
   unauthenticated: 'You need to be signed in to link a sign-in service. Sign in first, then link it from your account settings.',
+  not_linked: 'That Twitch account is not linked to an account here. Log in another way, then link Twitch from your account settings.',
   server_error: 'Something went wrong on our side. Try again in a moment.',
 }
 
-/** Where the server sends people when signing in with Google or Discord fails. */
+type SignupSent = { sentTo: string }
+
+/**
+ * Where a first sign-in with Google or Discord lands: nothing is created until the person
+ * keeps the address the service gave, or picks another and opens the link sent to it.
+ */
+export function Welcome() {
+  useTitle('Create your account')
+  const { setMe } = useSession()
+  const navigate = useNavigate()
+  const q = useQuery('pending-signup', (signal) => api.pendingSignup(signal))
+  const [email, setEmail] = useState<string | null>(null)
+  const [invalid, setInvalid] = useState<string | null>(null)
+  const [sent, setSent] = useState<string | null>(null)
+  const finish = useAction(async (address: string) => {
+    let result: LinkResult | SignupSent
+    try {
+      result = await api.finishSignup(address)
+    } catch (e) {
+      if (isApiError(e, 'invalid')) throw new Error(errorMessage(e), { cause: e })
+      if (isApiError(e, 'rate_limited')) throw new Error('Too many links have been requested from here. Wait a few minutes and try again.', { cause: e })
+      throw e
+    }
+    if ('sentTo' in result) return setSent(result.sentTo)
+    setMe(result.me)
+    navigate(safeNext(result.next), { replace: true })
+  })
+
+  if (q.data === undefined) {
+    if (!q.error) return <Loading label="Getting your details" />
+    if (isApiError(q.error, 'not_found')) {
+      return (
+        <div className="narrow stack" role="alert">
+          <h1 className="page-title">Start again</h1>
+          <p>There is no sign-up in progress in this browser, or it took too long. Nothing was created.</p>
+          <div className="row">
+            <Button label="Back to sign-in" variant="primary" href="/login" />
+          </div>
+        </div>
+      )
+    }
+    return <ErrorView error={q.error} retry={q.reload} />
+  }
+
+  const pending = q.data
+  const service = PROVIDER_NAME[pending.provider]
+  const address = email ?? pending.email
+  const same = address.trim().toLowerCase() === pending.email.toLowerCase()
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    const a = address.trim()
+    if (!/^\S+@\S+\.\S+$/.test(a)) return setInvalid('Enter your email address, like name@domain.com.')
+    setInvalid(null)
+    void finish.run(a)
+  }
+
+  return (
+    <div className="narrow stack">
+      <h1 className="page-title">Create your account</h1>
+      <Card padding={5}>
+        {sent ? (
+          <div className="stack" role="status">
+            <h2 className="section-title">Check your email</h2>
+            <p style={{ margin: 0 }}>
+              We have sent a link to <strong>{sent}</strong>. Open it <strong>in this browser</strong> to finish creating your account. It works once and
+              expires after a short while.
+            </p>
+            <ActionError error={finish.error} />
+            <div className="row">
+              <Button label="Send it again" loading={finish.pending} onClick={() => void finish.run(sent)} />
+              <Button label="Use a different address" variant="ghost" onClick={() => setSent(null)} />
+            </div>
+          </div>
+        ) : (
+          <form className="stack" onSubmit={submit} noValidate>
+            <p style={{ margin: 0 }}>
+              You are signing up with {service}{pending.name ? <> as <strong>{pending.name}</strong></> : null}. Your account will use this email address for
+              receipts, sign-in links and confirmations. Keep the one {service} gave us, or change it.
+            </p>
+            <TextField
+              label="Email for your account"
+              type="email"
+              name="email"
+              autoComplete="email"
+              value={address}
+              onChange={setEmail}
+              error={invalid}
+              description={same ? `Verified by ${service}.` : 'We will email a link to this address to check it is yours.'}
+              required
+            />
+            <ActionError error={finish.error} />
+            <div className="row">
+              <Button label={same ? 'Create my account' : 'Email me a link to confirm'} variant="primary" type="submit" loading={finish.pending} />
+              {!same ? <Button label={`Use ${pending.email}`} variant="ghost" onClick={() => setEmail(null)} /> : null}
+            </div>
+            <AgeAndTerms />
+          </form>
+        )}
+      </Card>
+      <p className="muted" style={{ fontSize: 14 }}>
+        Already have an account with another address? <Link to="/login">Log in with it</Link>, then link {service} from your account settings.
+      </p>
+    </div>
+  )
+}
+
+/** Where the server sends people when signing in with Google, Discord or Twitch fails. */
 export function AuthError() {
   useTitle('Sign-in problem')
   const [params] = useSearchParams()

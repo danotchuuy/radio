@@ -15,7 +15,7 @@ SELECT td.id, td.claimant_name, td.notice_text, td.received_at, td.status, td.ac
        t.id AS track_id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.credits,
        t.status AS track_status, t.preview_key,
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key
+       r.artwork_key, t.artwork_key AS track_artwork_key
 FROM takedowns td
 JOIN tracks t ON t.id = td.track_id
 JOIN artists a ON a.id = t.artist_id

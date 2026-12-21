@@ -38,7 +38,8 @@ ORDER BY r.created_at DESC, r.id DESC
 LIMIT sqlc.arg(max_rows);
 
 -- name: ListTracksForReleases :many
-SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key
+SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
+       t.artwork_key AS track_artwork_key
 FROM tracks t
 WHERE t.release_id = ANY(sqlc.arg(release_ids)::uuid[])
   AND t.deleted_at IS NULL
@@ -50,7 +51,7 @@ SELECT t.id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.cr
        t.preview_key,
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
        a.suspended_at AS artist_suspended_at,
-       r.artwork_key
+       r.artwork_key, t.artwork_key AS track_artwork_key
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -60,7 +61,7 @@ WHERE t.id = sqlc.arg(id) AND t.deleted_at IS NULL;
 SELECT t.id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status,
        t.preview_key, t.created_at,
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key
+       r.artwork_key, t.artwork_key AS track_artwork_key
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id

@@ -18,7 +18,9 @@ export type Site = {
   currency: string
 }
 
-export type SignInMethod = 'email' | 'google' | 'discord'
+export type SignInMethod = 'email' | 'google' | 'discord' | 'twitch'
+/** A sign-in service: everything but email links. */
+export type OAuthProvider = Exclude<SignInMethod, 'email'>
 
 export type Membership = {
   status: 'incomplete' | 'active' | 'past_due' | 'canceled'
@@ -44,7 +46,10 @@ export type Identity = { provider: SignInMethod; linkedAt: string }
 
 export type Session = { id: string; device: string; createdAt: string; lastUsedAt: string; current: boolean }
 
-export type LinkPurpose = 'sign_in' | 'confirm' | 'email_change_old' | 'email_change_new'
+export type LinkPurpose = 'sign_in' | 'confirm' | 'email_change_old' | 'email_change_new' | 'sign_up'
+
+/** A new account from a sign-in service, waiting for its address to be confirmed. */
+export type PendingSignup = { provider: OAuthProvider; email: string; name: string }
 
 /** `pending` is true on the first of the two email-change links. */
 export type LinkResult = { me: Me; purpose: LinkPurpose; next: string; pending?: boolean }
@@ -107,7 +112,10 @@ export type Track = {
   credits: Credit[]
   status: TrackStatus
   previewUrl: string | null
+  /** The track's own artwork if it has one, else its release's. */
   artworkUrl: string | null
+  /** Whether `artworkUrl` is the track's own. */
+  ownArtwork?: boolean
 }
 
 /** A one-time storage link. Send every header in `headers` and a body of exactly `sizeBytes`. */

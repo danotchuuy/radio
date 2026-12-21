@@ -66,6 +66,8 @@ func newEnv(t *testing.T) *env {
 	}
 	rec := &mail.Recorder{}
 	m := New(&app.Deps{Cfg: cfg, Pool: pool, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	// DevMode is on for plain-http cookies; the confirmation steps are still tested.
+	m.skipConfirmation = false
 	m.SetSender(rec)
 	m.limits = linkLimits{perAddress: 100, perIP: 1000, window: time.Hour}
 	mux := http.NewServeMux()
@@ -537,7 +539,7 @@ func newFakeProvider(t *testing.T, e *env) *fakeProvider {
 		sum := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
 		id, secret := r.Form.Get("client_id"), r.Form.Get("client_secret")
 		if r.Form.Get("grant_type") != "authorization_code" || r.Form.Get("code") != "good-code" ||
-			!((id == "g-client" && secret == "g-secret") || (id == "d-client" && secret == "d-secret")) ||
+			!((id == "g-client" && secret == "g-secret") || (id == "d-client" && secret == "d-secret") || (id == "t-client" && secret == "t-secret")) ||
 			!strings.HasSuffix(r.Form.Get("redirect_uri"), "/callback") ||
 			base64.RawURLEncoding.EncodeToString(sum[:]) != f.challenge {
 			http.Error(w, `{"error":"invalid_grant"}`, 400)
@@ -565,15 +567,26 @@ func newFakeProvider(t *testing.T, e *env) *fakeProvider {
 		}
 		json.NewEncoder(w).Encode(M{"id": f.sub, "email": f.email, "verified": f.verified, "global_name": f.name})
 	})
+	mux.HandleFunc("GET /helix/users", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if r.Header.Get("Authorization") != "Bearer at-1" || r.Header.Get("Client-Id") != "t-client" {
+			http.Error(w, "{}", 401)
+			return
+		}
+		json.NewEncoder(w).Encode(M{"data": []M{{"id": f.sub, "login": "pat", "display_name": f.name}}})
+	})
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
 	ep := providerEndpoints{AuthURL: f.srv.URL + "/authorize", TokenURL: f.srv.URL + "/token",
 		UserURL: f.srv.URL + "/users/@me", Issuers: []string{f.srv.URL}}
 	e.m.google, e.m.discord = ep, ep
+	e.m.twitch = providerEndpoints{AuthURL: ep.AuthURL, TokenURL: ep.TokenURL, UserURL: f.srv.URL + "/helix/users"}
 	// Nothing may leave the machine: every provider call goes to the fake.
 	e.m.httpClient = f.srv.Client()
 	e.cfg.GoogleClientID, e.cfg.GoogleClientSecret = "g-client", "g-secret"
 	e.cfg.DiscordClientID, e.cfg.DiscordClientSecret = "d-client", "d-secret"
+	e.cfg.TwitchClientID, e.cfg.TwitchClientSecret = "t-client", "t-secret"
 	return f
 }
 
@@ -588,8 +601,11 @@ func (f *fakeProvider) begin(c *client, provider, query string) string {
 	}
 	q := loc.Query()
 	wantScope, wantClient := "openid email profile", "g-client"
-	if provider == "discord" {
+	switch provider {
+	case "discord":
 		wantScope, wantClient = "identify email", "d-client"
+	case "twitch":
+		wantScope, wantClient = "", "t-client"
 	}
 	if q.Get("response_type") != "code" || q.Get("client_id") != wantClient || q.Get("scope") != wantScope ||
 		q.Get("code_challenge_method") != "S256" || len(q.Get("code_challenge")) != 43 || len(q.Get("state")) < 40 ||
@@ -627,11 +643,25 @@ func TestOAuthSignIn(t *testing.T) {
 			f := newFakeProvider(t, e)
 			f.sub, f.email, f.name = "sub-1", "Pat@Example.test", "Pat P"
 
-			// New verified address: creates the account.
+			// New verified address: nothing is created until the address is confirmed.
 			c := e.client()
-			if loc := f.finish(c, provider, f.begin(c, provider, "?next=/library")); loc != "/library" {
+			if loc := f.finish(c, provider, f.begin(c, provider, "?next=/library")); loc != "/auth/welcome" {
 				t.Fatalf("redirected to %q", loc)
 			}
+			if c.me() != nil || e.count(`SELECT count(*) FROM users`) != 0 {
+				t.Fatal("an account was created before the address was confirmed")
+			}
+			var pending map[string]string
+			c.want(200, "GET", "/api/auth/signup", nil, &pending)
+			if pending["email"] != "pat@example.test" || pending["provider"] != provider || pending["name"] != "Pat P" {
+				t.Fatalf("pending sign-up: %v", pending)
+			}
+			var done finishJSON
+			c.want(200, "POST", "/api/auth/signup", M{"email": "PAT@example.test"}, &done)
+			if done.Next != "/library" || done.Purpose != "sign_up" || done.Me.User == nil {
+				t.Fatalf("sign-up: %+v", done)
+			}
+			c.want(404, "GET", "/api/auth/signup", nil, nil) // used up
 			u := c.me()
 			if u == nil || u.Email != "pat@example.test" || u.DisplayName != "Pat P" || u.FreshUntil != nil {
 				t.Fatalf("me: %+v", u)
@@ -742,7 +772,8 @@ func TestOAuthSignIn(t *testing.T) {
 				t.Fatal("failed flows signed someone in")
 			}
 
-			// An off-site next is ignored.
+			// An off-site next is ignored (an existing identity, so it signs straight in).
+			f.sub = "sub-1"
 			c6 := e.client()
 			if loc := f.finish(c6, provider, f.begin(c6, provider, "?next=https://evil.example.test/")); loc != "/" {
 				t.Fatalf("open redirect: %q", loc)
@@ -784,7 +815,7 @@ func TestGoogleIDTokenChecks(t *testing.T) {
 		t.Fatal("a bad ID token created an account")
 	}
 	c = e.client()
-	if loc := f.finish(c, "google", f.begin(c, "google", "")); loc != "/" || c.me() == nil {
+	if loc := f.finish(c, "google", f.begin(c, "google", "")); loc != "/auth/welcome" {
 		t.Fatalf("good token refused: %q", loc)
 	}
 }
@@ -1603,5 +1634,142 @@ func TestSiteAndBrandFiles(t *testing.T) {
 	c.want(200, "GET", "/api/site", nil, &site)
 	if site.LogoURL != "" || site.IconURL != "" {
 		t.Fatalf("urls without brand dir: %+v", site)
+	}
+}
+
+func TestSignupWithAnotherAddress(t *testing.T) {
+	e := newEnv(t)
+	f := newFakeProvider(t, e)
+	f.sub, f.email, f.name = "sub-1", "work@example.test", "Pat"
+	c := e.client()
+	if loc := f.finish(c, "google", f.begin(c, "google", "?next=/library")); loc != "/auth/welcome" {
+		t.Fatalf("redirected to %q", loc)
+	}
+
+	// An address that already has an account is refused: the provider is never attached to it.
+	e.client().signIn("taken@example.test")
+	c.want(409, "POST", "/api/auth/signup", M{"email": "taken@example.test"}, nil)
+	c.want(422, "POST", "/api/auth/signup", M{"email": "not an address"}, nil)
+
+	var sent map[string]string
+	c.want(202, "POST", "/api/auth/signup", M{"email": "Home@Example.test"}, &sent)
+	if sent["sentTo"] != "home@example.test" || e.count(`SELECT count(*) FROM users WHERE email = 'home@example.test'`) != 0 {
+		t.Fatalf("sent: %v", sent)
+	}
+	token := e.lastToken("home@example.test")
+
+	// Opened in another browser: refused, and the link still works where it belongs.
+	other := e.client()
+	other.want(422, "POST", "/api/auth/email/finish", M{"token": token}, nil)
+	if other.me() != nil || e.count(`SELECT count(*) FROM users WHERE email = 'home@example.test'`) != 0 {
+		t.Fatal("a sign-up link worked in another browser")
+	}
+
+	var out finishJSON
+	c.want(200, "POST", "/api/auth/email/finish", M{"token": token}, &out)
+	if out.Purpose != "sign_up" || out.Next != "/library" || out.Me.User == nil || out.Me.User.Email != "home@example.test" || out.Me.User.DisplayName != "Pat" {
+		t.Fatalf("finish: %+v", out)
+	}
+	if e.count(`SELECT count(*) FROM sign_in_identities WHERE user_id = $1 AND provider IN ('google','email')`, out.Me.User.ID) != 2 {
+		t.Fatal("identities not recorded")
+	}
+	c.want(404, "GET", "/api/auth/signup", nil, nil)
+
+	// Google now signs in to that account.
+	c2 := e.client()
+	if loc := f.finish(c2, "google", f.begin(c2, "google", "")); loc != "/" || c2.me() == nil || c2.me().ID != out.Me.User.ID {
+		t.Fatalf("returning: %q", loc)
+	}
+}
+
+func TestSignupCookieIsNeeded(t *testing.T) {
+	e := newEnv(t)
+	newFakeProvider(t, e)
+	c := e.client()
+	c.want(404, "GET", "/api/auth/signup", nil, nil)
+	c.want(404, "POST", "/api/auth/signup", M{"email": "a@example.test"}, nil)
+	// An OAuth state cookie, though signed with the same key, is not a sign-up.
+	sealed, err := e.m.sealState(oauthState{Provider: "google", Expires: time.Now().Add(time.Hour).Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	su, _ := url.Parse(e.srv.URL + "/api/auth/signup")
+	c.http.Jar.SetCookies(su, []*http.Cookie{{Name: "radio_signup", Value: sealed, Path: "/api/auth"}})
+	c.want(404, "GET", "/api/auth/signup", nil, nil)
+}
+
+func TestTwitchLinksAndSignsInButNeverCreates(t *testing.T) {
+	e := newEnv(t)
+	f := newFakeProvider(t, e)
+	f.sub, f.name = "tw-1", "PatStreams"
+
+	// Not linked: no account is created or matched.
+	c := e.client()
+	if loc := f.finish(c, "twitch", f.begin(c, "twitch", "")); loc != "/auth/error?code=not_linked" {
+		t.Fatalf("unlinked: %q", loc)
+	}
+	if c.me() != nil || e.count(`SELECT count(*) FROM users`) != 0 {
+		t.Fatal("twitch created an account")
+	}
+
+	// Linked from a signed-in account, then used to sign in.
+	owner := e.client()
+	me := owner.signIn("pat@example.test")
+	if loc := f.finish(owner, "twitch", f.begin(owner, "twitch", "?link=1&next=/account")); loc != "/account" {
+		t.Fatalf("link: %q", loc)
+	}
+	if e.count(`SELECT count(*) FROM sign_in_identities WHERE user_id = $1 AND provider = 'twitch' AND provider_user_id = 'tw-1'`, me.User.ID) != 1 {
+		t.Fatal("twitch identity not linked")
+	}
+	c2 := e.client()
+	if loc := f.finish(c2, "twitch", f.begin(c2, "twitch", "?next=/library")); loc != "/library" {
+		t.Fatalf("sign in: %q", loc)
+	}
+	if got := c2.me(); got == nil || got.ID != me.User.ID {
+		t.Fatal("twitch did not sign in to the linked account")
+	}
+
+	// Someone else cannot link the same Twitch account.
+	thief := e.client()
+	thief.signIn("thief@example.test")
+	if loc := f.finish(thief, "twitch", f.begin(thief, "twitch", "?link=1")); loc != "/auth/error?code=conflict" {
+		t.Fatalf("second link: %q", loc)
+	}
+
+	// It can be removed like any other method.
+	owner.want(204, "DELETE", "/api/me/identities/twitch", nil, nil)
+	c3 := e.client()
+	if loc := f.finish(c3, "twitch", f.begin(c3, "twitch", "")); loc != "/auth/error?code=not_linked" {
+		t.Fatalf("removed twitch: %q", loc)
+	}
+}
+
+func TestDevModeSkipsConfirmation(t *testing.T) {
+	e := newEnv(t)
+	e.m.skipConfirmation = true
+	c := e.client()
+	me := c.signIn("dev@example.test")
+	e.rec.Reset()
+
+	// The email change applies at once, with no links sent.
+	var out struct{ Me meJSON }
+	c.want(200, "POST", "/api/me/email", M{"newEmail": "Dev2@example.test"}, &out)
+	if out.Me.User == nil || out.Me.User.Email != "dev2@example.test" || len(e.rec.Messages()) != 0 {
+		t.Fatalf("change: %+v, %d messages", out.Me.User, len(e.rec.Messages()))
+	}
+	if e.count(`SELECT count(*) FROM sign_in_identities WHERE user_id = $1 AND provider = 'email' AND provider_user_id = 'dev2@example.test'`, me.User.ID) != 1 {
+		t.Fatal("the email identity did not follow the change")
+	}
+	// Taken addresses are still refused.
+	e.client().signIn("taken@example.test")
+	c.want(409, "POST", "/api/me/email", M{"newEmail": "taken@example.test"}, nil)
+
+	// Every session counts as confirmed, so deleting needs no link either.
+	if u := c.me(); u == nil || u.FreshUntil == nil {
+		t.Fatal("session not shown as fresh")
+	}
+	c.want(204, "DELETE", "/api/me", nil, nil)
+	if e.count(`SELECT count(*) FROM users WHERE id = $1 AND deleted_at IS NOT NULL`, me.User.ID) != 1 || len(e.rec.To("dev2@example.test")) != 0 {
+		t.Fatal("account not deleted without confirmation")
 	}
 }

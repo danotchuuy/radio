@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
-import { clampCrop, initialCrop, MAX_ZOOM, MIN_ZOOM, outputSize, outputType, pan, placement, sourceSquare, SOFT_BELOW, zoomTo, type Crop, type Size } from '../../lib/crop'
+import { clampCrop, initialCrop, MAX_ZOOM, MIN_ZOOM, OUTPUT_MAX, outputSize, outputType, pan, placement, sourceSquare, SOFT_BELOW, zoomTo, type Crop, type Size } from '../../lib/crop'
 import { Button, Notice } from '../../ui'
 
 /** Width of the editing frame, in CSS pixels. */
@@ -22,34 +22,73 @@ function Preview({ src, img, crop, size, round, label }: { src: string; img: Siz
   )
 }
 
+/** One preview of the crop: its size in CSS pixels, whether it is cut to a circle, and its caption. */
+export type PreviewSpec = { size: number; round: boolean; label: string }
+
+/** How an artist picture appears: a rounded square on the artist page, circles in lists. */
+export const ARTIST_PREVIEWS: PreviewSpec[] = [
+  { size: 140, round: false, label: 'Artist page' },
+  { size: 72, round: true, label: 'Lists' },
+  { size: 40, round: true, label: 'Small' },
+]
+
 /** Draws the crop to a square picture file, ready to upload. */
-async function render(image: HTMLImageElement, img: Size, crop: Crop, sourceType: string): Promise<File> {
+async function render(image: HTMLImageElement, img: Size, crop: Crop, sourceType: string, max: number, baseName: string): Promise<File> {
   const s = sourceSquare(img, crop)
-  const out = outputSize(img, crop)
-  const type = outputType(sourceType)
+  const out = outputSize(img, crop, max)
   const canvas = document.createElement('canvas')
   canvas.width = out
   canvas.height = out
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('This browser cannot edit pictures.')
-  if (type === 'image/jpeg') {
-    // JPEG has no transparency: give see-through areas a white background instead of black.
-    ctx.fillStyle = '#fff'
-    ctx.fillRect(0, 0, out, out)
+  const draw = (type: string) => {
+    ctx.clearRect(0, 0, out, out)
+    if (type === 'image/jpeg') {
+      // JPEG has no transparency: give see-through areas a white background instead of black.
+      ctx.fillStyle = '#fff'
+      ctx.fillRect(0, 0, out, out)
+    }
+    ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(image, s.x, s.y, s.size, s.size, 0, 0, out, out)
+    return new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, 0.9))
   }
-  ctx.imageSmoothingQuality = 'high'
-  ctx.drawImage(image, s.x, s.y, s.size, s.size, 0, 0, out, out)
-  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, 0.9))
+  let type: string = outputType(sourceType)
+  let blob = await draw(type)
+  if (blob && blob.size > MAX_BYTES && type === 'image/png') {
+    // A large PNG of a photo can pass the upload limit where a JPEG would not.
+    type = 'image/jpeg'
+    blob = await draw(type)
+  }
   if (!blob) throw new Error('The picture could not be saved.')
   if (blob.size > MAX_BYTES) throw new Error('The cropped picture is larger than 10 MB. Choose a smaller crop or another picture.')
-  return new File([blob], type === 'image/png' ? 'artist-picture.png' : 'artist-picture.jpg', { type })
+  return new File([blob], `${baseName}.${type === 'image/png' ? 'png' : 'jpg'}`, { type })
 }
 
 /**
  * Crops a chosen picture to a square: drag to move it, zoom with the slider, the mouse wheel or
  * the keyboard, and see it as it will appear on the artist page and in lists before saving.
  */
-export function PictureEditor({ file, onCancel, onSave }: { file: File; onCancel: () => void; onSave: (cropped: File) => void }) {
+export function PictureEditor({
+  file,
+  onCancel,
+  onSave,
+  previews = ARTIST_PREVIEWS,
+  outputMax = OUTPUT_MAX,
+  softBelow = SOFT_BELOW,
+  baseName = 'artist-picture',
+}: {
+  file: File
+  onCancel: () => void
+  onSave: (cropped: File) => void
+  /** The first is shown large; the rest in a row below it. */
+  previews?: PreviewSpec[]
+  /** Longest side of the saved picture, in pixels. */
+  outputMax?: number
+  /** Crops fewer pixels across than this get a warning. */
+  softBelow?: number
+  /** File name of the saved picture, without the extension. */
+  baseName?: string
+}) {
   const [src, setSrc] = useState<string | null>(null)
   const [img, setImg] = useState<Size | null>(null)
   const [crop, setCrop] = useState<Crop | null>(null)
@@ -149,7 +188,7 @@ export function PictureEditor({ file, onCancel, onSave }: { file: File; onCancel
     if (!imageRef.current) return
     setSaving(true)
     try {
-      onSave(await render(imageRef.current, img, clampCrop(img, crop), file.type))
+      onSave(await render(imageRef.current, img, clampCrop(img, crop), file.type, outputMax, baseName))
     } catch (e) {
       setError(e instanceof Error ? e.message : 'The picture could not be saved.')
       setSaving(false)
@@ -175,7 +214,7 @@ export function PictureEditor({ file, onCancel, onSave }: { file: File; onCancel
           >
             <img src={src} alt="The picture being cropped" draggable={false} style={{ position: 'absolute', maxWidth: 'none', width: p.width, height: p.height, left: p.left, top: p.top }} />
             {/* Where lists cut the picture to a circle. */}
-            <div className="picture-frame-guide" aria-hidden="true" />
+            {previews.some((v) => v.round) ? <div className="picture-frame-guide" aria-hidden="true" /> : null}
           </div>
           <label htmlFor="picture-zoom" className="row between" style={{ fontSize: 14 }}>
             <span>Zoom</span>
@@ -198,16 +237,19 @@ export function PictureEditor({ file, onCancel, onSave }: { file: File; onCancel
         </div>
         <div className="stack" style={{ alignItems: 'center' }}>
           <span style={{ fontWeight: 600, fontSize: 14 }}>Preview</span>
-          <Preview src={src} img={img} crop={crop} size={140} round={false} label="Artist page" />
+          {previews.slice(0, 1).map((v) => (
+            <Preview key={v.label} src={src} img={img} crop={crop} size={v.size} round={v.round} label={v.label} />
+          ))}
           <div className="row" style={{ gap: 16 }}>
-            <Preview src={src} img={img} crop={crop} size={72} round label="Lists" />
-            <Preview src={src} img={img} crop={crop} size={40} round label="Small" />
+            {previews.slice(1).map((v) => (
+              <Preview key={v.label} src={src} img={img} crop={crop} size={v.size} round={v.round} label={v.label} />
+            ))}
           </div>
         </div>
       </div>
-      {across < SOFT_BELOW ? (
+      {across < softBelow ? (
         <Notice tone="warning" title="This crop may look blurry">
-          It is only {across} pixels across. Zoom out, or choose a picture at least {SOFT_BELOW} pixels on its shorter side.
+          It is only {across} pixels across. Zoom out, or choose a picture at least {softBelow} pixels on its shorter side.
         </Notice>
       ) : null}
       <div className="row end">

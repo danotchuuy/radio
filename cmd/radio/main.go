@@ -65,6 +65,9 @@ func run(log *slog.Logger) error {
 		}
 	}
 	web.FreshWindow = cfg.FreshConfirmWindow
+	if cfg.DevMode {
+		log.Warn("DEV_MODE is on: destructive actions and email changes skip the emailed confirmation. Never use it on a site with real accounts.")
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

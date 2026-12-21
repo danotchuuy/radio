@@ -66,6 +66,11 @@ func (m *Module) Middleware(next http.Handler) http.Handler {
 		if row.ConfirmedAt != nil {
 			id.ConfirmedAt = *row.ConfirmedAt
 		}
+		if m.skipConfirmation {
+			// A development instance skips the emailed confirmation before
+			// destructive actions: every session counts as just confirmed.
+			id.ConfirmedAt = now
+		}
 		next.ServeHTTP(w, r.WithContext(web.WithIdentity(r.Context(), id)))
 	})
 }

@@ -150,8 +150,10 @@ try {
     await page.getByRole('heading', { name: 'Page not found' }).waitFor()
     await page.goto('/auth/error?code=email_unverified')
     await page.getByText(/has not been verified/).waitFor()
+    await page.goto('/auth/error?code=not_linked')
+    await page.getByText(/not linked to an account here/).waitFor()
     await page.goto('/auth/link?token=nope')
-    await page.getByRole('heading', { name: 'This link no longer works' }).waitFor()
+    await page.getByRole('heading', { name: 'This link did not work' }).waitFor()
   })
   await step('legal: templates take names from /api/site and are marked as drafts; notice form posts', async () => {
     for (const doc of ['terms', 'upload-terms', 'privacy', 'copyright', 'content']) {
@@ -264,6 +266,71 @@ try {
     await np.getByText('You are a member').waitFor({ timeout: 15_000 })
     await np.getByText('Active', { exact: true }).waitFor()
   })
+  await step('sign-up with Google: confirm or change the address; another address is confirmed by email in this browser', async () => {
+    const gc = await newContext()
+    const gp = await gc.newPage()
+    await gp.goto('/login?next=%2Flibrary')
+    await gp.getByRole('link', { name: 'Continue with Google' }).click()
+    await gp.waitForURL((u) => u.pathname === '/auth/welcome')
+    await gp.getByRole('heading', { name: 'Create your account' }).waitFor()
+    const field = gp.getByLabel('Email for your account')
+    assert((await field.inputValue()) === 'google.person@mock.test', 'the address from Google is not offered')
+    await gp.getByText('Verified by Google.').waitFor()
+    await gp.getByText(/at least 13 years old/).waitFor()
+    assert(!(await gp.getByRole('button', { name: 'Morgan M.' }).isVisible()), 'signed in before confirming')
+    await gp.screenshot({ path: join(out, 'welcome.png'), fullPage: true })
+
+    // An address that already has an account is refused.
+    await field.fill('member@mock.test')
+    await gp.getByRole('button', { name: 'Email me a link to confirm' }).click()
+    await gp.getByText(/already has an account/).waitFor()
+
+    await field.fill('chosen@mock.test')
+    await gp.getByRole('button', { name: 'Email me a link to confirm' }).click()
+    await gp.getByRole('heading', { name: 'Check your email' }).waitFor()
+    const mail = await until(async () => (await outbox()).find((m) => m.to === 'chosen@mock.test' && m.purpose === 'sign_up' && !m.used), 'the sign-up email')
+
+    // Opened in another browser, the link does nothing.
+    const elsewhere = await newContext()
+    const ep = await elsewhere.newPage()
+    await ep.goto(`/auth/link?token=${mail.token}`)
+    await ep.getByText(/in the browser where you started/).waitFor()
+    await elsewhere.close()
+
+    await gp.goto(`/auth/link?token=${mail.token}`)
+    await gp.waitForURL((u) => u.pathname === '/library')
+    await gp.goto('/account')
+    await gp.getByText('chosen@mock.test').first().waitFor()
+    await gp.getByRole('button', { name: 'Remove Google' }).waitFor()
+
+    // Twitch: linked from the account, then it logs in to it; it never creates an account.
+    await gp.getByRole('link', { name: 'Link Twitch' }).click()
+    await gp.getByRole('button', { name: 'Remove Twitch' }).waitFor()
+    await gc.close()
+
+    const tc = await newContext()
+    const tp = await tc.newPage()
+    await tp.goto('/login?next=%2Faccount')
+    await tp.getByText('Twitch cannot create a new account.').waitFor()
+    await tp.getByRole('link', { name: 'Log in with Twitch' }).click()
+    await tp.waitForURL((u) => u.pathname === '/account')
+    await tp.getByText('chosen@mock.test').first().waitFor()
+    await tc.close()
+  })
+  await step('sign-up with Discord keeping its address creates the account at once', async () => {
+    const dc = await newContext()
+    const dp = await dc.newPage()
+    await dp.goto('/login?next=%2Faccount')
+    await dp.getByRole('link', { name: 'Continue with Discord' }).click()
+    await dp.getByRole('heading', { name: 'Create your account' }).waitFor()
+    await dp.getByRole('button', { name: 'Create my account' }).click()
+    await dp.waitForURL((u) => u.pathname === '/account')
+    await dp.getByText('discord.person@mock.test').first().waitFor()
+    // The sign-up is used up: coming back offers to start again.
+    await dp.goto('/auth/welcome')
+    await dp.getByRole('heading', { name: 'Start again' }).waitFor()
+    await dc.close()
+  })
   await step('log out from a guarded page goes to browse, not to the sign-in form', async () => {
     const lc = await newContext()
     const lp = await lc.newPage()
@@ -350,7 +417,9 @@ try {
     await ap.getByText('Converting', { exact: true }).waitFor({ timeout: 15_000 })
     assert((await state()).uploadsBytes === bytes + 3_000_000, 'the file did not reach storage in full')
     await ap.getByText('Live', { exact: true }).waitFor({ timeout: 20_000 })
-    await ap.getByLabel(/Choose a square image/).setInputFiles({ name: 'cover.png', mimeType: 'image/png', buffer: Buffer.alloc(50_000, 2) })
+    // Artwork goes through the crop editor first.
+    await ap.getByLabel(/at least 1400 pixels on its shorter side/).setInputFiles(join(root, 'e2e', 'fixtures', 'wide.png'))
+    await ap.getByRole('dialog', { name: 'Crop your artwork' }).getByRole('button', { name: 'Save picture' }).click()
     await ap.getByText('Artwork saved.').waitFor()
     await ap.screenshot({ path: join(out, 'artist-release.png'), fullPage: true })
   })
@@ -464,6 +533,43 @@ try {
     await ap.screenshot({ path: join(out, 'artist-picture.png'), fullPage: true })
   })
 
+  await step('artist: crop release artwork to a square with square previews before it uploads', async () => {
+    await ap.goto('/artist/releases')
+    await ap.getByRole('link', { name: 'Smoke Test EP' }).first().click()
+    await ap.getByRole('heading', { level: 1, name: 'Smoke Test EP' }).waitFor()
+    const bytes = (await state()).uploadsBytes
+    await ap.getByLabel(/at least 1400 pixels on its shorter side/).setInputFiles(join(root, 'e2e', 'fixtures', 'wide.png'))
+    const dialog = ap.getByRole('dialog', { name: 'Crop your artwork' })
+    await dialog.getByText('Release page').waitFor()
+    for (const label of ['Release page', 'Lists', 'Player']) assert(await dialog.getByText(label, { exact: true }).isVisible(), `no ${label} preview`)
+    assert((await dialog.locator('.picture-frame-guide').count()) === 0, 'artwork has no round previews, so no circle guide')
+    // The fixture is 400 pixels tall, below the 1400 artwork asks for.
+    await dialog.getByText('This crop may look blurry').waitFor()
+    assert((await state()).uploadsBytes === bytes, 'the artwork was uploaded before it was cropped')
+    await dialog.getByRole('button', { name: 'Save picture' }).click()
+    await ap.getByText('Artwork saved.').waitFor()
+    const up = (await state()).lastUpload
+    assert(up && up.kind === 'artwork' && up.contentType === 'image/png', `unexpected upload ${JSON.stringify(up)}`)
+    const head = Buffer.from(up.head, 'base64')
+    assert(head.readUInt32BE(16) === 400 && head.readUInt32BE(20) === 400, `saved ${head.readUInt32BE(16)}x${head.readUInt32BE(20)}, want 400x400`)
+  })
+  await step('artist: a track gets its own artwork through the crop editor, then goes back to the release artwork', async () => {
+    // Still on the Smoke Test EP page from the step before.
+    await ap.getByLabel(/Add artwork for “Harbour Lights”/).setInputFiles(join(root, 'e2e', 'fixtures', 'wide.png'))
+    const dialog = ap.getByRole('dialog', { name: 'Artwork for “Harbour Lights”' })
+    for (const label of ['Track', 'Lists', 'Player']) await dialog.getByText(label, { exact: true }).waitFor()
+    await dialog.getByRole('button', { name: 'Save picture' }).click()
+    await ap.getByText('Artwork saved for “Harbour Lights”').first().waitFor()
+    const own = ap.getByAltText('Artwork for Harbour Lights')
+    await own.waitFor()
+    await ap.locator('.item-card').filter({ hasText: 'Harbour Lights' }).first().screenshot({ path: join(out, 'track-artwork.png') })
+    assert((await own.getAttribute('src')) !== (await ap.getByAltText('Current artwork').getAttribute('src')), 'the track shows the release artwork, not its own')
+    const up = (await state()).lastUpload
+    assert(up && up.kind === 'artwork' && up.size > 0, `unexpected upload ${JSON.stringify(up)}`)
+    await ap.getByRole('button', { name: 'Use release artwork' }).click()
+    await ap.getByAltText('Release artwork shown for Harbour Lights').waitFor()
+    await ap.getByLabel(/Add artwork for “Harbour Lights”/).waitFor()
+  })
   await artistCtx.close()
 
   // ---- Admin ----

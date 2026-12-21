@@ -27,11 +27,11 @@ Build either overlay locally with `kubectl kustomize deploy/ranch/overlays/stand
 
    | Secret | Keys |
    | --- | --- |
-   | `radio-secrets` | `DATABASE_URL` (`postgres://radio:<POSTGRES_PASSWORD>@radio-postgres:5432/radio?sslmode=disable`), `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (comma-separated: the account endpoint's and the Connect endpoint's signing secrets), `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `TOKEN_SIGNING_KEY`, `IP_HASH_SALT`, `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY`, and when those providers are on: `GOOGLE_CLIENT_SECRET`, `DISCORD_CLIENT_SECRET` |
+   | `radio-secrets` | `DATABASE_URL` (`postgres://radio:<POSTGRES_PASSWORD>@radio-postgres:5432/radio?sslmode=disable`), `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (comma-separated: the account endpoint's and the Connect endpoint's signing secrets), `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `TOKEN_SIGNING_KEY`, `IP_HASH_SALT`, `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY`, and when those providers are on: `GOOGLE_CLIENT_SECRET`, `DISCORD_CLIENT_SECRET`, `TWITCH_CLIENT_SECRET` |
    | `radio-postgres` | `POSTGRES_PASSWORD`, `REPLICATION_PASSWORD` (the `replicator` role's password, as set in Bristol's `.env`) |
    | `radio-cloudflared` | `TUNNEL_TOKEN` of the ranch's own tunnel |
 
-   `GOOGLE_CLIENT_ID` and `DISCORD_CLIENT_ID` are not secret and live in `base/settings.env`;
+   `GOOGLE_CLIENT_ID`, `DISCORD_CLIENT_ID` and `TWITCH_CLIENT_ID` are not secret and live in `base/settings.env`;
    a provider is offered only when both its id and its secret are set.
 3. **Optional `radio-branding` ConfigMap** with the logo, icon and link-preview image
    (mounted at `/branding`; under 1 MiB in total).

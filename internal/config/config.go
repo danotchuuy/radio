@@ -73,6 +73,10 @@ type Config struct {
 	GoogleClientSecret  string
 	DiscordClientID     string
 	DiscordClientSecret string
+	// Twitch can be linked to an existing account and then used to sign in;
+	// it never creates an account.
+	TwitchClientID     string
+	TwitchClientSecret string
 
 	// Email through Amazon SES. With no SES credentials, DevMode logs the
 	// message instead of sending it; outside DevMode sending fails.
@@ -85,6 +89,7 @@ type Config struct {
 
 func (c *Config) GoogleEnabled() bool  { return c.GoogleClientID != "" && c.GoogleClientSecret != "" }
 func (c *Config) DiscordEnabled() bool { return c.DiscordClientID != "" && c.DiscordClientSecret != "" }
+func (c *Config) TwitchEnabled() bool  { return c.TwitchClientID != "" && c.TwitchClientSecret != "" }
 
 // SignInMethods lists the configured methods, email first.
 func (c *Config) SignInMethods() []string {
@@ -94,6 +99,9 @@ func (c *Config) SignInMethods() []string {
 	}
 	if c.DiscordEnabled() {
 		m = append(m, "discord")
+	}
+	if c.TwitchEnabled() {
+		m = append(m, "twitch")
 	}
 	return m
 }
@@ -147,6 +155,8 @@ func Load() (*Config, error) {
 		GoogleClientSecret:  env("GOOGLE_CLIENT_SECRET", ""),
 		DiscordClientID:     env("DISCORD_CLIENT_ID", ""),
 		DiscordClientSecret: env("DISCORD_CLIENT_SECRET", ""),
+		TwitchClientID:      env("TWITCH_CLIENT_ID", ""),
+		TwitchClientSecret:  env("TWITCH_CLIENT_SECRET", ""),
 
 		SESRegion:          env("SES_REGION", ""),
 		SESAccessKeyID:     env("SES_ACCESS_KEY_ID", ""),

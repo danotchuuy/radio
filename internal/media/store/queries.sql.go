@@ -218,7 +218,7 @@ func (q *Queries) GetTrackStatusForArtist(ctx context.Context, arg GetTrackStatu
 const getTrackView = `-- name: GetTrackView :one
 SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
        a.id AS artist_id, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key AS release_artwork_key
+       r.artwork_key AS release_artwork_key, t.artwork_key AS track_artwork_key
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -239,6 +239,7 @@ type GetTrackViewRow struct {
 	ArtistName        string
 	ArtistImageKey    *string
 	ReleaseArtworkKey *string
+	TrackArtworkKey   *string
 }
 
 func (q *Queries) GetTrackView(ctx context.Context, id uuid.UUID) (GetTrackViewRow, error) {
@@ -258,6 +259,7 @@ func (q *Queries) GetTrackView(ctx context.Context, id uuid.UUID) (GetTrackViewR
 		&i.ArtistName,
 		&i.ArtistImageKey,
 		&i.ReleaseArtworkKey,
+		&i.TrackArtworkKey,
 	)
 	return i, err
 }
@@ -454,6 +456,27 @@ func (q *Queries) LockReleaseForArtist(ctx context.Context, arg LockReleaseForAr
 	return i, err
 }
 
+const lockTrackArtwork = `-- name: LockTrackArtwork :one
+SELECT id, artwork_key FROM tracks WHERE id = $1 AND artist_id = $2 AND deleted_at IS NULL FOR UPDATE
+`
+
+type LockTrackArtworkParams struct {
+	ID       uuid.UUID
+	ArtistID uuid.UUID
+}
+
+type LockTrackArtworkRow struct {
+	ID         uuid.UUID
+	ArtworkKey *string
+}
+
+func (q *Queries) LockTrackArtwork(ctx context.Context, arg LockTrackArtworkParams) (LockTrackArtworkRow, error) {
+	row := q.db.QueryRow(ctx, lockTrackArtwork, arg.ID, arg.ArtistID)
+	var i LockTrackArtworkRow
+	err := row.Scan(&i.ID, &i.ArtworkKey)
+	return i, err
+}
+
 const lockTrackForArtist = `-- name: LockTrackForArtist :one
 
 SELECT id, artist_id, status, original_key
@@ -627,6 +650,20 @@ func (q *Queries) SetReleaseArtwork(ctx context.Context, arg SetReleaseArtworkPa
 	return err
 }
 
+const setTrackArtwork = `-- name: SetTrackArtwork :exec
+UPDATE tracks SET artwork_key = $2 WHERE id = $1
+`
+
+type SetTrackArtworkParams struct {
+	ID         uuid.UUID
+	ArtworkKey *string
+}
+
+func (q *Queries) SetTrackArtwork(ctx context.Context, arg SetTrackArtworkParams) error {
+	_, err := q.db.Exec(ctx, setTrackArtwork, arg.ID, arg.ArtworkKey)
+	return err
+}
+
 const sumOtherCreditedSeconds = `-- name: SumOtherCreditedSeconds :one
 SELECT COALESCE(sum(credited_seconds), 0)::bigint FROM play_sessions
 WHERE user_id = $1 AND id <> $2
@@ -650,6 +687,22 @@ func (q *Queries) SumOtherCreditedSeconds(ctx context.Context, arg SumOtherCredi
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const trackOwnedByArtist = `-- name: TrackOwnedByArtist :one
+SELECT EXISTS (SELECT 1 FROM tracks WHERE id = $1 AND artist_id = $2 AND deleted_at IS NULL)
+`
+
+type TrackOwnedByArtistParams struct {
+	ID       uuid.UUID
+	ArtistID uuid.UUID
+}
+
+func (q *Queries) TrackOwnedByArtist(ctx context.Context, arg TrackOwnedByArtistParams) (bool, error) {
+	row := q.db.QueryRow(ctx, trackOwnedByArtist, arg.ID, arg.ArtistID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const updatePlaySession = `-- name: UpdatePlaySession :exec

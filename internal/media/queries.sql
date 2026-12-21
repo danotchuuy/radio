@@ -31,7 +31,7 @@ UPDATE tracks SET status = 'failed' WHERE id = $1 AND status = 'processing';
 -- name: GetTrackView :one
 SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
        a.id AS artist_id, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key AS release_artwork_key
+       r.artwork_key AS release_artwork_key, t.artwork_key AS track_artwork_key
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -42,6 +42,15 @@ SELECT id, artwork_key FROM releases WHERE id = $1 AND artist_id = $2 AND delete
 
 -- name: SetReleaseArtwork :exec
 UPDATE releases SET artwork_key = $2 WHERE id = $1;
+
+-- name: LockTrackArtwork :one
+SELECT id, artwork_key FROM tracks WHERE id = $1 AND artist_id = $2 AND deleted_at IS NULL FOR UPDATE;
+
+-- name: SetTrackArtwork :exec
+UPDATE tracks SET artwork_key = $2 WHERE id = $1;
+
+-- name: TrackOwnedByArtist :one
+SELECT EXISTS (SELECT 1 FROM tracks WHERE id = $1 AND artist_id = $2 AND deleted_at IS NULL);
 
 -- name: LockArtist :one
 SELECT id, image_key FROM artists WHERE id = $1 FOR UPDATE;

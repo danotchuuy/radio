@@ -147,7 +147,7 @@ func (m *Module) loadReleases(ctx context.Context, f releaseFilter) ([]Release, 
 		out[i].Tracks = append(out[i].Tracks, m.urls.Track(TrackFields{
 			ID: t.ID, ReleaseID: t.ReleaseID, Title: t.Title, Position: t.Position,
 			DurationMs: t.DurationMs, Credits: t.Credits, Status: t.Status,
-			PreviewKey: t.PreviewKey, ArtworkKey: artwork[*t.ReleaseID],
+			PreviewKey: t.PreviewKey, ArtworkKey: artwork[*t.ReleaseID], TrackArtworkKey: t.TrackArtworkKey,
 		}, out[i].Artist))
 	}
 	return out, next, nil
@@ -179,7 +179,7 @@ func (m *Module) loadTracks(ctx context.Context, artistID uuid.UUID, standaloneL
 		out[i] = m.urls.Track(TrackFields{
 			ID: t.ID, ReleaseID: t.ReleaseID, Title: t.Title, Position: t.Position,
 			DurationMs: t.DurationMs, Credits: t.Credits, Status: t.Status,
-			PreviewKey: t.PreviewKey, ArtworkKey: t.ArtworkKey,
+			PreviewKey: t.PreviewKey, ArtworkKey: t.ArtworkKey, TrackArtworkKey: t.TrackArtworkKey,
 		}, m.urls.Artist(t.ArtistID, t.ArtistSlug, t.ArtistName, t.ArtistImageKey))
 	}
 	return out, next, nil
@@ -200,7 +200,7 @@ func trackFromRow(u URLs, t store.GetTrackRow) Track {
 	return u.Track(TrackFields{
 		ID: t.ID, ReleaseID: t.ReleaseID, Title: t.Title, Position: t.Position,
 		DurationMs: t.DurationMs, Credits: t.Credits, Status: t.Status,
-		PreviewKey: t.PreviewKey, ArtworkKey: t.ArtworkKey,
+		PreviewKey: t.PreviewKey, ArtworkKey: t.ArtworkKey, TrackArtworkKey: t.TrackArtworkKey,
 	}, u.Artist(t.ArtistID, t.ArtistSlug, t.ArtistName, t.ArtistImageKey))
 }
 
