@@ -400,8 +400,9 @@ const issue = (p: Play, ttlMs: number) => {
 }
 on('POST', '/api/play/{id}', (c, id) => {
   const u = need(c.req)
-  if (!u.membership?.active) fail(402, 'membership_required', 'An active membership is needed to play full tracks.')
   const t = db.tracks.find((x) => x.id === id && x.status === 'live') ?? fail(404, 'not_found', 'Track not found.')
+  // Artists may play their own music without a membership.
+  if (!u.membership?.active && !(u.artistId && t.artist.id === u.artistId)) fail(402, 'membership_required', 'An active membership is needed to play full tracks.')
   const open = [...plays.values()].filter((p) => p.userId === u.id && !p.ended)
   if (open.length >= 2) fail(429, 'rate_limited', 'Too many simultaneous play sessions.')
   const p: Play = { id: randomUUID(), userId: u.id, trackId: t.id, tokens: new Map(), beats: 0, ended: false }

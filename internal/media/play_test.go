@@ -466,3 +466,54 @@ func TestHeartbeatRefreshesToken(t *testing.T) {
 		t.Errorf("lapsed member: %d %v", code, body)
 	}
 }
+
+func TestArtistPlaysOwnMusicWithoutMembershipAndUncredited(t *testing.T) {
+	e := newEnv(t)
+	artist := e.artist() // no membership
+	own := e.liveTrack(artist, 5*time.Minute)
+	other := e.liveTrack(e.artist(), 5*time.Minute)
+
+	// Someone else's track still needs a membership.
+	if code, body := e.do(artist, "POST", "/api/play/"+other.String(), nil); code != http.StatusPaymentRequired || errCode(body) != "membership_required" {
+		t.Fatalf("other artist's track without membership: %d %v", code, body)
+	}
+
+	sid := e.play(artist, own)
+	e.listen(artist, sid, 2*time.Minute, 10*time.Second)
+	if s := e.session(sid); s.Listened != 120 || s.Credited != 0 {
+		t.Fatalf("own track: %+v, want 120 listened and nothing credited", s)
+	}
+	if code, _ := e.do(artist, "POST", "/api/play/sessions/"+sid+"/end", nil); code != http.StatusNoContent {
+		t.Fatalf("end: %d", code)
+	}
+	if s := e.session(sid); s.Credited != 0 {
+		t.Fatalf("after end: %+v, want nothing credited", s)
+	}
+
+	// An artist who is also a member: other artists' tracks are credited, their own are not.
+	both := artist
+	both.MemberActive = true
+	sOwn := e.play(both, own)
+	e.listen(both, sOwn, time.Minute, 10*time.Second)
+	if s := e.session(sOwn); s.Credited != 0 {
+		t.Fatalf("own track as a member: %+v, want nothing credited", s)
+	}
+	e.do(both, "POST", "/api/play/sessions/"+sOwn+"/end", nil)
+	sOther := e.play(both, other)
+	e.listen(both, sOther, time.Minute, 10*time.Second)
+	if s := e.session(sOther); s.Credited != 60 {
+		t.Fatalf("other artist's track as a member: %+v, want 60 credited", s)
+	}
+}
+
+func TestLapsedMemberHeartbeatOnOthersMusicIsRefused(t *testing.T) {
+	e := newEnv(t)
+	member := e.member()
+	sid := e.play(member, e.liveTrack(e.artist(), 5*time.Minute))
+	lapsed := member
+	lapsed.MemberActive = false
+	e.clock.Advance(10 * time.Second)
+	if code, body := e.heartbeat(lapsed, sid); code != http.StatusPaymentRequired || errCode(body) != "membership_required" {
+		t.Fatalf("heartbeat after the membership lapsed: %d %v", code, body)
+	}
+}

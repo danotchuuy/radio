@@ -377,7 +377,9 @@ func (q *Queries) LockMemberListening(ctx context.Context, userID uuid.UUID) err
 const lockPlaySession = `-- name: LockPlaySession :one
 SELECT p.id, p.user_id, p.track_id, p.started_at, p.last_heartbeat_at, p.ended_at, p.seconds_listened,
        p.credited_seconds, t.duration_ms,
-       (t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL)::boolean AS playable
+       (t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL)::boolean AS playable,
+       -- An artist listening to their own music: allowed without a membership, never credited.
+       (a.user_id = p.user_id)::boolean AS own_music
 FROM play_sessions p
 JOIN tracks t ON t.id = p.track_id
 JOIN artists a ON a.id = t.artist_id
@@ -396,6 +398,7 @@ type LockPlaySessionRow struct {
 	CreditedSeconds int32
 	DurationMs      int32
 	Playable        bool
+	OwnMusic        bool
 }
 
 func (q *Queries) LockPlaySession(ctx context.Context, id uuid.UUID) (LockPlaySessionRow, error) {
@@ -412,6 +415,7 @@ func (q *Queries) LockPlaySession(ctx context.Context, id uuid.UUID) (LockPlaySe
 		&i.CreditedSeconds,
 		&i.DurationMs,
 		&i.Playable,
+		&i.OwnMusic,
 	)
 	return i, err
 }

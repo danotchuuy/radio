@@ -104,7 +104,7 @@ func (m *Module) PublicKeyBase64() string {
 
 func (m *Module) Routes(mux *http.ServeMux) {
 	artist := func(h web.HandlerFunc) http.Handler { return web.RequireArtist(m.handler(h)) }
-	member := func(h web.HandlerFunc) http.Handler { return web.RequireMember(m.handler(h)) }
+	user := func(h web.HandlerFunc) http.Handler { return web.RequireUser(m.handler(h)) }
 
 	mux.Handle("POST /api/artist/tracks/{id}/upload", artist(m.handleTrackUpload))
 	mux.Handle("POST /api/artist/tracks/{id}/upload/complete", artist(m.handleTrackUploadComplete))
@@ -113,9 +113,11 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	mux.Handle("POST /api/artist/image", artist(m.handleArtistImageUpload))
 	mux.Handle("POST /api/artist/image/complete", artist(m.handleArtistImageComplete))
 
-	mux.Handle("POST /api/play/{trackId}", member(m.handlePlay))
-	mux.Handle("POST /api/play/sessions/{id}/heartbeat", member(m.handleHeartbeat))
-	mux.Handle("POST /api/play/sessions/{id}/end", member(m.handleEnd))
+	// Signed in is enough to reach these: members may play anything, and an
+	// artist may play their own music without a membership. The handlers check which.
+	mux.Handle("POST /api/play/{trackId}", user(m.handlePlay))
+	mux.Handle("POST /api/play/sessions/{id}/heartbeat", user(m.handleHeartbeat))
+	mux.Handle("POST /api/play/sessions/{id}/end", user(m.handleEnd))
 }
 
 func (m *Module) Workers(w *river.Workers) {

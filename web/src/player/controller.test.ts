@@ -82,6 +82,20 @@ describe('PlayerController', () => {
     expect(api.heartbeat).toHaveBeenCalledWith('s1', { positionMs: 0, segment: 3 })
   })
 
+  it('plays an artist their own track in full without a membership, and only previews others', async () => {
+    const own: User = { ...visitor, artistId: artist.id }
+    const other: Track = { ...track(2), artist: { ...artist, id: 'a2' } }
+    const { player, api, audio } = setup(own)
+    await player.playQueue([track(1), other], 0)
+    expect(api.play).toHaveBeenCalledWith('t1', { device: 'web' })
+    expect(player.getState()).toMatchObject({ status: 'playing', mode: 'full' })
+    player.next()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.play).toHaveBeenCalledTimes(1)
+    expect(player.getState().mode).toBe('preview')
+    expect(audio.src).toBe('https://media.test/previews/t2.mp3')
+  })
+
   it('uses a token refreshed by a heartbeat for later media requests', async () => {
     const { player, api, tokens } = setup(member)
     api.heartbeat.mockResolvedValueOnce({ token: 'tok-new', expiresAt: 'much later' })

@@ -124,14 +124,17 @@ is kept for the ledger and hidden from every route.
 | `POST /api/artist/releases/{id}/artwork/complete` | artist | `{key}` → `{artworkUrl}` |
 | `POST /api/artist/image` | artist | `{contentType,sizeBytes}` → upload link as above, plus `key` |
 | `POST /api/artist/image/complete` | artist | `{key}` → `{imageUrl}` |
-| `POST /api/play/{trackId}` | member | `{device?}` → `PlayGrant` |
-| `POST /api/play/sessions/{id}/heartbeat` | member | `{positionMs,segment}` → `{token?,expiresAt?}` (new token when near expiry) |
-| `POST /api/play/sessions/{id}/end` | member | → 204 |
+| `POST /api/play/{trackId}` | member, or the track's artist | `{device?}` → `PlayGrant` (402 for anyone else) |
+| `POST /api/play/sessions/{id}/heartbeat` | member, or the track's artist | `{positionMs,segment}` → `{token?,expiresAt?}` (new token when near expiry) |
+| `POST /api/play/sessions/{id}/end` | member, or the track's artist | → 204 |
 
 ```ts
 type PlayGrant = { sessionId: string; playlistUrl: string; token: string; expiresAt: string;
   heartbeatSeconds: number }
 ```
+Own music: an artist may play their own live tracks in full without a membership. Those
+sessions are recorded like any other but credit nothing (`credited_seconds` stays 0), whether
+or not the artist is also a member, so they never move money between artists.
 Uploads: the PUT must send every header in `headers` and a body of exactly `sizeBytes`; the link lasts
 15 minutes. Upload routes answer 503 when storage is not configured, 404 for a withdrawn track and
 409 for a taken-down one.
