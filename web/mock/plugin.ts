@@ -340,6 +340,12 @@ on('PATCH', '/api/artist/tracks/{id}', (c, id) => {
   const t = ownTrack(needArtist(c.req).artistId, id)
   if (typeof c.body.title === 'string') t.title = c.body.title
   if (typeof c.body.position === 'number') t.position = c.body.position
+  if ('releaseId' in c.body) {
+    const releaseId = (c.body.releaseId as string | null) ?? null
+    if (releaseId) ownRelease(needArtist(c.req).artistId, releaseId)
+    t.releaseId = releaseId
+    t.artworkUrl = db.releases.find((r) => r.id === releaseId)?.artworkUrl ?? null
+  }
   if (Array.isArray(c.body.credits)) t.credits = c.body.credits as T.Credit[]
   return t
 })

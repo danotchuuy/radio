@@ -1,10 +1,12 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { api } from '../../api/client'
 import type { Credit, Track } from '../../api/types'
-import { ActionError } from '../../app/states'
-import { useAction } from '../../app/useQuery'
+import { ActionError, ErrorView, Loading } from '../../app/states'
+import { useAction, useQuery } from '../../app/useQuery'
+import { readFileDetails } from '../../lib/audioTags'
 import { formatDuration } from '../../lib/format'
-import { Button, ConfirmDialog, Dialog, EmptyState, Notice, Progress, TextArea, TextField, useToast } from '../../ui'
+import { Button, Checkbox, ConfirmDialog, Dialog, EmptyState, Notice, Progress, TextArea, TextField, useToast } from '../../ui'
+import { putFile } from '../../api/upload'
 import { AUDIO_ACCEPT, contentTypeOf, TrackStatusBadge, useTrackPolling, useUpload } from './common'
 
 const parseCredits = (text: string): Credit[] =>
@@ -16,19 +18,84 @@ const parseCredits = (text: string): Credit[] =>
 
 const creditsText = (credits: Credit[]) => credits.map((c) => `${c.role}: ${c.name}`).join('\n')
 
-function TrackDialog(props: { open: boolean; onClose: () => void; track?: Track; releaseId?: string; nextPosition: number; onSaved: (t: Track) => void }) {
+/**
+ * Adds or edits a track. When adding, the artist can start from the audio file: its tags
+ * pre-fill the form, and the file is uploaded as soon as the track is created.
+ */
+function TrackDialog(props: {
+  open: boolean
+  onClose: () => void
+  track?: Track
+  releaseId?: string
+  nextPosition: number
+  /** Positions already taken in the release, so a tagged track number is used only when free. */
+  usedPositions?: number[]
+  /** The release's artwork, so cover art embedded in the file can be offered for it. */
+  artwork?: ReleaseArtwork
+  onSaved: (t: Track, file?: File) => void
+}) {
+  const toast = useToast()
   const { track } = props
   const [title, setTitle] = useState(track?.title ?? '')
   const [credits, setCredits] = useState(creditsText(track?.credits ?? []))
   const [missing, setMissing] = useState(false)
+  const [file, setFile] = useState<File | null>(null)
+  const [reading, setReading] = useState(false)
+  const [filled, setFilled] = useState<string | null>(null)
+  const [taggedNumber, setTaggedNumber] = useState<number | null>(null)
+  const [cover, setCover] = useState<Blob | null>(null)
+  const [useCover, setUseCover] = useState(false)
+  const latest = useRef(0)
+  // A preview address for the embedded cover, released when it changes or the dialog closes.
+  const [coverUrl, setCoverUrl] = useState<string | null>(null)
+  useEffect(() => {
+    if (!cover) return setCoverUrl(null)
+    const url = URL.createObjectURL(cover)
+    setCoverUrl(url)
+    return () => URL.revokeObjectURL(url)
+  }, [cover])
+
+  const choose = async (f: File) => {
+    const turn = ++latest.current
+    setFile(f)
+    setReading(true)
+    setFilled(null)
+    const d = await readFileDetails(f)
+    if (turn !== latest.current) return // a newer file was chosen meanwhile
+    setReading(false)
+    setTitle(d.title)
+    setCredits(creditsText(d.credits))
+    setTaggedNumber(d.trackNumber)
+    setCover(d.cover)
+    // Offered by default only when the release has no artwork yet, so nothing is replaced unasked.
+    setUseCover(d.cover !== null && props.artwork !== undefined && !props.artwork.has)
+    setFilled(d.fromTags ? 'Filled in from the file’s tags. Check the details before adding.' : 'This file has no title tag, so the title comes from its name.')
+  }
+
   const save = useAction(async () => {
     const body = { title: title.trim(), credits: parseCredits(credits) }
-    const saved = track ? await api.updateTrack(track.id, body) : await api.createTrack({ ...body, releaseId: props.releaseId, position: props.nextPosition })
-    props.onSaved(saved)
+    if (track) {
+      props.onSaved(await api.updateTrack(track.id, body))
+    } else {
+      const free = taggedNumber !== null && props.releaseId !== undefined && !(props.usedPositions ?? []).includes(taggedNumber)
+      const saved = await api.createTrack({ ...body, releaseId: props.releaseId, position: free ? taggedNumber : props.nextPosition })
+      if (cover && useCover && props.artwork && props.releaseId) {
+        // The track is already created: a problem with the picture must not lose it.
+        try {
+          const link = await api.artworkUpload(props.releaseId, { contentType: cover.type, sizeBytes: cover.size })
+          await putFile(link, cover).done
+          props.artwork.onChanged((await api.artworkComplete(props.releaseId, link.key)).artworkUrl)
+          toast('Artwork set from the file')
+        } catch {
+          toast('The cover in the file could not be used. You can upload artwork below.', { tone: 'error' })
+        }
+      }
+      props.onSaved(saved, file ?? undefined)
+    }
     props.onClose()
   })
   return (
-    <Dialog open={props.open} onClose={props.onClose} title={track ? 'Edit track' : 'Add a track'} subtitle={track ? undefined : 'Enter the details first, then choose the audio file.'}>
+    <Dialog open={props.open} onClose={props.onClose} title={track ? 'Edit track' : 'Add a track'} subtitle={track ? undefined : 'Start from the audio file, or enter the details and add the file later.'}>
       <form
         className="stack"
         noValidate
@@ -38,19 +105,38 @@ function TrackDialog(props: { open: boolean; onClose: () => void; track?: Track;
           void save.run()
         }}
       >
-        <TextField label="Title" value={title} onChange={setTitle} required autoFocus error={missing && !title.trim() ? 'Enter a title.' : null} />
+        {track ? null : (
+          <div className="stack tight">
+            <label htmlFor="new-track-file">Audio file</label>
+            <input id="new-track-file" className="file-input" type="file" accept={AUDIO_ACCEPT} onChange={(e) => { const f = e.target.files?.[0]; if (f) void choose(f) }} />
+            <span className="muted" style={{ fontSize: 14 }} role="status">
+              {reading ? 'Reading the file’s details…' : (filled ?? 'Optional. Upload the best quality you have: WAV, FLAC or AIFF. Its title and credits are filled in for you.')}
+            </span>
+            {cover && coverUrl && props.artwork ? (
+              <div className="row" style={{ alignItems: 'center', gap: 12, flexWrap: 'nowrap' }}>
+                <img src={coverUrl} alt="Cover art found in the file" width={56} height={56} style={{ borderRadius: 6, objectFit: 'cover' }} />
+                <Checkbox
+                  label={props.artwork.has ? 'Replace the release artwork with this cover' : 'Use this cover as the release artwork'}
+                  checked={useCover}
+                  onChange={setUseCover}
+                />
+              </div>
+            ) : null}
+          </div>
+        )}
+        <TextField label="Title" value={title} onChange={setTitle} required autoFocus={!!track} error={missing && !title.trim() ? 'Enter a title.' : null} />
         <TextArea label="Credits" value={credits} onChange={setCredits} rows={3} optional description="One per line as role: name. For example “Written by: A. Writer”." placeholder="Written by: " />
         <ActionError error={save.error} />
         <div className="row end">
           <Button label="Cancel" onClick={props.onClose} />
-          <Button label={track ? 'Save' : 'Add track'} variant="primary" type="submit" loading={save.pending} />
+          <Button label={track ? 'Save' : file ? 'Add and upload' : 'Add track'} variant="primary" type="submit" loading={save.pending} disabled={reading} />
         </div>
       </form>
     </Dialog>
   )
 }
 
-function TrackRow({ track, onChange, onRemoved }: { track: Track; onChange: (t: Track) => void; onRemoved: (id: string) => void }) {
+function TrackRow({ track, onChange, onRemoved, initialFile }: { track: Track; onChange: (t: Track) => void; onRemoved: (id: string) => void; initialFile?: File }) {
   const toast = useToast()
   const [editing, setEditing] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -68,6 +154,14 @@ function TrackRow({ track, onChange, onRemoved }: { track: Track; onChange: (t: 
     await api.deleteTrack(track.id)
     onRemoved(track.id)
     toast('Track withdrawn')
+  })
+  // A file chosen while adding the track starts uploading as soon as the row appears.
+  const started = useRef(false)
+  useEffect(() => {
+    if (initialFile && !started.current) {
+      started.current = true
+      void up.start(initialFile)
+    }
   })
   const busy = up.state.phase === 'uploading' || up.state.phase === 'finishing'
   const canUpload = track.status === 'pending_upload' || track.status === 'failed'
@@ -137,9 +231,71 @@ function TrackRow({ track, onChange, onRemoved }: { track: Track; onChange: (t: 
   )
 }
 
+/** What the track dialog needs to know about a release's artwork. */
+export type ReleaseArtwork = { has: boolean; onChanged: (artworkUrl: string) => void }
+
+/** Lets the artist move tracks that are in no release into this one. */
+function ExistingTracksDialog(props: { open: boolean; onClose: () => void; releaseId: string; nextPosition: number; onAdded: (tracks: Track[]) => void }) {
+  // Every own track; the ones in no release are the candidates.
+  const q = useQuery('my-tracks-unreleased', async (signal) => {
+    const all: Track[] = []
+    let cursor: string | undefined
+    do {
+      const page = await api.myTracks({ limit: 100, cursor }, signal)
+      all.push(...page.items)
+      cursor = page.next || undefined
+    } while (cursor && all.length < 1000)
+    return all.filter((t) => t.releaseId === null)
+  })
+  const [picked, setPicked] = useState<string[]>([])
+  const add = useAction(async () => {
+    const chosen = (q.data ?? []).filter((t) => picked.includes(t.id))
+    const moved: Track[] = []
+    try {
+      for (const [i, t] of chosen.entries()) moved.push(await api.updateTrack(t.id, { releaseId: props.releaseId, position: props.nextPosition + i }))
+    } finally {
+      // Keep what was moved even if a later one failed.
+      if (moved.length) props.onAdded(moved)
+    }
+    props.onClose()
+  })
+  const toggle = (id: string, on: boolean) => setPicked((p) => (on ? [...p, id] : p.filter((x) => x !== id)))
+  return (
+    <Dialog open={props.open} onClose={props.onClose} title="Add existing tracks" subtitle="Tracks you have uploaded that are not in a release yet.">
+      {q.data === undefined ? (
+        q.error ? <ErrorView error={q.error} retry={q.reload} /> : <Loading />
+      ) : q.data.length === 0 ? (
+        <div className="stack">
+          <EmptyState compact title="No tracks to add" description="Every track you have uploaded is already in a release." />
+          <div className="row end"><Button label="Close" onClick={props.onClose} /></div>
+        </div>
+      ) : (
+        <form className="stack" onSubmit={(e: FormEvent) => { e.preventDefault(); if (picked.length) void add.run() }}>
+          <ul className="list-plain">
+            {q.data.map((t) => (
+              <li key={t.id} className="row between">
+                <Checkbox label={t.title} checked={picked.includes(t.id)} onChange={(on) => toggle(t.id, on)} description={t.status === 'live' ? formatDuration(t.durationMs) : undefined} />
+                <TrackStatusBadge status={t.status} />
+              </li>
+            ))}
+          </ul>
+          <ActionError error={add.error} />
+          <div className="row end">
+            <Button label="Cancel" onClick={props.onClose} />
+            <Button label={picked.length > 1 ? `Add ${picked.length} tracks` : 'Add track'} variant="primary" type="submit" loading={add.pending} disabled={picked.length === 0} />
+          </div>
+        </form>
+      )}
+    </Dialog>
+  )
+}
+
 /** A list of the artist's own tracks with add, edit, upload and delete. */
-export function TrackManager({ tracks, releaseId, onTracks }: { tracks: Track[]; releaseId?: string; onTracks: (update: (prev: Track[]) => Track[]) => void }) {
+export function TrackManager({ tracks, releaseId, onTracks, artwork }: { tracks: Track[]; releaseId?: string; onTracks: (update: (prev: Track[]) => Track[]) => void; artwork?: ReleaseArtwork }) {
   const [adding, setAdding] = useState(false)
+  const [choosing, setChoosing] = useState(false)
+  // Files chosen in the add dialog, waiting for their track's row to upload them.
+  const [files, setFiles] = useState<Record<string, File>>({})
   const sorted = [...tracks].sort((a, b) => a.position - b.position)
   const nextPosition = sorted.reduce((m, t) => Math.max(m, t.position), 0) + 1
   return (
@@ -147,16 +303,33 @@ export function TrackManager({ tracks, releaseId, onTracks }: { tracks: Track[];
       {sorted.length ? (
         <ol className="list-plain">
           {sorted.map((t) => (
-            <TrackRow key={t.id} track={t} onChange={(n) => onTracks((prev) => prev.map((x) => (x.id === n.id ? n : x)))} onRemoved={(id) => onTracks((prev) => prev.filter((x) => x.id !== id))} />
+            <TrackRow key={t.id} track={t} initialFile={files[t.id]} onChange={(n) => onTracks((prev) => prev.map((x) => (x.id === n.id ? n : x)))} onRemoved={(id) => onTracks((prev) => prev.filter((x) => x.id !== id))} />
           ))}
         </ol>
       ) : (
-        <EmptyState compact title="No tracks yet" description="Add a track, then upload its audio. It goes live when conversion finishes." />
+        <EmptyState compact title="No tracks yet" description="Add a track from its audio file. It goes live when conversion finishes." />
       )}
       <div className="row">
         <Button label="Add a track" variant={sorted.length ? 'secondary' : 'primary'} onClick={() => setAdding(true)} />
+        {releaseId ? <Button label="Add existing tracks" onClick={() => setChoosing(true)} /> : null}
       </div>
-      {adding ? <TrackDialog open onClose={() => setAdding(false)} releaseId={releaseId} nextPosition={nextPosition} onSaved={(t) => onTracks((prev) => [...prev, t])} /> : null}
+      {adding ? (
+        <TrackDialog
+          open
+          onClose={() => setAdding(false)}
+          releaseId={releaseId}
+          nextPosition={nextPosition}
+          usedPositions={sorted.map((t) => t.position)}
+          artwork={releaseId ? artwork : undefined}
+          onSaved={(t, file) => {
+            if (file) setFiles((f) => ({ ...f, [t.id]: file }))
+            onTracks((prev) => [...prev, t])
+          }}
+        />
+      ) : null}
+      {choosing && releaseId ? (
+        <ExistingTracksDialog open onClose={() => setChoosing(false)} releaseId={releaseId} nextPosition={nextPosition} onAdded={(moved) => onTracks((prev) => [...prev, ...moved])} />
+      ) : null}
     </div>
   )
 }
