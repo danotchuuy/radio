@@ -111,7 +111,12 @@ export function ReleaseEdit() {
     <Page title={release.title} intro={<Link to={`/releases/${release.id}`}>View public page</Link>}>
       <ArtistNav />
       <Section title="Tracks">
-        <TrackManager tracks={release.tracks} releaseId={release.id} onTracks={(update) => replace({ ...release, tracks: update(release.tracks) })} />
+        <TrackManager
+          tracks={release.tracks}
+          releaseId={release.id}
+          artwork={{ has: !!release.artworkUrl, onChanged: (artworkUrl) => q.setData((d) => (d ? { ...d, items: d.items.map((r) => (r.id === release.id ? { ...r, artworkUrl } : r)) } : d)) }}
+          onTracks={(update) => q.setData((d) => (d ? { ...d, items: d.items.map((r) => (r.id === release.id ? { ...r, tracks: update(r.tracks) } : r)) } : d))}
+        />
       </Section>
       <Details key={release.id} release={release} onSaved={(r) => replace({ ...r, tracks: r.tracks ?? release.tracks })} />
       <Artwork release={release} onChanged={(artworkUrl) => replace({ ...release, artworkUrl })} />

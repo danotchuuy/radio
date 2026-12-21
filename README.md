@@ -76,10 +76,11 @@ Images are versioned by UTC build time, `YYYY.MM.DD-HHMM`.
 ```
 make version                # print the version a build would get
 make image                  # build on the build host
-make push                   # build and push; TAG_LATEST=1 also moves :latest
+make push                   # build, push, and move :latest to the new version
 ```
 
-`make push` refuses to overwrite a version that is already in the registry. `IMAGE` and
+`make push` refuses to overwrite a version that is already in the registry. Pass `NO_LATEST=1` to
+push a version without moving `:latest`. `IMAGE` and
 `BUILD_CONTEXT` in the `Makefile` name the repository and the Docker context that builds.
 
 ## Deploy

@@ -35,7 +35,7 @@ help:
 	@echo "run       run the binary locally with settings from .env"
 	@echo "version   print the version this run would build"
 	@echo "image     build $(IMAGE):<version> on the $(BUILD_CONTEXT) build host (not pushed)"
-	@echo "push      image, then push <version> to the registry (TAG_LATEST=1 also moves :latest)"
+	@echo "push      image, then push <version> to the registry and move :latest to it (NO_LATEST=1 leaves :latest alone)"
 
 build: web
 	CGO_ENABLED=0 go build $(GOFLAGS_BUILD) -o $(BIN) ./cmd/radio
@@ -85,13 +85,14 @@ image:
 		--label org.opencontainers.image.licenses=AGPL-3.0-only \
 		--tag $(IMAGE):$(VERSION) --load .
 
-# Refuses to overwrite a version that is already in the registry.
+# Refuses to overwrite a version that is already in the registry. Every push
+# also moves :latest to the new version, unless NO_LATEST is set.
 push: image
 	@! $(DOCKER_BUILD) manifest inspect $(IMAGE):$(VERSION) >/dev/null 2>&1 || { echo "$(IMAGE):$(VERSION) is already in the registry; wait a minute or set VERSION"; exit 1; }
 	$(DOCKER_BUILD) push $(IMAGE):$(VERSION)
-	@if [ -n "$(TAG_LATEST)" ]; then \
+	@if [ -z "$(NO_LATEST)" ]; then \
 		$(DOCKER_BUILD) tag $(IMAGE):$(VERSION) $(IMAGE):latest && $(DOCKER_BUILD) push $(IMAGE):latest; \
-	else echo ":latest left alone (TAG_LATEST=1 to move it)"; fi
+	else echo ":latest left alone (NO_LATEST is set)"; fi
 	@echo "pushed $(IMAGE):$(VERSION) (revision $(REVISION))"
 
 clean:
