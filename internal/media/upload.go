@@ -216,6 +216,7 @@ type trackJSON struct {
 	PreviewURL *string         `json:"previewUrl"`
 	ArtworkURL *string         `json:"artworkUrl"`
 	OwnArtwork bool            `json:"ownArtwork"`
+	HasLyrics  bool            `json:"hasLyrics"`
 }
 
 type artistCardJSON struct {
@@ -250,6 +251,7 @@ func (m *Module) writeTrack(ctx context.Context, w http.ResponseWriter, trackID 
 		Credits: credits, Status: t.Status,
 		PreviewURL: m.mediaURLPtr(t.PreviewKey), ArtworkURL: m.mediaURLPtr(artwork),
 		OwnArtwork: t.TrackArtworkKey != nil,
+		HasLyrics:  t.HasLyrics,
 	})
 	return nil
 }

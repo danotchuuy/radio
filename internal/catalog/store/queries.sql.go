@@ -96,7 +96,7 @@ SELECT t.id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.cr
        t.preview_key,
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
        a.suspended_at AS artist_suspended_at,
-       r.artwork_key, t.artwork_key AS track_artwork_key
+       r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -119,6 +119,7 @@ type GetTrackRow struct {
 	ArtistSuspendedAt *time.Time
 	ArtworkKey        *string
 	TrackArtworkKey   *string
+	HasLyrics         bool
 }
 
 func (q *Queries) GetTrack(ctx context.Context, id uuid.UUID) (GetTrackRow, error) {
@@ -140,6 +141,35 @@ func (q *Queries) GetTrack(ctx context.Context, id uuid.UUID) (GetTrackRow, erro
 		&i.ArtistSuspendedAt,
 		&i.ArtworkKey,
 		&i.TrackArtworkKey,
+		&i.HasLyrics,
+	)
+	return i, err
+}
+
+const getTrackLyrics = `-- name: GetTrackLyrics :one
+
+SELECT t.lyrics, t.status, t.artist_id, a.suspended_at AS artist_suspended_at
+FROM tracks t
+JOIN artists a ON a.id = t.artist_id
+WHERE t.id = $1 AND t.deleted_at IS NULL
+`
+
+type GetTrackLyricsRow struct {
+	Lyrics            []byte
+	Status            string
+	ArtistID          uuid.UUID
+	ArtistSuspendedAt *time.Time
+}
+
+// Lyrics ---------------------------------------------------------------------
+func (q *Queries) GetTrackLyrics(ctx context.Context, id uuid.UUID) (GetTrackLyricsRow, error) {
+	row := q.db.QueryRow(ctx, getTrackLyrics, id)
+	var i GetTrackLyricsRow
+	err := row.Scan(
+		&i.Lyrics,
+		&i.Status,
+		&i.ArtistID,
+		&i.ArtistSuspendedAt,
 	)
 	return i, err
 }
@@ -346,7 +376,7 @@ const listTracks = `-- name: ListTracks :many
 SELECT t.id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status,
        t.preview_key, t.created_at,
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key, t.artwork_key AS track_artwork_key
+       r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -384,6 +414,7 @@ type ListTracksRow struct {
 	ArtistImageKey  *string
 	ArtworkKey      *string
 	TrackArtworkKey *string
+	HasLyrics       bool
 }
 
 func (q *Queries) ListTracks(ctx context.Context, arg ListTracksParams) ([]ListTracksRow, error) {
@@ -418,6 +449,7 @@ func (q *Queries) ListTracks(ctx context.Context, arg ListTracksParams) ([]ListT
 			&i.ArtistImageKey,
 			&i.ArtworkKey,
 			&i.TrackArtworkKey,
+			&i.HasLyrics,
 		); err != nil {
 			return nil, err
 		}
@@ -431,7 +463,7 @@ func (q *Queries) ListTracks(ctx context.Context, arg ListTracksParams) ([]ListT
 
 const listTracksForReleases = `-- name: ListTracksForReleases :many
 SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
-       t.artwork_key AS track_artwork_key
+       t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
 FROM tracks t
 WHERE t.release_id = ANY($1::uuid[])
   AND t.deleted_at IS NULL
@@ -454,6 +486,7 @@ type ListTracksForReleasesRow struct {
 	Status          string
 	PreviewKey      *string
 	TrackArtworkKey *string
+	HasLyrics       bool
 }
 
 func (q *Queries) ListTracksForReleases(ctx context.Context, arg ListTracksForReleasesParams) ([]ListTracksForReleasesRow, error) {
@@ -475,6 +508,7 @@ func (q *Queries) ListTracksForReleases(ctx context.Context, arg ListTracksForRe
 			&i.Status,
 			&i.PreviewKey,
 			&i.TrackArtworkKey,
+			&i.HasLyrics,
 		); err != nil {
 			return nil, err
 		}
@@ -601,6 +635,25 @@ func (q *Queries) ReleaseOwned(ctx context.Context, arg ReleaseOwnedParams) (boo
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const setTrackLyrics = `-- name: SetTrackLyrics :execrows
+UPDATE tracks SET lyrics = $1::jsonb
+WHERE id = $2 AND artist_id = $3 AND deleted_at IS NULL
+`
+
+type SetTrackLyricsParams struct {
+	Lyrics   []byte
+	ID       uuid.UUID
+	ArtistID uuid.UUID
+}
+
+func (q *Queries) SetTrackLyrics(ctx context.Context, arg SetTrackLyricsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setTrackLyrics, arg.Lyrics, arg.ID, arg.ArtistID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateRelease = `-- name: UpdateRelease :execrows

@@ -123,6 +123,7 @@ export function createApi(options: ApiOptions = {}) {
   const get = <R>(path: string, query?: Query, signal?: AbortSignal) => request<R>('GET', path, { query, signal })
   const post = <R>(path: string, body?: unknown) => request<R>('POST', path, { body })
   const patch = <R>(path: string, body: unknown) => request<R>('PATCH', path, { body })
+  const put = <R>(path: string, body: unknown) => request<R>('PUT', path, { body })
   const del = <R = void>(path: string, body?: unknown) => request<R>('DELETE', path, { body })
   const list = <I>(path: string, query?: Query, signal?: AbortSignal) => get<T.List<I>>(path, query, signal)
   const id = encodeURIComponent
@@ -196,6 +197,12 @@ export function createApi(options: ApiOptions = {}) {
     trackArtworkComplete: (trackId: string, key: string) => post<T.Track>(`/api/artist/tracks/${id(trackId)}/artwork/complete`, { key }),
     /** Removes the track's own artwork; it shows its release's again. */
     removeTrackArtwork: (trackId: string) => del<T.Track>(`/api/artist/tracks/${id(trackId)}/artwork`),
+    /** Lyrics of a track the public can see; 404 when it has none. */
+    lyrics: (trackId: string, signal?: AbortSignal) => get<T.Lyrics>(`/api/tracks/${id(trackId)}/lyrics`, undefined, signal),
+    /** Lyrics of one of the artist's own tracks, whatever its status. */
+    ownLyrics: (trackId: string, signal?: AbortSignal) => get<T.Lyrics>(`/api/artist/tracks/${id(trackId)}/lyrics`, undefined, signal),
+    saveLyrics: (trackId: string, lines: T.LyricLine[]) => put<T.Lyrics>(`/api/artist/tracks/${id(trackId)}/lyrics`, { lines }),
+    deleteLyrics: (trackId: string) => del(`/api/artist/tracks/${id(trackId)}/lyrics`),
     imageUpload: (body: { contentType: string; sizeBytes: number }) =>
       post<T.ImageUploadLink>('/api/artist/image', body),
     imageComplete: (key: string) => post<{ imageUrl: string }>('/api/artist/image/complete', { key }),

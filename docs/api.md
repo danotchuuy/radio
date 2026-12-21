@@ -106,6 +106,7 @@ type AuditEntry = { id: number; actor: string; actorUserId: string | null; actio
 | `GET /api/artists/{slug}` | public | → `ArtistPage` |
 | `GET /api/releases/{id}` | public | → `Release` |
 | `GET /api/tracks/{id}` | public | → `Track` |
+| `GET /api/tracks/{id}/lyrics` | public | → `Lyrics`; 404 `not_found` when the track has none or the public cannot see it |
 | `GET /api/browse/recent` | public | list of `Release` |
 | `GET /api/artist/releases` | artist | list of `Release` (own, including non-live tracks) |
 | `POST /api/artist/releases` | artist | `{title,kind,releaseDate?}` → `Release` |
@@ -128,8 +129,19 @@ type Track = { id: string; artist: ArtistCard; releaseId: string | null; title: 
   status: 'pending_upload'|'processing'|'live'|'failed'|'taken_down';
   previewUrl: string | null;
   artworkUrl: string | null;  // the track's own artwork if it has one, else its release's
-  ownArtwork: boolean }       // whether artworkUrl is the track's own
+  ownArtwork: boolean;        // whether artworkUrl is the track's own
+  hasLyrics: boolean }        // whether GET /api/tracks/{id}/lyrics has lyrics
+type LyricLine = { text: string;   // "" is a gap between verses
+  timeMs: number | null }          // when the line starts, from the start of the track
+type Lyrics = { lines: LyricLine[];
+  synced: boolean }                // every line with words has a time, so players highlight along
 ```
+Artists manage lyrics with `GET`, `PUT {lines}` (→ `Lyrics`) and `DELETE` (→ 204) on
+`/api/artist/tracks/{id}/lyrics`, for their own tracks whatever their status. `PUT` trims each line, drops
+times on blank lines and blank lines at either end, and answers 422 `invalid` when there are no words,
+more than 500 lines, a line over 300 characters, more than 20,000 characters, or a time that is negative,
+earlier than a line above it, or more than 5 s past the end of the track. The 30-second preview starts at
+0:00, so lyric times line up with previews too.
 Public routes return only `live` tracks. Deleting a track or release withdraws it (`deleted_at`): the row
 is kept for the ledger and hidden from every route.
 

@@ -118,6 +118,11 @@ const createUser = (email: string, displayName = ''): db.MockUser => {
 const page = (title: string, body: string) =>
   `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title><style>body{font:16px/1.5 system-ui;max-width:640px;margin:48px auto;padding:0 16px}a.b,button{display:inline-block;margin:6px 8px 6px 0;padding:10px 18px;border-radius:8px;border:1px solid #888;background:#f4f4f4;color:#111;text-decoration:none;font:inherit;cursor:pointer}code{background:#eee;padding:2px 6px;border-radius:4px}li{margin:10px 0}</style><h1>${title}</h1><p><em>Mock page. In production this is the payment provider or your mailbox.</em></p>${body}`
 
+const lyricsOf = (trackId: string): T.Lyrics => {
+  const lines = db.lyrics.get(trackId) ?? fail(404, 'not_found', 'This track has no lyrics.')
+  const words = lines.filter((l) => l.text !== '')
+  return { lines, synced: words.length > 0 && words.every((l) => l.timeMs !== null) }
+}
 const ownTrack = (artistId: string, id: string) => db.tracks.find((t) => t.id === id && t.artist.id === artistId) ?? fail(404, 'not_found', 'Track not found.')
 const ownRelease = (artistId: string, id: string) => db.releases.find((r) => r.id === id && r.artist.id === artistId) ?? fail(404, 'not_found', 'Release not found.')
 
@@ -344,6 +349,10 @@ on('GET', '/api/artists/{slug}', (_c, slug) => {
 })
 on('GET', '/api/releases/{id}', (_c, id) => db.releaseWithTracks(db.releases.find((r) => r.id === id) ?? fail(404, 'not_found', 'Release not found.'), false))
 on('GET', '/api/tracks/{id}', (_c, id) => db.tracks.find((t) => t.id === id && t.status === 'live') ?? fail(404, 'not_found', 'Track not found.'))
+on('GET', '/api/tracks/{id}/lyrics', (_c, id) => {
+  const t = db.tracks.find((x) => x.id === id && x.status === 'live') ?? fail(404, 'not_found', 'Track not found.')
+  return lyricsOf(t.id)
+})
 on('GET', '/api/browse/recent', (c) =>
   list(
     db.releases.map((r) => db.releaseWithTracks(r, false)).filter((r) => r.tracks.length).sort((a, b) => (b.releaseDate ?? '').localeCompare(a.releaseDate ?? '')),
@@ -453,6 +462,31 @@ on('DELETE', '/api/artist/tracks/{id}/artwork', (c, id) => {
   t.ownArtwork = false
   t.artworkUrl = db.releases.find((r) => r.id === t.releaseId)?.artworkUrl ?? null
   return t
+})
+on('GET', '/api/artist/tracks/{id}/lyrics', (c, id) => lyricsOf(ownTrack(needArtist(c.req).artistId, id).id))
+on('PUT', '/api/artist/tracks/{id}/lyrics', (c, id) => {
+  const t = ownTrack(needArtist(c.req).artistId, id)
+  const raw = (c.body.lines ?? []) as T.LyricLine[]
+  const lines = raw.map((l) => ({ text: String(l.text ?? '').trim(), timeMs: l.text?.trim() && typeof l.timeMs === 'number' ? Math.round(l.timeMs) : null }))
+  while (lines[0]?.text === '') lines.shift()
+  while (lines.at(-1)?.text === '') lines.pop()
+  if (!lines.length) fail(422, 'invalid', 'Enter the lyrics, or remove them instead.')
+  let last = -1
+  lines.forEach((l, i) => {
+    if (l.timeMs === null) return
+    if (l.timeMs < 0 || (t.durationMs && l.timeMs > t.durationMs + 5000)) fail(422, 'invalid', `The time on line ${i + 1} is outside the track.`)
+    if (l.timeMs < last) fail(422, 'invalid', `The time on line ${i + 1} is earlier than the line before it.`)
+    last = l.timeMs
+  })
+  db.lyrics.set(t.id, lines)
+  t.hasLyrics = true
+  return lyricsOf(t.id)
+})
+on('DELETE', '/api/artist/tracks/{id}/lyrics', (c, id) => {
+  const t = ownTrack(needArtist(c.req).artistId, id)
+  db.lyrics.delete(t.id)
+  t.hasLyrics = false
+  return send(204)
 })
 on('POST', '/api/artist/image', (c) => uploadLink(c.origin, 'image', needArtist(c.req).artistId, c.body))
 on('POST', '/api/artist/image/complete', (c) => {

@@ -116,7 +116,14 @@ export type Track = {
   artworkUrl: string | null
   /** Whether `artworkUrl` is the track's own. */
   ownArtwork?: boolean
+  /** Whether the track has lyrics (`api.lyrics`). */
+  hasLyrics?: boolean
 }
+
+/** One line of lyrics; an empty `text` is a gap between verses. `timeMs` is when it starts. */
+export type LyricLine = { text: string; timeMs: number | null }
+/** `synced`: every line with words has a time, so the player can highlight along. */
+export type Lyrics = { lines: LyricLine[]; synced: boolean }
 
 /** A one-time storage link. Send every header in `headers` and a body of exactly `sizeBytes`. */
 export type UploadLink = { uploadUrl: string; method: 'PUT'; headers: Record<string, string>; expiresAt: string }

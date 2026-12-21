@@ -218,7 +218,8 @@ func (q *Queries) GetTrackStatusForArtist(ctx context.Context, arg GetTrackStatu
 const getTrackView = `-- name: GetTrackView :one
 SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
        a.id AS artist_id, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key AS release_artwork_key, t.artwork_key AS track_artwork_key
+       r.artwork_key AS release_artwork_key, t.artwork_key AS track_artwork_key,
+       (t.lyrics IS NOT NULL)::boolean AS has_lyrics
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -240,6 +241,7 @@ type GetTrackViewRow struct {
 	ArtistImageKey    *string
 	ReleaseArtworkKey *string
 	TrackArtworkKey   *string
+	HasLyrics         bool
 }
 
 func (q *Queries) GetTrackView(ctx context.Context, id uuid.UUID) (GetTrackViewRow, error) {
@@ -260,6 +262,7 @@ func (q *Queries) GetTrackView(ctx context.Context, id uuid.UUID) (GetTrackViewR
 		&i.ArtistImageKey,
 		&i.ReleaseArtworkKey,
 		&i.TrackArtworkKey,
+		&i.HasLyrics,
 	)
 	return i, err
 }

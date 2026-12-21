@@ -60,6 +60,8 @@ type Track struct {
 	ArtworkURL *string `json:"artworkUrl"`
 	// Whether ArtworkURL is the track's own.
 	OwnArtwork bool `json:"ownArtwork"`
+	// Whether GET /api/tracks/{id}/lyrics has lyrics for it.
+	HasLyrics bool `json:"hasLyrics"`
 }
 
 // List is the envelope of every list route.
@@ -108,6 +110,7 @@ type TrackFields struct {
 	PreviewKey      *string
 	ArtworkKey      *string // the release's artwork
 	TrackArtworkKey *string // the track's own, which takes precedence
+	HasLyrics       bool
 }
 
 func (u URLs) Track(f TrackFields, artist ArtistCard) Track {
@@ -122,6 +125,7 @@ func (u URLs) Track(f TrackFields, artist ArtistCard) Track {
 		DurationMs: f.DurationMs, Credits: credits, Status: f.Status,
 		PreviewURL: u.Preview(f.ID, f.Status, f.PreviewKey),
 		ArtworkURL: u.Art(f.ArtworkKey),
+		HasLyrics:  f.HasLyrics,
 	}
 	if f.TrackArtworkKey != nil {
 		t.ArtworkURL, t.OwnArtwork = u.Art(f.TrackArtworkKey), true

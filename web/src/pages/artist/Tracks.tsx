@@ -8,6 +8,7 @@ import { formatDuration } from '../../lib/format'
 import { Button, Checkbox, ConfirmDialog, Dialog, EmptyState, Notice, Progress, TextArea, TextField, useToast } from '../../ui'
 import { putFile } from '../../api/upload'
 import { AUDIO_ACCEPT, contentTypeOf, IMAGE_ACCEPT, TrackStatusBadge, useTrackPolling, useUpload } from './common'
+import { LyricsEditor } from './LyricsEditor'
 import { PictureEditor, type PreviewSpec } from './PictureEditor'
 
 const parseCredits = (text: string): Credit[] =>
@@ -214,6 +215,7 @@ function TrackRow({ track, onChange, onRemoved, initialFile }: { track: Track; o
   const toast = useToast()
   const [editing, setEditing] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [lyricsOpen, setLyricsOpen] = useState(false)
   useTrackPolling(track, (t) => {
     onChange(t)
     toast(t.status === 'live' ? `“${t.title}” is live` : `“${t.title}” could not be converted`, { tone: t.status === 'live' ? 'info' : 'error' })
@@ -252,6 +254,7 @@ function TrackRow({ track, onChange, onRemoved, initialFile }: { track: Track; o
         </div>
         <div className="row">
           <Button label={`Edit ${track.title}`} size="sm" onClick={() => setEditing(true)} />
+          <Button label={`${track.hasLyrics ? 'Edit lyrics' : 'Add lyrics'} for ${track.title}`} size="sm" onClick={() => setLyricsOpen(true)} />
           <Button label={`Delete ${track.title}`} size="sm" variant="ghost" loading={remove.pending} onClick={() => setDeleting(true)} />
         </div>
       </div>
@@ -288,6 +291,7 @@ function TrackRow({ track, onChange, onRemoved, initialFile }: { track: Track; o
       ) : null}
       <ActionError error={remove.error} />
 
+      {lyricsOpen ? <LyricsEditor track={track} onClose={() => setLyricsOpen(false)} onChange={onChange} /> : null}
       {editing ? <TrackDialog open onClose={() => setEditing(false)} track={track} nextPosition={track.position} onSaved={onChange} /> : null}
       <ConfirmDialog
         open={deleting}

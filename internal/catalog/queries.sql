@@ -39,7 +39,7 @@ LIMIT sqlc.arg(max_rows);
 
 -- name: ListTracksForReleases :many
 SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
-       t.artwork_key AS track_artwork_key
+       t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
 FROM tracks t
 WHERE t.release_id = ANY(sqlc.arg(release_ids)::uuid[])
   AND t.deleted_at IS NULL
@@ -51,7 +51,7 @@ SELECT t.id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.cr
        t.preview_key,
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
        a.suspended_at AS artist_suspended_at,
-       r.artwork_key, t.artwork_key AS track_artwork_key
+       r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -61,7 +61,7 @@ WHERE t.id = sqlc.arg(id) AND t.deleted_at IS NULL;
 SELECT t.id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status,
        t.preview_key, t.created_at,
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key, t.artwork_key AS track_artwork_key
+       r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -145,3 +145,15 @@ DELETE FROM tracks WHERE id = sqlc.arg(id);
 -- the takedown record, and every route hides it.
 -- name: WithdrawTrack :exec
 UPDATE tracks SET deleted_at = now() WHERE id = sqlc.arg(id);
+
+-- Lyrics ---------------------------------------------------------------------
+
+-- name: GetTrackLyrics :one
+SELECT t.lyrics, t.status, t.artist_id, a.suspended_at AS artist_suspended_at
+FROM tracks t
+JOIN artists a ON a.id = t.artist_id
+WHERE t.id = $1 AND t.deleted_at IS NULL;
+
+-- name: SetTrackLyrics :execrows
+UPDATE tracks SET lyrics = sqlc.narg(lyrics)::jsonb
+WHERE id = sqlc.arg(id) AND artist_id = sqlc.arg(artist_id) AND deleted_at IS NULL;
