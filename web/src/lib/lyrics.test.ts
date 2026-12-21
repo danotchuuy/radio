@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activeLine, formatLyricTime, isLrc, isSynced, parseLyrics, parseLyricTime, retime, toLrc } from './lyrics'
+import { activeLine, formatLyricTime, isLrc, isSection, isSung, isSynced, lineParts, parseLyrics, parseLyricTime, retime, sectionLabel, toLrc } from './lyrics'
 
 describe('parseLyrics', () => {
   it('turns plain text into untimed lines, trimming blank lines at the ends', () => {
@@ -91,5 +91,53 @@ describe('retime', () => {
     ])
     expect(retime(before, 'One\nNew\nTwo\nThree').map((l) => l.timeMs)).toEqual([1000, null, 2000, 3000])
     expect(retime(before, 'One\nThree').map((l) => l.timeMs)).toEqual([1000, 3000])
+  })
+})
+
+describe('markings', () => {
+  const suno = ['[Intro]', '', '[Verse 1]', '[whispered] Rain on the window (on the window)', 'Counting the drops', '', '[Chorus] [loud]', 'Fine rain'].join('\n')
+
+  it('tells section labels from sung lines', () => {
+    expect(isSection('[Chorus]')).toBe(true)
+    expect(isSection('[Verse 2] [Female vocals]')).toBe(true)
+    expect(isSection('[Verse 2: soft, breathy]')).toBe(true)
+    expect(isSection('[ ]')).toBe(false)
+    expect(isSection('[whispered] I know')).toBe(false)
+    expect(isSection('(Oh, oh)')).toBe(false)
+    expect(isSection('[Chorus')).toBe(false)
+    expect(sectionLabel('[Verse 2] [Female vocals]')).toBe('Verse 2 · Female vocals')
+    expect(isSung({ text: '' })).toBe(false)
+    expect(isSung({ text: '[Bridge]' })).toBe(false)
+    expect(isSung({ text: '[spoken] Hey' })).toBe(true)
+  })
+
+  it('splits cues and asides out of a sung line', () => {
+    expect(lineParts('[whispered] Rain on the window (on the window)')).toEqual([
+      { kind: 'cue', text: 'whispered' },
+      { kind: 'sung', text: ' Rain on the window ' },
+      { kind: 'aside', text: '(on the window)' },
+    ])
+    expect(lineParts('Plain words')).toEqual([{ kind: 'sung', text: 'Plain words' }])
+    expect(lineParts('Open ( paren')).toEqual([{ kind: 'sung', text: 'Open ( paren' }])
+  })
+
+  it('keeps pasted Suno lyrics as written, and syncs on sung lines alone', () => {
+    const lines = parseLyrics(suno)
+    expect(lines.map((l) => l.text)).toEqual(suno.split('\n'))
+    const timed = lines.map((l, i) => (isSung(l) ? { ...l, timeMs: i * 1000 } : l))
+    expect(isSynced(timed)).toBe(true)
+    expect(activeLine(timed, 2500)).toBe(-1) // only labels and a gap before line 4 (index 3)
+    expect(activeLine(timed, 3500)).toBe(3)
+    expect(activeLine(timed, 6500)).toBe(4) // the Chorus label is never current
+  })
+
+  it('drops a section label’s time from LRC and on edits, and does not read [Verse: x] as LRC metadata', () => {
+    expect(parseLyrics('[00:01.00][Chorus]\n[00:02.00]Fine rain\n[Verse: soft]\n[00:03.00]Again')).toEqual([
+      { text: '[Chorus]', timeMs: null },
+      { text: 'Fine rain', timeMs: 2000 },
+      { text: '[Verse: soft]', timeMs: null },
+      { text: 'Again', timeMs: 3000 },
+    ])
+    expect(retime([{ text: '[Chorus]', timeMs: 900 }], '[Chorus]')).toEqual([{ text: '[Chorus]', timeMs: null }])
   })
 })

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { api, isApiError } from '../api/client'
 import type { Lyrics, Track } from '../api/types'
 import { CloseIcon } from '../app/icons'
-import { activeLine } from '../lib/lyrics'
+import { activeLine, isSection, isSung, lineParts, sectionLabel } from '../lib/lyrics'
 import { usePlayer, usePlayerState } from './PlayerContext'
 
 // Lyrics change rarely; one fetch per track per page load is enough.
@@ -39,6 +39,29 @@ export function lyricsChanged(trackId: string, has: boolean) {
 export function useHasLyrics(track: Track | null): boolean {
   const override = useSyncExternalStore(subscribe, () => (track ? changed.get(track.id) : undefined))
   return override ?? !!track?.hasLyrics
+}
+
+/** A sung line's words, with `[cues]` and `(backing vocals)` styled apart. */
+export function LyricText({ text }: { text: string }) {
+  return (
+    <>
+      {lineParts(text).map((p, i) =>
+        p.kind === 'sung' ? (
+          p.text
+        ) : (
+          <span key={i} className={p.kind === 'cue' ? 'lyrics-cue' : 'lyrics-aside'}>
+            {p.text}
+          </span>
+        ),
+      )}
+    </>
+  )
+}
+
+/** When the first sung line after `i` starts, or null. */
+function sectionStart(lines: { text: string; timeMs: number | null }[], i: number): number | null {
+  for (let j = i + 1; j < lines.length; j++) if (isSung(lines[j]!)) return lines[j]!.timeMs
+  return null
 }
 
 type Loaded = { trackId: string; lyrics: Lyrics | null } | { trackId: string; error: true }
@@ -104,21 +127,37 @@ export function LyricsPanel({ track, id, onClose }: { track: Track; id: string; 
             onWheel={() => (manualUntil.current = Date.now() + 4000)}
             onTouchMove={() => (manualUntil.current = Date.now() + 4000)}
           >
-            {lyrics.lines.map((l, i) =>
-              l.text === '' ? (
-                <li key={i} className="lyrics-gap" aria-hidden="true" />
-              ) : (
+            {lyrics.lines.map((l, i) => {
+              if (l.text === '') return <li key={i} className="lyrics-gap" aria-hidden="true" />
+              if (isSection(l.text)) {
+                const label = sectionLabel(l.text)
+                const start = synced ? sectionStart(lyrics.lines, i) : null
+                return (
+                  <li key={i} className={i < active ? 'lyrics-section is-past' : 'lyrics-section'}>
+                    {start !== null ? (
+                      <button type="button" className="lyrics-section-label" aria-label={`Play from ${label}`} onClick={() => player.seek(start)}>
+                        {label}
+                      </button>
+                    ) : (
+                      <span className="lyrics-section-label">{label}</span>
+                    )}
+                  </li>
+                )
+              }
+              return (
                 <li key={i} data-line={i} className={i === active ? 'is-active' : i < active ? 'is-past' : undefined} aria-current={i === active ? 'true' : undefined}>
                   {synced && l.timeMs !== null ? (
                     <button type="button" className="lyrics-line" onClick={() => player.seek(l.timeMs!)}>
-                      {l.text}
+                      <LyricText text={l.text} />
                     </button>
                   ) : (
-                    <span className="lyrics-line">{l.text}</span>
+                    <span className="lyrics-line">
+                      <LyricText text={l.text} />
+                    </span>
                   )}
                 </li>
-              ),
-            )}
+              )
+            })}
           </ol>
         </>
       )}

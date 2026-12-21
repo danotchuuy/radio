@@ -13,6 +13,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
 import type * as T from '../src/api/types.ts'
+import { isSung, isSynced } from '../src/lib/lyrics.ts'
 import * as db from './data.ts'
 import { artSvg, encryptedSegment, playlist, previewWav, SEGMENT_COUNT, STREAM_MS, trackKey } from './media.ts'
 
@@ -120,8 +121,7 @@ const page = (title: string, body: string) =>
 
 const lyricsOf = (trackId: string): T.Lyrics => {
   const lines = db.lyrics.get(trackId) ?? fail(404, 'not_found', 'This track has no lyrics.')
-  const words = lines.filter((l) => l.text !== '')
-  return { lines, synced: words.length > 0 && words.every((l) => l.timeMs !== null) }
+  return { lines, synced: isSynced(lines) }
 }
 const ownTrack = (artistId: string, id: string) => db.tracks.find((t) => t.id === id && t.artist.id === artistId) ?? fail(404, 'not_found', 'Track not found.')
 const ownRelease = (artistId: string, id: string) => db.releases.find((r) => r.id === id && r.artist.id === artistId) ?? fail(404, 'not_found', 'Release not found.')
@@ -467,7 +467,7 @@ on('GET', '/api/artist/tracks/{id}/lyrics', (c, id) => lyricsOf(ownTrack(needArt
 on('PUT', '/api/artist/tracks/{id}/lyrics', (c, id) => {
   const t = ownTrack(needArtist(c.req).artistId, id)
   const raw = (c.body.lines ?? []) as T.LyricLine[]
-  const lines = raw.map((l) => ({ text: String(l.text ?? '').trim(), timeMs: l.text?.trim() && typeof l.timeMs === 'number' ? Math.round(l.timeMs) : null }))
+  const lines = raw.map((l) => ({ text: String(l.text ?? '').trim(), timeMs: isSung({ text: String(l.text ?? '').trim() }) && typeof l.timeMs === 'number' ? Math.round(l.timeMs) : null }))
   while (lines[0]?.text === '') lines.shift()
   while (lines.at(-1)?.text === '') lines.pop()
   if (!lines.length) fail(422, 'invalid', 'Enter the lyrics, or remove them instead.')
@@ -489,16 +489,16 @@ const autosyncOf = (trackId: string): T.Autosync => {
   const base = { lines: a.lines, requestedAt: new Date(a.at).toISOString() }
   if (Date.now() - a.at < 1500) return { ...base, status: 'running' }
   const t = db.tracks.find((x) => x.id === trackId)!
-  const words = a.lines.map((l, i) => (l ? i : -1)).filter((i) => i >= 0)
+  const words = a.lines.map((l, i) => (isSung({ text: l }) ? i : -1)).filter((i) => i >= 0)
   const step = Math.floor((t.durationMs || 30_000) / (words.length + 1))
-  const suggestions = a.lines.map((l, i) => (l ? { timeMs: (words.indexOf(i) + 1) * step, sure: i !== words.at(-1) } : { timeMs: null, sure: true }))
+  const suggestions = a.lines.map((l, i) => (isSung({ text: l }) ? { timeMs: (words.indexOf(i) + 1) * step, sure: i !== words.at(-1) } : { timeMs: null, sure: true }))
   return { ...base, status: 'done', suggestions, finishedAt: new Date(a.at + 1500).toISOString() }
 }
 on('POST', '/api/artist/tracks/{id}/lyrics/autosync', (c, id) => {
   const t = ownTrack(needArtist(c.req).artistId, id)
   if (t.status !== 'live') fail(409, 'conflict', 'Syncing opens once the track is live.')
   const lines = ((c.body.lines ?? []) as string[]).map((l) => String(l).trim())
-  if (!lines.some(Boolean)) fail(422, 'invalid', 'Write the words first.')
+  if (!lines.some((l) => isSung({ text: l }))) fail(422, 'invalid', 'Write the words first.')
   autosyncs.set(t.id, { at: Date.now(), lines })
   return send(202, autosyncOf(t.id))
 })

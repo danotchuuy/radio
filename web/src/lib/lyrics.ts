@@ -7,7 +7,52 @@ export type LyricLine = { text: string; timeMs: number | null }
 
 /** `[mm:ss]`, `[mm:ss.x]`, `[mm:ss.xx]` or `[mm:ss.xxx]`, and hours as `[h:mm:ss.xx]`. */
 const TIME_TAG = /\[(\d{1,3}):(\d{1,2})(?::(\d{1,2}))?(?:[.:](\d{1,3}))?\]/g
-const META_TAG = /^\[([a-z]+):(.*)\]$/i
+/** LRC's own `[id:value]` lines (title, artist, offset…), so `[Verse: soft]` is not mistaken for one. */
+const META_TAG = /^\[(ar|al|ti|au|by|re|ve|la|id|length|offset|tool|lang|#):(.*)\]$/i
+
+/*
+ * Markings, the way song-writing tools such as Suno write them (the server reads them the same
+ * way, in internal/lyricmarks):
+ *
+ *   [Verse 1]                                  a line of only [tags] labels a section: not sung, no time
+ *   [whispered] I know you're there (you're there)
+ *                                              [cues] inside a line are not sung; (parentheses) are
+ *                                              backing vocals: sung
+ */
+const TAG = /\[([^\]]*)\]/g
+
+/** Whether a line is only `[tags]`, such as `[Chorus]` or `[Verse 2] [Female vocals]`. */
+export function isSection(text: string): boolean {
+  const tags = [...text.matchAll(TAG)].map((m) => m[1]!.trim())
+  return tags.some(Boolean) && text.replace(TAG, '').trim() === ''
+}
+
+/** A section line's label for display: `[Verse 2] [Female vocals]` → `Verse 2 · Female vocals`. */
+export function sectionLabel(text: string): string {
+  return [...text.matchAll(TAG)].map((m) => m[1]!.trim()).filter(Boolean).join(' · ')
+}
+
+/** Whether a line is sung, and so can have a time: not a gap and not a section label. */
+export function isSung(line: { text: string }): boolean {
+  return line.text !== '' && !isSection(line.text)
+}
+
+export type LinePart = { kind: 'sung' | 'cue' | 'aside'; text: string }
+
+/** A sung line in parts for display: `[cues]` (without their brackets) and `(asides)` apart from the words. */
+export function lineParts(text: string): LinePart[] {
+  const parts: LinePart[] = []
+  let at = 0
+  for (const m of text.matchAll(/\[([^\]]*)\]|\([^()]*\)/g)) {
+    if (m.index > at) parts.push({ kind: 'sung', text: text.slice(at, m.index) })
+    if (m[0].startsWith('[')) {
+      if (m[1]!.trim()) parts.push({ kind: 'cue', text: m[1]!.trim() })
+    } else parts.push({ kind: 'aside', text: m[0] })
+    at = m.index + m[0].length
+  }
+  if (at < text.length) parts.push({ kind: 'sung', text: text.slice(at) })
+  return parts
+}
 
 /** Milliseconds from an LRC time tag's parts. */
 function tagMs(a: string, b: string, c: string | undefined, frac: string | undefined): number {
@@ -71,8 +116,9 @@ export function parseLyrics(text: string): LyricLine[] {
     return { l, key: l.timeMs ?? lastTime, seq: seq.get(l)! }
   })
   keyed.sort((a, b) => a.key - b.key || a.seq - b.seq)
-  // An empty timed line in LRC marks an instrumental gap: keep it as a blank line.
-  return trimBlank(keyed.map(({ l }) => (l.text === '' ? { text: '', timeMs: null } : l)))
+  // An empty timed line in LRC marks an instrumental gap: keep it as a blank line. A section
+  // label keeps its place but not its time.
+  return trimBlank(keyed.map(({ l }) => (isSung(l) ? l : { text: l.text, timeMs: null })))
 }
 
 function trimBlank(lines: LyricLine[]): LyricLine[] {
@@ -83,7 +129,7 @@ function trimBlank(lines: LyricLine[]): LyricLine[] {
   return lines.slice(a, b)
 }
 
-/** The lyrics as LRC, for export. Untimed lines are written without a tag. */
+/** The lyrics as LRC, for export. Untimed lines, section labels among them, are written without a time. */
 export function toLrc(lines: LyricLine[]): string {
   return lines.map((l) => (l.timeMs === null || l.text === '' ? l.text : `[${formatLyricTime(l.timeMs)}]${l.text}`)).join('\n')
 }
@@ -112,21 +158,21 @@ export function parseLyricTime(s: string): number | null {
   return null
 }
 
-/** Whether every non-empty line has a time, so a player can highlight along. */
+/** Whether every sung line has a time, so a player can highlight along. */
 export function isSynced(lines: LyricLine[]): boolean {
-  const words = lines.filter((l) => l.text !== '')
+  const words = lines.filter(isSung)
   return words.length > 0 && words.every((l) => l.timeMs !== null)
 }
 
 /**
  * The line being sung at `positionMs`: the last timed line that has started, or -1 before the
- * first. Blank lines are never current.
+ * first. Blank lines and section labels are never current.
  */
 export function activeLine(lines: LyricLine[], positionMs: number): number {
   let found = -1
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i]!
-    if (l.text === '' || l.timeMs === null) continue
+    if (!isSung(l) || l.timeMs === null) continue
     if (l.timeMs > positionMs) break
     found = i
   }
@@ -151,7 +197,7 @@ export function retime(previous: LyricLine[], text: string): LyricLine[] {
       }
     }
     if (match >= 0) {
-      out.push({ text: t, timeMs: t === '' ? null : previous[match]!.timeMs })
+      out.push({ text: t, timeMs: isSung({ text: t }) ? previous[match]!.timeMs : null })
       j = match + 1
     } else {
       out.push({ text: t, timeMs: null })

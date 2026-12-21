@@ -2,9 +2,9 @@ package media
 
 import (
 	"errors"
-	"strings"
 	"unicode/utf8"
 
+	"github.com/danotchuuy/radio/internal/lyricmarks"
 	"github.com/danotchuuy/radio/internal/whisper"
 )
 
@@ -53,7 +53,8 @@ func alignLyrics(lines []string, heard []whisper.Unit) ([]LineSuggestion, error)
 	firstUnit := make([]int, len(lines)+1)
 	for li, line := range lines {
 		firstUnit[li] = len(lyric)
-		whisper.SplitUnits(line, func(u string, _ int) {
+		// Section labels and [cues] are not sung (lyricmarks).
+		whisper.SplitUnits(lyricmarks.Sung(line), func(u string, _ int) {
 			lyric = append(lyric, u)
 			lineOf = append(lineOf, li)
 		})
@@ -81,8 +82,9 @@ func alignLyrics(lines []string, heard []whisper.Unit) ([]LineSuggestion, error)
 	for li := range lines {
 		a, b := firstUnit[li], firstUnit[li+1]
 		if a == b {
-			// Blank, or only punctuation and symbols: nothing to time.
-			out[li] = LineSuggestion{Sure: strings.TrimSpace(lines[li]) == ""}
+			// Blank, a section label, or only punctuation and symbols:
+			// nothing to time.
+			out[li] = LineSuggestion{Sure: lyricmarks.Sung(lines[li]) == ""}
 			continue
 		}
 		k := a

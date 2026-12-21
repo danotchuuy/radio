@@ -132,14 +132,19 @@ type Track = { id: string; artist: ArtistCard; releaseId: string | null; title: 
   artworkUrl: string | null;  // the track's own artwork if it has one, else its release's
   ownArtwork: boolean;        // whether artworkUrl is the track's own
   hasLyrics: boolean }        // whether GET /api/tracks/{id}/lyrics has lyrics
-type LyricLine = { text: string;   // "" is a gap between verses
+type LyricLine = { text: string;   // "" is a gap between verses; see markings below
   timeMs: number | null }          // when the line starts, from the start of the track
 type Lyrics = { lines: LyricLine[];
-  synced: boolean }                // every line with words has a time, so players highlight along
+  synced: boolean }                // every sung line has a time, so players highlight along
 ```
+Lines keep the markings song-writing tools such as Suno use, as typed. A line of only `[tags]`
+(`[Chorus]`, `[Verse 2] [Female vocals]`) labels a section: it is not sung and has no time. `[cues]` inside
+a line (`[whispered] I know`) are not sung; `(parentheses)` are backing vocals and are sung. Automatic
+sync leaves section labels and cues out of both the recognition prompt and the matching, and suggests no
+time for a section label (`sure: true`).
 Artists manage lyrics with `GET`, `PUT {lines}` (→ `Lyrics`) and `DELETE` (→ 204) on
 `/api/artist/tracks/{id}/lyrics`, for their own tracks whatever their status. `PUT` trims each line, drops
-times on blank lines and blank lines at either end, and answers 422 `invalid` when there are no words,
+times on blank lines and section labels, drops blank lines at either end, and answers 422 `invalid` when there are no lines,
 more than 500 lines, a line over 300 characters, more than 20,000 characters, or a time that is negative,
 earlier than a line above it, or more than 5 s past the end of the track. The 30-second preview starts at
 0:00, so lyric times line up with previews too.
@@ -149,7 +154,7 @@ line starts, which the editor applies and the artist checks before saving.
 
 | Route | Guard | Body → Response |
 | --- | --- | --- |
-| `POST /api/artist/tracks/{id}/lyrics/autosync` | artist (own, live track) | `{lines: string[]}` → 202 `Autosync`. 503 `unavailable` when off, 409 when the track is not live, 422 with no words or a track over 30 min, 429 after 20 requests in 24 h. A newer request replaces one still waiting |
+| `POST /api/artist/tracks/{id}/lyrics/autosync` | artist (own, live track) | `{lines: string[]}` → 202 `Autosync`. 503 `unavailable` when off, 409 when the track is not live, 422 with no sung words (section labels and cues do not count) or a track over 30 min, 429 after 20 requests in 24 h. A newer request replaces one still waiting |
 | `GET /api/artist/tracks/{id}/lyrics/autosync` | artist (own) | → the newest `Autosync`; 404 when there has been none |
 
 ```ts

@@ -214,6 +214,17 @@ button.lyrics-line:focus-visible { outline: 2px solid var(--color-accent); outli
 .lyrics-lines.is-synced .is-past .lyrics-line { opacity: 0.75; }
 .lyrics-lines.is-synced .is-active .lyrics-line { color: var(--color-text-primary, inherit); font-weight: 700; }
 @media (prefers-reduced-motion: reduce) { .lyrics-lines.is-synced .lyrics-line { transition: none; } }
+.lyrics-lines li.lyrics-section { margin-top: 10px; }
+.lyrics-lines li.lyrics-section:first-child { margin-top: 0; }
+.lyrics-section-label { display: inline-block; padding: 2px 8px; border: 0; background: none; font: inherit; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--color-text-secondary); border-radius: var(--radius-inner); }
+button.lyrics-section-label { cursor: pointer; }
+button.lyrics-section-label:hover { background: var(--color-background-muted); color: var(--color-text-primary, inherit); }
+button.lyrics-section-label:focus-visible { outline: 2px solid var(--color-accent); }
+.lyrics-lines.is-synced .lyrics-section.is-past .lyrics-section-label { opacity: 0.75; }
+.lyrics-cue { font-style: italic; font-size: 0.85em; color: var(--color-text-secondary); }
+.lyrics-cue::after { content: ' '; }
+.lyrics-aside { color: var(--color-text-secondary); font-weight: 400; }
+.lyrics-sync .lyrics-section { display: block; padding: 6px 4px 0; }
 
 /* Lyrics sync in the artist's editor */
 .lyrics-sync { list-style: none; margin: 0; padding: 4px; max-height: 44vh; overflow-y: auto; border: 1px solid var(--color-border); border-radius: var(--radius-inner); }
