@@ -1,0 +1,15 @@
+{
+  "comment": "TEST ONLY. Fixed Ed25519 keypair (seed bytes 0x00..0x1f) and a token signed by internal/media. Regenerate: go test ./internal/media -run TestTokenVector -update-vector",
+  "seedBase64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "publicKeyBase64": "A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=",
+  "issuer": "https://radio.test",
+  "claims": {
+    "iss": "https://radio.test",
+    "sub": "11111111-1111-4111-8111-111111111111",
+    "sid": "22222222-2222-4222-8222-222222222222",
+    "trk": "33333333-3333-4333-8333-333333333333",
+    "exp": 4102444800,
+    "iat": 1767225600
+  },
+  "token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL3JhZGlvLnRlc3QiLCJzdWIiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJzaWQiOiIyMjIyMjIyMi0yMjIyLTQyMjItODIyMi0yMjIyMjIyMjIyMjIiLCJ0cmsiOiIzMzMzMzMzMy0zMzMzLTQzMzMtODMzMy0zMzMzMzMzMzMzMzMiLCJleHAiOjQxMDI0NDQ4MDAsImlhdCI6MTc2NzIyNTYwMH0.9qi_aDKWYbXY8tFEZANrU8BuLgYufP3BTidW1Xk8DExyrDYXZsqiDVIAxqPD9zfcak2o0IJ5S74ZUPalWbNkAw"
+}

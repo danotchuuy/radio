@@ -1,0 +1,105 @@
+import { useParams } from 'react-router'
+import { api } from '../api/client'
+import type { ArtistPage, Release } from '../api/types'
+import { QueryView, Section, useTitle } from '../app/states'
+import { useQuery } from '../app/useQuery'
+import { formatDate, formatDuration } from '../lib/format'
+import { usePlayer } from '../player/PlayerContext'
+import { TrackList } from '../player/TrackList'
+import { Button, EmptyState, Link } from '../ui'
+import { ReleaseTile } from './Browse'
+
+const KIND = { album: 'Album', ep: 'EP', single: 'Single' } as const
+
+function ArtistView({ artist }: { artist: ArtistPage }) {
+  useTitle(artist.name)
+  const player = usePlayer()
+  const loose = artist.tracks ?? []
+  const all = [...artist.releases.flatMap((r) => r.tracks), ...loose]
+  return (
+    <div className="page page-wide">
+      <header className="hero">
+        {artist.imageUrl ? <img className="hero-art" src={artist.imageUrl} alt="" /> : <div className="hero-art art-fallback" aria-hidden="true" />}
+        <div className="stack tight">
+          <span className="eyebrow">Artist</span>
+          <h1>{artist.name}</h1>
+          {artist.bio ? <p className="muted" style={{ whiteSpace: 'pre-line', margin: 0 }}>{artist.bio}</p> : null}
+          <div className="row">
+            {all.length ? <Button label="Play all" variant="primary" onClick={() => void player.playQueue(all, 0)} /> : null}
+            {artist.links.map((l) => (
+              <Link key={l.url} to={l.url} external>
+                {l.label}
+              </Link>
+            ))}
+          </div>
+        </div>
+      </header>
+      <Section title="Releases">
+        {artist.releases.length || loose.length ? null : (
+          <EmptyState compact title="Nothing released yet" description="This artist has not published any music so far." />
+        )}
+        {artist.releases.length ? (
+          <ul className="grid t-stagger">
+            {artist.releases.map((r, i) => (
+              <ReleaseTile key={r.id} release={r} index={i} />
+            ))}
+          </ul>
+        ) : null}
+      </Section>
+      {loose.length ? (
+        <Section title="Tracks">
+          <TrackList tracks={loose} />
+        </Section>
+      ) : null}
+    </div>
+  )
+}
+
+export function ArtistPublic() {
+  const { slug = '' } = useParams()
+  const q = useQuery(`artist:${slug}`, (signal) => api.artistPage(slug, signal))
+  return <QueryView query={q}>{(artist) => <ArtistView artist={artist} />}</QueryView>
+}
+
+function ReleaseView({ release }: { release: Release }) {
+  useTitle(`${release.title} by ${release.artist.name}`)
+  const player = usePlayer()
+  const total = release.tracks.reduce((a, t) => a + t.durationMs, 0)
+  return (
+    <div className="page">
+      <header className="hero">
+        {release.artworkUrl ? <img className="hero-art" src={release.artworkUrl} alt={`Cover of ${release.title}`} /> : <div className="hero-art art-fallback" aria-hidden="true" />}
+        <div className="stack tight">
+          <span className="eyebrow">{KIND[release.kind]}</span>
+          <h1>{release.title}</h1>
+          <div>
+            <Link to={`/artists/${release.artist.slug}`}>{release.artist.name}</Link>
+          </div>
+          <span className="muted">
+            {[release.releaseDate ? formatDate(release.releaseDate) : null, `${release.tracks.length} ${release.tracks.length === 1 ? 'track' : 'tracks'}`, formatDuration(total)]
+              .filter(Boolean)
+              .join(' · ')}
+          </span>
+          <div className="row">
+            {release.tracks.length ? <Button label="Play" variant="primary" onClick={() => void player.playQueue(release.tracks, 0)} /> : null}
+            {release.tracks.length ? <Button label="Add to queue" onClick={() => player.enqueue(release.tracks)} /> : null}
+          </div>
+        </div>
+      </header>
+      {release.tracks.length ? (
+        <TrackList tracks={release.tracks} />
+      ) : (
+        <EmptyState compact title="No tracks available" description="The tracks on this release are not available right now." />
+      )}
+      <p className="muted" style={{ fontSize: 14 }}>
+        Is something here yours and posted without permission? <Link to={`/legal/copyright?release=${release.id}`}>Report it</Link>.
+      </p>
+    </div>
+  )
+}
+
+export function ReleasePublic() {
+  const { id = '' } = useParams()
+  const q = useQuery(`release:${id}`, (signal) => api.release(id, signal))
+  return <QueryView query={q}>{(release) => <ReleaseView release={release} />}</QueryView>
+}

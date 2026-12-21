@@ -1,0 +1,4 @@
+# Filled-in copies hold credentials: never commit them.
+failover/failover.env
+backup/backup.env
+bristol/.env

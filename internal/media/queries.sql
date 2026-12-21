@@ -1,0 +1,160 @@
+-- Queries owned by internal/media: upload state on tracks, artwork keys, and
+-- play sessions.
+
+-- name: LockTrackForArtist :one
+SELECT id, artist_id, status, original_key
+FROM tracks
+WHERE id = $1 AND artist_id = $2 AND deleted_at IS NULL
+FOR UPDATE;
+
+-- name: GetTrackStatusForArtist :one
+SELECT id, status FROM tracks WHERE id = $1 AND artist_id = $2 AND deleted_at IS NULL;
+
+-- name: MarkTrackProcessing :exec
+UPDATE tracks SET status = 'processing', original_key = $2 WHERE id = $1;
+
+-- name: GetTrackForConversion :one
+SELECT id, artist_id, status, original_key, deleted_at FROM tracks WHERE id = $1;
+
+-- Only a track still in 'processing' and not withdrawn can go live, so a
+-- takedown or withdrawal that happened while it was converting is never
+-- overwritten.
+-- name: MarkTrackLive :execrows
+UPDATE tracks
+SET status = 'live', hls_prefix = $2, preview_key = $3, enc_key = $4, duration_ms = $5,
+    published_at = COALESCE(published_at, sqlc.arg(now)::timestamptz)
+WHERE id = $1 AND status = 'processing' AND deleted_at IS NULL;
+
+-- name: MarkTrackFailed :execrows
+UPDATE tracks SET status = 'failed' WHERE id = $1 AND status = 'processing';
+
+-- name: GetTrackView :one
+SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
+       a.id AS artist_id, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
+       r.artwork_key AS release_artwork_key
+FROM tracks t
+JOIN artists a ON a.id = t.artist_id
+LEFT JOIN releases r ON r.id = t.release_id
+WHERE t.id = $1;
+
+-- name: LockReleaseForArtist :one
+SELECT id, artwork_key FROM releases WHERE id = $1 AND artist_id = $2 AND deleted_at IS NULL FOR UPDATE;
+
+-- name: SetReleaseArtwork :exec
+UPDATE releases SET artwork_key = $2 WHERE id = $1;
+
+-- name: LockArtist :one
+SELECT id, image_key FROM artists WHERE id = $1 FOR UPDATE;
+
+-- name: SetArtistImage :exec
+UPDATE artists SET image_key = $2 WHERE id = $1;
+
+-- name: GetPlayableTrack :one
+-- Playable: live, not withdrawn, converted, and the artist is not suspended.
+SELECT t.id, t.artist_id, t.hls_prefix, t.duration_ms
+FROM tracks t
+JOIN artists a ON a.id = t.artist_id
+WHERE t.id = $1 AND t.status = 'live' AND t.deleted_at IS NULL AND t.hls_prefix IS NOT NULL
+  AND a.suspended_at IS NULL;
+
+-- A session is live while it has not been ended (ended_at IS NULL) and has
+-- had a heartbeat (or was started) after the cutoff.
+-- name: CountLiveSessions :one
+SELECT count(*) FROM play_sessions
+WHERE user_id = $1 AND ended_at IS NULL AND last_heartbeat_at > sqlc.arg(cutoff)::timestamptz;
+
+-- name: CountNewerLiveSessions :one
+SELECT count(*) FROM play_sessions p
+WHERE p.user_id = $1 AND p.ended_at IS NULL
+  AND p.last_heartbeat_at > sqlc.arg(cutoff)::timestamptz
+  AND (p.started_at, p.id) > (sqlc.arg(started_at)::timestamptz, sqlc.arg(id)::uuid);
+
+-- name: InsertPlaySession :one
+INSERT INTO play_sessions (user_id, track_id, artist_id, started_at, last_heartbeat_at, device, ip_hash)
+VALUES ($1, $2, $3, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz, $4, $5)
+RETURNING id;
+
+-- name: LockPlaySession :one
+SELECT p.id, p.user_id, p.track_id, p.started_at, p.last_heartbeat_at, p.ended_at, p.seconds_listened,
+       p.credited_seconds, t.duration_ms,
+       (t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL)::boolean AS playable
+FROM play_sessions p
+JOIN tracks t ON t.id = p.track_id
+JOIN artists a ON a.id = t.artist_id
+WHERE p.id = $1
+FOR UPDATE OF p;
+
+-- name: UpdatePlaySession :exec
+UPDATE play_sessions
+SET last_heartbeat_at = $2, seconds_listened = $3, credited_seconds = $4
+WHERE id = $1;
+
+-- Ending a session records when, and its final totals. last_heartbeat_at is
+-- left alone: it only ever means the time of the last heartbeat.
+-- name: EndPlaySession :exec
+UPDATE play_sessions
+SET ended_at = sqlc.arg(ended_at)::timestamptz, seconds_listened = $2, credited_seconds = $3
+WHERE id = $1 AND ended_at IS NULL;
+
+-- Sessions the player never ended (tab closed, connection lost) are closed
+-- at their last heartbeat once they have been silent for a long time.
+-- name: CloseAbandonedSessions :execrows
+UPDATE play_sessions SET ended_at = last_heartbeat_at
+WHERE ended_at IS NULL AND last_heartbeat_at < sqlc.arg(cutoff)::timestamptz;
+
+-- Counted plays (30 seconds or more) of one track by one member that started
+-- earlier on the same UTC day.
+-- name: CountEarlierPlaysOfTrack :one
+SELECT count(*) FROM play_sessions p
+WHERE p.user_id = $1 AND p.track_id = $2
+  AND p.started_at >= sqlc.arg(day_start)::timestamptz AND p.started_at < sqlc.arg(day_end)::timestamptz
+  AND p.seconds_listened >= sqlc.arg(min_seconds)::int
+  AND (p.started_at, p.id) < (sqlc.arg(started_at)::timestamptz, sqlc.arg(id)::uuid);
+
+-- name: SumOtherCreditedSeconds :one
+SELECT COALESCE(sum(credited_seconds), 0)::bigint FROM play_sessions
+WHERE user_id = $1 AND id <> $2
+  AND started_at >= sqlc.arg(day_start)::timestamptz AND started_at < sqlc.arg(day_end)::timestamptz;
+
+-- name: ReleaseOwnedByArtist :one
+SELECT EXISTS (SELECT 1 FROM releases WHERE id = $1 AND artist_id = $2 AND deleted_at IS NULL);
+
+-- Serialises the play-session accounting of one member, so two requests
+-- cannot both pass the simultaneous-session check or both claim the last of
+-- the daily allowance.
+-- name: LockMemberListening :exec
+SELECT pg_advisory_xact_lock(hashtextextended('media.listening:' || sqlc.arg(user_id)::uuid::text, 0));
+
+-- Stream cleanup ---------------------------------------------------------------
+-- A track that is withdrawn or taken down must not keep playable objects.
+-- hls_prefix doubles as "stream objects exist": the purge clears it.
+
+-- name: LockTrackForPurge :one
+SELECT id, (status = 'taken_down' OR deleted_at IS NOT NULL)::boolean AS unplayable
+FROM tracks WHERE id = $1 FOR UPDATE;
+
+-- name: ClearTrackStreams :exec
+UPDATE tracks SET hls_prefix = NULL, preview_key = NULL, enc_key = NULL WHERE id = $1;
+
+-- name: ListTracksToPurge :many
+SELECT id FROM tracks
+WHERE (status = 'taken_down' OR deleted_at IS NOT NULL)
+  AND (hls_prefix IS NOT NULL OR preview_key IS NOT NULL)
+ORDER BY id LIMIT $1;
+
+-- A track that is 'live' again after its streams were purged (a reversed
+-- takedown) has to be converted again from the private master.
+-- name: ListTracksToReconvert :many
+SELECT id FROM tracks
+WHERE status = 'live' AND deleted_at IS NULL AND hls_prefix IS NULL AND original_key IS NOT NULL
+ORDER BY id LIMIT $1;
+
+-- name: MarkTrackForReconversion :execrows
+UPDATE tracks SET status = 'processing'
+WHERE id = $1 AND status IN ('live', 'failed') AND deleted_at IS NULL AND hls_prefix IS NULL
+  AND original_key IS NOT NULL;
+
+-- name: LockProcessingTrack :one
+SELECT id FROM tracks
+WHERE id = $1 AND status = 'processing' AND deleted_at IS NULL AND original_key IS NOT NULL
+FOR UPDATE;

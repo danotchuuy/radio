@@ -1,0 +1,28 @@
+/*
+ * Motion, in the copy-in style of transitions.dev: a few named CSS transitions and no
+ * dependency. Every one is short, eases out, animates only opacity and transform, and is
+ * switched off for people who ask for reduced motion.
+ */
+:root {
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --t-fast: 150ms;
+  --t-med: 240ms;
+}
+
+/* Page change: fade up. */
+.t-page { animation: t-fade-up var(--t-med) var(--ease-out) both; }
+/* Player strip entering from the bottom edge. */
+.t-rise { animation: t-rise 320ms var(--ease-out) both; }
+/* Popovers (the queue): scale in from the corner they belong to. */
+.t-pop { animation: t-pop var(--t-fast) var(--ease-out) both; transform-origin: bottom right; }
+/* Lists whose items arrive one after another: set --i on each item. */
+.t-stagger > * { animation: t-fade-up var(--t-med) var(--ease-out) both; animation-delay: calc(min(var(--i, 0), 12) * 30ms); }
+
+@keyframes t-fade-up { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes t-rise { from { opacity: 0; transform: translateY(100%); } to { opacity: 1; transform: none; } }
+@keyframes t-pop { from { opacity: 0; transform: scale(0.96) translateY(4px); } to { opacity: 1; transform: none; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .t-page, .t-rise, .t-pop, .t-stagger > * { animation: none; }
+  *, *::before, *::after { transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}

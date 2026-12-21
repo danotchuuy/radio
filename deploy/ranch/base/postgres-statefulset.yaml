@@ -1,0 +1,134 @@
+# PostgreSQL 17 as a streaming standby of Bristol. Promotion is done by
+# deploy/failover/failover-to-ranch.sh (SELECT pg_promote()), never by a
+# manifest change, so Argo CD has nothing to fight over.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: radio-postgres
+  labels:
+    app.kubernetes.io/name: radio-postgres
+spec:
+  serviceName: radio-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: radio-postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: radio-postgres
+    spec:
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        fsGroupChangePolicy: OnRootMismatch
+      initContainers:
+        - name: write-hba
+          image: postgres:17
+          command: ["bash", "/scripts/write-hba.sh"]
+          envFrom:
+            - configMapRef:
+                name: radio-postgres-upstream
+          volumeMounts:
+            - { name: scripts, mountPath: /scripts, readOnly: true }
+            - { name: hba, mountPath: /etc/postgresql-hba }
+        - name: bootstrap-replica
+          image: postgres:17
+          command: ["bash", "/scripts/bootstrap-replica.sh"]
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            - name: REPLICATION_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: radio-postgres, key: REPLICATION_PASSWORD }
+          envFrom:
+            - configMapRef:
+                name: radio-postgres-upstream
+          volumeMounts:
+            - { name: scripts, mountPath: /scripts, readOnly: true }
+            - { name: data, mountPath: /var/lib/postgresql/data }
+      containers:
+        - name: postgres
+          image: postgres:17
+          args:
+            - -c
+            - hba_file=/etc/postgresql-hba/pg_hba.conf
+            - -c
+            - listen_addresses=*
+            - -c
+            - password_encryption=scram-sha-256
+            - -c
+            - wal_level=replica
+            - -c
+            - max_wal_senders=10
+            - -c
+            - max_replication_slots=10
+            - -c
+            - hot_standby=on
+            - -c
+            - hot_standby_feedback=on
+            - -c
+            - wal_compression=on
+            - -c
+            - wal_log_hints=on
+            - -c
+            - wal_keep_size=$(WAL_KEEP_SIZE)
+            - -c
+            - max_slot_wal_keep_size=$(MAX_SLOT_WAL_KEEP_SIZE)
+            - -c
+            - shared_buffers=$(SHARED_BUFFERS)
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            - name: POSTGRES_USER
+              value: radio
+            - name: POSTGRES_DB
+              value: radio
+            # Only read if the data directory were ever initialised empty,
+            # which the init container prevents; kept so tools inside the pod
+            # can authenticate.
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: radio-postgres, key: POSTGRES_PASSWORD }
+          envFrom:
+            - configMapRef:
+                name: radio-postgres-upstream
+          ports:
+            - { name: postgres, containerPort: 5432 }
+          startupProbe:
+            exec: { command: ["pg_isready", "-q", "-U", "radio", "-d", "radio"] }
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            exec: { command: ["pg_isready", "-q", "-U", "radio", "-d", "radio"] }
+            periodSeconds: 10
+          livenessProbe:
+            exec: { command: ["pg_isready", "-q", "-U", "radio", "-d", "radio"] }
+            periodSeconds: 30
+            failureThreshold: 6
+          resources:
+            requests: { cpu: 100m, memory: 512Mi }
+            limits: { memory: 2Gi }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/postgresql/data }
+            - { name: hba, mountPath: /etc/postgresql-hba, readOnly: true }
+            - { name: shm, mountPath: /dev/shm }
+      volumes:
+        - name: scripts
+          configMap:
+            name: radio-postgres-scripts
+        - name: hba
+          emptyDir: {}
+        - name: shm
+          emptyDir: { medium: Memory, sizeLimit: 256Mi }
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        # storageClassName: local-path   # k3s default; set explicitly if the cluster has several
+        resources:
+          requests:
+            storage: 20Gi

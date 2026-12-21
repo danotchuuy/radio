@@ -1,0 +1,182 @@
+// Fixture data for the mock back end. Shapes follow src/api/types.ts (docs/api.md).
+import { randomUUID } from 'node:crypto'
+import type * as T from '../src/api/types.ts'
+import { STREAM_MS } from './media.ts'
+
+const now = Date.now()
+const iso = (offsetDays = 0) => new Date(now + offsetDays * 86_400_000).toISOString()
+export const month = (delta: number) => {
+  const d = new Date()
+  const m = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + delta, 1))
+  return `${m.getUTCFullYear()}-${String(m.getUTCMonth() + 1).padStart(2, '0')}`
+}
+
+export const site: T.Site = {
+  name: 'Demo Listening Room',
+  tagline: 'Your membership pays the artists you play',
+  baseUrl: 'http://localhost:5173',
+  supportEmail: 'support@mock.test',
+  copyrightEmail: 'copyright@mock.test',
+  legalEntityName: 'Demo Music Operator LLC',
+  accentColor: '#3b6fd4',
+  logoUrl: '',
+  iconUrl: '/mock-media/art/site-icon.svg',
+  mediaBaseUrl: '/mock-media',
+  termsVersion: '0.1-draft',
+  signInMethods: ['email', 'google', 'discord'],
+  minimumAge: 13,
+  membershipPriceCents: 500,
+  currency: 'USD',
+}
+
+export type MockUser = Omit<T.User, 'freshUntil'> & { identities: T.Identity[] }
+
+export const membership = (status: T.Membership['status'], active: boolean): T.Membership => ({ status, active, currentPeriodEnd: iso(18), cancelAtPeriodEnd: false })
+
+export const artists: T.ArtistCard[] = [
+  { id: 'a1000000-0000-4000-8000-000000000001', slug: 'harbour-lights', name: 'Harbour Lights', imageUrl: '/mock-media/art/harbour-lights.svg' },
+  { id: 'a1000000-0000-4000-8000-000000000002', slug: 'ines-moreau', name: 'Inès Moreau', imageUrl: '/mock-media/art/ines-moreau.svg' },
+  { id: 'a1000000-0000-4000-8000-000000000003', slug: 'the-quiet-tens', name: 'The Quiet Tens', imageUrl: null },
+]
+
+export const users: MockUser[] = [
+  { id: 'u1000000-0000-4000-8000-000000000001', email: 'member@mock.test', displayName: 'Morgan Member', isAdmin: false, artistId: null, membership: membership('active', true), identities: [{ provider: 'email', linkedAt: iso(-200) }, { provider: 'google', linkedAt: iso(-90) }] },
+  { id: 'u1000000-0000-4000-8000-000000000002', email: 'artist@mock.test', displayName: 'Harbour Lights', isAdmin: false, artistId: artists[0]!.id, membership: membership('active', true), identities: [{ provider: 'email', linkedAt: iso(-300) }] },
+  { id: 'u1000000-0000-4000-8000-000000000003', email: 'admin@mock.test', displayName: 'Ada Admin', isAdmin: true, artistId: null, membership: null, identities: [{ provider: 'email', linkedAt: iso(-400) }] },
+  { id: 'u1000000-0000-4000-8000-000000000004', email: 'pastdue@mock.test', displayName: 'Pat Pastdue', isAdmin: false, artistId: null, membership: membership('past_due', false), identities: [{ provider: 'email', linkedAt: iso(-100) }] },
+  { id: 'u1000000-0000-4000-8000-000000000005', email: 'visitor@mock.test', displayName: 'Vic Visitor', isAdmin: false, artistId: null, membership: null, identities: [{ provider: 'email', linkedAt: iso(-10) }] },
+]
+
+export const profiles = new Map<string, T.ArtistProfile>(
+  artists.map((a, i) => [
+    a.id,
+    {
+      ...a,
+      bio: ['Four friends, two guitars and a drum machine found in a skip.\nRecorded in a boat shed.', 'Songs in two languages, mostly about weather.', 'Slow instrumental music for long drives.'][i]!,
+      links: i === 0 ? [{ label: 'Website', url: 'https://harbour-lights.mock.test' }] : [],
+      termsAcceptedAt: iso(-300),
+      stripeConnected: i !== 0,
+      payoutsEnabled: i !== 0,
+      payoutsPaused: false,
+    },
+  ]),
+)
+
+let trackSeq = 0
+export const mkTrack = (artist: T.ArtistCard, releaseId: string | null, title: string, position: number, status: T.TrackStatus = 'live'): T.Track => {
+  const id = `t1000000-0000-4000-8000-${String(++trackSeq).padStart(12, '0')}`
+  return {
+    id,
+    artist,
+    releaseId,
+    title,
+    position,
+    durationMs: status === 'live' || status === 'taken_down' ? STREAM_MS : 0,
+    credits: position === 1 ? [{ role: 'Written by', name: artist.name }] : [],
+    status,
+    previewUrl: status === 'live' ? `/mock-media/previews/${id}.wav` : null,
+    artworkUrl: releaseId ? `/mock-media/art/${releaseId}.svg` : artist.imageUrl,
+  }
+}
+
+export type MockRelease = Omit<T.Release, 'tracks'>
+export const releases: MockRelease[] = []
+export const tracks: T.Track[] = []
+
+const mkRelease = (artist: T.ArtistCard, n: number, title: string, kind: T.ReleaseKind, date: string, titles: (string | [string, T.TrackStatus])[]) => {
+  const id = `r1000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+  releases.push({ id, artist, title, kind, artworkUrl: `/mock-media/art/${id}.svg`, releaseDate: date })
+  titles.forEach((t, i) => tracks.push(typeof t === 'string' ? mkTrack(artist, id, t, i + 1) : mkTrack(artist, id, t[0], i + 1, t[1])))
+}
+
+mkRelease(artists[0]!, 1, 'Low Tide Radio', 'album', '2026-10-02', ['Slipway', 'Low Tide Radio', 'Salt on the Dial', 'Night Ferry', ['Unfinished Demo', 'pending_upload'], ['Borrowed Chorus', 'taken_down']])
+mkRelease(artists[0]!, 2, 'Harbour Lights EP', 'ep', '2025-05-17', ['Lamp Room', 'Breakwater', 'Signal Flags'])
+mkRelease(artists[1]!, 3, 'Pluie Fine', 'album', '2026-11-20', ['Pluie Fine', 'Small Hours', 'Le Vent Tourne', 'Umbrella Song'])
+mkRelease(artists[1]!, 4, 'Orage', 'single', '2026-08-01', ['Orage'])
+mkRelease(artists[2]!, 5, 'Mile Markers', 'album', '2026-06-09', ['Mile 1', 'Mile 40', 'Mile 212', 'Last Exit'])
+tracks.push(mkTrack(artists[0]!, null, 'Shed Session (live)', 1))
+
+export const releaseWithTracks = (r: MockRelease, all: boolean): T.Release => ({
+  ...r,
+  tracks: tracks.filter((t) => t.releaseId === r.id && (all || t.status === 'live')).sort((a, b) => a.position - b.position),
+})
+
+export const memberMonth = (m: string, user: MockUser | null): T.MemberMonth => {
+  const closed = m < month(0)
+  const charged = !!user?.membership && user.membership.status !== 'incomplete'
+  if (!charged) return { month: m, closed, feeCents: 0, processingCents: 0, siteShareCents: 0, distributedCents: 0, artists: [] }
+  return {
+    month: m,
+    closed,
+    feeCents: 500,
+    processingCents: 45,
+    siteShareCents: 68,
+    distributedCents: 387,
+    artists:
+      m === month(-2)
+        ? []
+        : [
+            { artist: artists[0]!, seconds: 6 * 3600, amountCents: 218 },
+            { artist: artists[1]!, seconds: 3 * 3600 + 1200, amountCents: 121 },
+            { artist: artists[2]!, seconds: 4020, amountCents: 48 },
+          ],
+  }
+}
+
+export const dashboard = (m: string, artistId: string): T.ArtistDashboard => {
+  const own = tracks.filter((t) => t.artist.id === artistId && t.status === 'live')
+  const closed = m < month(0)
+  return {
+    month: m,
+    closed,
+    plays: 1284,
+    listeners: 61,
+    seconds: 262_800,
+    earnedCents: closed ? 14_230 : 9870,
+    heldCents: 640,
+    balanceCents: closed ? 0 : 9870,
+    tracks: own.map((t, i) => ({ trackId: t.id, title: t.title, plays: 410 - i * 47, seconds: (410 - i * 47) * 205 })),
+    history: [-6, -5, -4, -3, -2, -1, 0].map((d, i) => ({ month: month(d), earnedCents: [3120, 5480, 7910, 9040, 12_660, 14_230, 9870][i]!, listeners: [14, 22, 31, 38, 52, 58, 61][i]! })),
+  }
+}
+
+export const payouts: T.Payout[] = [
+  { id: randomUUID(), month: month(-1), amountCents: 14_230, status: 'pending', paidAt: null },
+  { id: randomUUID(), month: month(-2), amountCents: 12_660, status: 'paid', paidAt: iso(-25) },
+  { id: randomUUID(), month: month(-3), amountCents: 9040, status: 'paid', paidAt: iso(-56) },
+  { id: randomUUID(), month: month(-4), amountCents: 7910, status: 'failed', paidAt: null },
+]
+
+const takenDown = tracks.find((t) => t.status === 'taken_down')!
+export const takedowns: T.Takedown[] = [
+  { id: randomUUID(), track: takenDown, claimantName: 'Rights Holder Ltd', noticeText: 'The chorus of this track reproduces our recording “Original Chorus” (1998) without a licence. We own the master and the composition.\n\n1 Sample Street, Sample Town. +1 555 0100.', receivedAt: iso(-6), status: 'removed', actionNote: 'Notice complete and specific; track removed.', counterNotice: null },
+  { id: randomUUID(), track: tracks.find((t) => t.title === 'Orage')!, claimantName: 'J. Claimant', noticeText: 'I wrote the lyrics to this song in 2019 and did not give permission for this recording.\n\n22 Sample Road. +1 555 0101.', receivedAt: iso(-1), status: 'received', actionNote: '', counterNotice: null },
+  { id: randomUUID(), track: tracks.find((t) => t.title === 'Mile 40')!, claimantName: 'Somebody Else', noticeText: 'This sounds like my song.', receivedAt: iso(-30), status: 'rejected', actionNote: 'Notice did not identify the work or the claimant’s rights.', counterNotice: null },
+]
+
+export const flags: T.FraudFlag[] = [
+  { id: randomUUID(), month: month(-1), userId: users[4]!.id, artist: artists[2]!, reason: 'single_artist_round_the_clock', details: { hoursPerDay: 23.4, days: 27 }, status: 'open', createdAt: iso(-3) },
+  { id: randomUUID(), month: month(-1), userId: null, artist: artists[1]!, reason: 'income_from_few_new_accounts', details: { accounts: 4, shareOfIncome: 0.81 }, status: 'open', createdAt: iso(-3) },
+  { id: randomUUID(), month: month(-2), userId: users[0]!.id, artist: artists[0]!, reason: 'many_accounts_one_address', details: { accounts: 6 }, status: 'cleared', createdAt: iso(-34) },
+]
+
+export const months: T.AdminMonth[] = [
+  { month: month(0), closedAt: null, summary: null },
+  { month: month(-1), closedAt: null, summary: { members: 97, heldCents: 640 } },
+  { month: month(-2), closedAt: iso(-25), summary: { members: 94, distributedCents: 36_378, siteShareCents: 6392, transfers: 11, carriedForward: 3 } },
+  { month: month(-3), closedAt: iso(-56), summary: { members: 88, distributedCents: 34_056, siteShareCents: 5984, transfers: 10, carriedForward: 4 } },
+]
+
+export const audit: T.AuditEntry[] = [
+  { id: 4, actor: 'Ada Admin', actorUserId: users[2]!.id, action: 'takedown.remove', subjectType: 'track', subjectId: takenDown.id, details: { note: 'Notice complete and specific; track removed.' }, createdAt: iso(-6) },
+  { id: 3, actor: 'system', actorUserId: null, action: 'payout.run', subjectType: 'month', subjectId: month(-2), details: { transfers: 11 }, createdAt: iso(-25) },
+  { id: 2, actor: 'Ada Admin', actorUserId: users[2]!.id, action: 'flag.clear', subjectType: 'fraud_flag', subjectId: flags[2]!.id, details: {}, createdAt: iso(-30) },
+  { id: 1, actor: 'system', actorUserId: null, action: 'payout.run', subjectType: 'month', subjectId: month(-3), details: { transfers: 10 }, createdAt: iso(-56) },
+]
+
+export const adminPayouts: T.AdminPayout[] = [
+  { id: randomUUID(), month: month(-1), amountCents: 14_230, status: 'pending', paidAt: null, artist: artists[0]!, needsReview: true, failureReason: null, stripeTransferId: null, createdAt: iso(-2) },
+  { id: randomUUID(), month: month(-1), amountCents: 8120, status: 'pending', paidAt: null, artist: artists[1]!, needsReview: false, failureReason: null, stripeTransferId: null, createdAt: iso(0) },
+  { id: randomUUID(), month: month(-2), amountCents: 12_660, status: 'paid', paidAt: iso(-25), artist: artists[0]!, needsReview: false, failureReason: null, stripeTransferId: 'tr_mock_0001', createdAt: iso(-25) },
+  { id: randomUUID(), month: month(-2), amountCents: 2310, status: 'failed', paidAt: null, artist: artists[2]!, needsReview: false, failureReason: 'The payout account is restricted.', stripeTransferId: null, createdAt: iso(-25) },
+]

@@ -1,0 +1,28 @@
+# Edge Worker in front of the media bucket. Nothing here is a secret: the
+# token key is a public key. Fill in the placeholders per deployment (or pass
+# them with `wrangler deploy --var` / an untracked environment file); no real
+# account ids, bucket names or hostnames are committed.
+name = "radio-edge"
+main = "src/index.ts"
+compatibility_date = "2026-06-01"
+workers_dev = false
+
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "replace-with-r2-bucket"   # placeholder: the application's R2_BUCKET
+
+[vars]
+# Ed25519 public key that verifies playback tokens, standard base64 (32 bytes).
+# The application prints it from media.Module.PublicKeyBase64().
+TOKEN_PUBLIC_KEY = ""
+# Must equal the application's PUBLIC_BASE_URL (the token's `iss` claim).
+TOKEN_ISSUER = ""
+# The one origin allowed to make cross-origin requests: the site itself,
+# e.g. the scheme and host of PUBLIC_BASE_URL, with no trailing slash.
+SITE_ORIGIN = ""
+# Length of an HLS segment in seconds (the application converts at 6).
+SEGMENT_SECONDS = "6"
+# Per-session segment rate limit: a session may fetch RATE_BURST segments at
+# once, then RATE_SPEED times real time. See src/ratelimit.ts.
+RATE_BURST = "30"
+RATE_SPEED = "2"

@@ -1,0 +1,203 @@
+// Package config loads every runtime setting from the environment.
+//
+// The site's name and branding are configuration, not code: nothing outside
+// this package may contain the site name as a literal.
+package config
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Config struct {
+	// Process
+	Mode       string // web, worker or all (overridden by the -mode flag)
+	ListenAddr string
+	SiteActive bool // only the active site runs payouts and upload conversion
+	DevMode    bool // relaxes cookie Secure flag, enables fakes when keys are absent
+
+	DatabaseURL string
+
+	// ClientIPHeader names the header a trusted proxy sets with the visitor's
+	// address (CF-Connecting-IP behind a Cloudflare tunnel). Empty: use the
+	// connection's remote address. Set it only when every request arrives
+	// through that proxy, since a direct client could otherwise forge it.
+	ClientIPHeader string
+
+	// Branding (served to the front end at load time, never baked into the build)
+	SiteName         string
+	SiteTagline      string
+	PublicBaseURL    string
+	SupportEmail     string
+	CopyrightEmail   string
+	LegalEntityName  string
+	BrandAssetsDir   string
+	BrandAccentColor string
+
+	// Stripe
+	StripeSecretKey     string
+	StripeWebhookSecret string
+	StripePriceID       string // the monthly membership price
+
+	// Economics (open questions in the design, so all are settings)
+	SiteShareBPS     int64 // site's share of the post-processing amount, basis points
+	PayoutMinCents   int64
+	PayoutDayOfMonth int
+	GracePeriod      time.Duration
+	TermsVersion     string
+	UploadsPerDay    int
+	AbuseRulesFile   string // private thresholds, kept outside the repository
+
+	// Storage (Cloudflare R2 through the S3 protocol)
+	R2Endpoint        string
+	R2AccessKeyID     string
+	R2SecretAccessKey string
+	R2Bucket          string // one bucket; prefixes: originals/, hls/, previews/, art/
+	MediaBaseURL      string // public URL of the edge Worker in front of the bucket
+	FFmpegPath        string
+
+	// Playback tokens: Ed25519, signed here, verified by the edge Worker
+	TokenSigningKey string // base64 Ed25519 seed (32 bytes)
+	TokenTTL        time.Duration
+	IPHashSalt      string
+
+	// Sign-in: emailed one-time links always; Google and Discord only when
+	// both their client id and secret are set. No passwords are stored.
+	SessionTTL          time.Duration // how long a session lasts without use
+	SignInLinkTTL       time.Duration
+	FreshConfirmWindow  time.Duration // how long an email-link confirmation unlocks destructive actions
+	GoogleClientID      string
+	GoogleClientSecret  string
+	DiscordClientID     string
+	DiscordClientSecret string
+
+	// Email through Amazon SES. With no SES credentials, DevMode logs the
+	// message instead of sending it; outside DevMode sending fails.
+	SESRegion          string
+	SESAccessKeyID     string
+	SESSecretAccessKey string
+	EmailFrom          string
+	SESTopicARN        string // SNS topic allowed to post bounce/complaint notifications
+}
+
+func (c *Config) GoogleEnabled() bool  { return c.GoogleClientID != "" && c.GoogleClientSecret != "" }
+func (c *Config) DiscordEnabled() bool { return c.DiscordClientID != "" && c.DiscordClientSecret != "" }
+
+// SignInMethods lists the configured methods, email first.
+func (c *Config) SignInMethods() []string {
+	m := []string{"email"}
+	if c.GoogleEnabled() {
+		m = append(m, "google")
+	}
+	if c.DiscordEnabled() {
+		m = append(m, "discord")
+	}
+	return m
+}
+
+func Load() (*Config, error) {
+	c := &Config{
+		Mode:        env("MODE", "all"),
+		ListenAddr:  env("LISTEN_ADDR", ":8080"),
+		SiteActive:  envBool("SITE_ACTIVE", true),
+		DevMode:     envBool("DEV_MODE", false),
+		DatabaseURL: env("DATABASE_URL", ""),
+
+		ClientIPHeader: env("CLIENT_IP_HEADER", ""),
+
+		SiteName:         env("SITE_NAME", ""),
+		SiteTagline:      env("SITE_TAGLINE", ""),
+		PublicBaseURL:    strings.TrimRight(env("PUBLIC_BASE_URL", "http://localhost:8080"), "/"),
+		SupportEmail:     env("SUPPORT_EMAIL", ""),
+		CopyrightEmail:   env("COPYRIGHT_EMAIL", ""),
+		LegalEntityName:  env("LEGAL_ENTITY_NAME", ""),
+		BrandAssetsDir:   env("BRAND_ASSETS_DIR", ""),
+		BrandAccentColor: env("BRAND_ACCENT_COLOR", "#3b6fd4"),
+
+		StripeSecretKey:     env("STRIPE_SECRET_KEY", ""),
+		StripeWebhookSecret: env("STRIPE_WEBHOOK_SECRET", ""),
+		StripePriceID:       env("STRIPE_PRICE_ID", ""),
+
+		SiteShareBPS:     envInt("SITE_SHARE_BPS", 1500),
+		PayoutMinCents:   envInt("PAYOUT_MIN_CENTS", 1000),
+		PayoutDayOfMonth: int(envInt("PAYOUT_DAY_OF_MONTH", 5)),
+		GracePeriod:      envDur("GRACE_PERIOD", 72*time.Hour),
+		TermsVersion:     env("TERMS_VERSION", "1"),
+		UploadsPerDay:    int(envInt("UPLOADS_PER_DAY", 10)),
+		AbuseRulesFile:   env("ABUSE_RULES_FILE", ""),
+
+		R2Endpoint:        env("R2_ENDPOINT", ""),
+		R2AccessKeyID:     env("R2_ACCESS_KEY_ID", ""),
+		R2SecretAccessKey: env("R2_SECRET_ACCESS_KEY", ""),
+		R2Bucket:          env("R2_BUCKET", ""),
+		MediaBaseURL:      strings.TrimRight(env("MEDIA_BASE_URL", ""), "/"),
+		FFmpegPath:        env("FFMPEG_PATH", "ffmpeg"),
+
+		TokenSigningKey: env("TOKEN_SIGNING_KEY", ""),
+		TokenTTL:        envDur("TOKEN_TTL", 20*time.Minute),
+		IPHashSalt:      env("IP_HASH_SALT", ""),
+
+		SessionTTL:          envDur("SESSION_TTL", 30*24*time.Hour),
+		SignInLinkTTL:       envDur("SIGN_IN_LINK_TTL", 15*time.Minute),
+		FreshConfirmWindow:  envDur("FRESH_CONFIRM_WINDOW", 10*time.Minute),
+		GoogleClientID:      env("GOOGLE_CLIENT_ID", ""),
+		GoogleClientSecret:  env("GOOGLE_CLIENT_SECRET", ""),
+		DiscordClientID:     env("DISCORD_CLIENT_ID", ""),
+		DiscordClientSecret: env("DISCORD_CLIENT_SECRET", ""),
+
+		SESRegion:          env("SES_REGION", ""),
+		SESAccessKeyID:     env("SES_ACCESS_KEY_ID", ""),
+		SESSecretAccessKey: env("SES_SECRET_ACCESS_KEY", ""),
+		EmailFrom:          env("EMAIL_FROM", ""),
+		SESTopicARN:        env("SES_TOPIC_ARN", ""),
+	}
+	if c.DatabaseURL == "" {
+		return nil, fmt.Errorf("DATABASE_URL is required")
+	}
+	if c.SiteName == "" {
+		return nil, fmt.Errorf("SITE_NAME is required")
+	}
+	switch c.Mode {
+	case "web", "worker", "all":
+	default:
+		return nil, fmt.Errorf("MODE must be web, worker or all, got %q", c.Mode)
+	}
+	return c, nil
+}
+
+func (c *Config) RunsWeb() bool    { return c.Mode == "web" || c.Mode == "all" }
+func (c *Config) RunsWorker() bool { return c.Mode == "worker" || c.Mode == "all" }
+
+func env(k, def string) string {
+	if v, ok := os.LookupEnv(k); ok && v != "" {
+		return v
+	}
+	return def
+}
+
+func envBool(k string, def bool) bool {
+	v, err := strconv.ParseBool(os.Getenv(k))
+	if err != nil {
+		return def
+	}
+	return v
+}
+
+func envInt(k string, def int64) int64 {
+	v, err := strconv.ParseInt(os.Getenv(k), 10, 64)
+	if err != nil {
+		return def
+	}
+	return v
+}
+
+func envDur(k string, def time.Duration) time.Duration {
+	v, err := time.ParseDuration(os.Getenv(k))
+	if err != nil {
+		return def
+	}
+	return v
+}

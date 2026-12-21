@@ -32,3 +32,8 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Front-end build output. web/dist/.gitkeep stays committed so that web/embed.go
+# (//go:embed all:dist) compiles before the front end has been built.
+web/dist/*
+!web/dist/.gitkeep

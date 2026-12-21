@@ -1,0 +1,472 @@
+package accounts
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/danotchuuy/radio/internal/accounts/store"
+	"github.com/danotchuuy/radio/internal/web"
+)
+
+// providerEndpoints are a sign-in provider's URLs. Tests point them at
+// httptest servers.
+type providerEndpoints struct {
+	AuthURL  string
+	TokenURL string
+	UserURL  string   // Discord: the current-user endpoint
+	Issuers  []string // Google: accepted iss values of the ID token
+}
+
+var googleEndpoints = providerEndpoints{
+	AuthURL:  "https://accounts.google.com/o/oauth2/v2/auth",
+	TokenURL: "https://oauth2.googleapis.com/token",
+	Issuers:  []string{"https://accounts.google.com", "accounts.google.com"},
+}
+
+var discordEndpoints = providerEndpoints{
+	AuthURL:  "https://discord.com/oauth2/authorize",
+	TokenURL: "https://discord.com/api/oauth2/token",
+	UserURL:  "https://discord.com/api/users/@me",
+}
+
+type oauthProvider struct {
+	name         string
+	clientID     string
+	clientSecret string
+	scope        string
+	ep           providerEndpoints
+}
+
+func (m *Module) provider(name string) (oauthProvider, bool) {
+	c := m.d.Cfg
+	switch {
+	case name == "google" && c.GoogleEnabled():
+		return oauthProvider{name, c.GoogleClientID, c.GoogleClientSecret, "openid email profile", m.google}, true
+	case name == "discord" && c.DiscordEnabled():
+		return oauthProvider{name, c.DiscordClientID, c.DiscordClientSecret, "identify email", m.discord}, true
+	}
+	return oauthProvider{}, false
+}
+
+func (m *Module) redirectURI(provider string) string {
+	return m.d.Cfg.PublicBaseURL + "/api/auth/oauth/" + provider + "/callback"
+}
+
+const (
+	oauthCookie    = "radio_oauth"
+	oauthCookieTTL = 10 * time.Minute
+	oauthPath      = "/api/auth/oauth"
+)
+
+// oauthState is held in a signed HttpOnly cookie between start and callback.
+type oauthState struct {
+	Provider string     `json:"p"`
+	State    string     `json:"s"`
+	Verifier string     `json:"v"` // PKCE code verifier
+	Nonce    string     `json:"n"`
+	Next     string     `json:"x"`
+	LinkUser *uuid.UUID `json:"l,omitempty"` // set in link mode: the account to attach to
+	Expires  int64      `json:"e"`
+}
+
+func (m *Module) sealState(s oauthState) (string, error) {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return "", err
+	}
+	body := base64.RawURLEncoding.EncodeToString(b)
+	mac := hmac.New(sha256.New, m.stateKey)
+	mac.Write([]byte(body))
+	return body + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
+}
+
+func (m *Module) openState(v string) (oauthState, bool) {
+	var s oauthState
+	body, sig, ok := strings.Cut(v, ".")
+	if !ok {
+		return s, false
+	}
+	got, err := base64.RawURLEncoding.DecodeString(sig)
+	if err != nil {
+		return s, false
+	}
+	mac := hmac.New(sha256.New, m.stateKey)
+	mac.Write([]byte(body))
+	if !hmac.Equal(got, mac.Sum(nil)) {
+		return s, false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(body)
+	if err != nil || json.Unmarshal(b, &s) != nil {
+		return s, false
+	}
+	return s, m.now().Unix() < s.Expires
+}
+
+func (m *Module) stateCookie(value string, maxAge int) *http.Cookie {
+	return &http.Cookie{
+		Name:     oauthCookie,
+		Value:    value,
+		Path:     oauthPath,
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   !m.d.Cfg.DevMode,
+		SameSite: http.SameSiteLaxMode, // must survive the redirect back from the provider
+	}
+}
+
+func authError(w http.ResponseWriter, r *http.Request, code string) {
+	http.Redirect(w, r, "/auth/error?code="+url.QueryEscape(code), http.StatusFound)
+}
+
+func pkceChallenge(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func (m *Module) oauthStart(w http.ResponseWriter, r *http.Request) {
+	prov, ok := m.provider(r.PathValue("provider"))
+	if !ok {
+		web.WriteError(w, web.ErrNotFound)
+		return
+	}
+	q := r.URL.Query()
+	st := oauthState{Provider: prov.name, Next: "/", Expires: m.now().Add(oauthCookieTTL).Unix()}
+	if n := q.Get("next"); validNext(n) {
+		st.Next = n
+	}
+	if q.Get("link") == "1" {
+		id := web.IdentityFrom(r.Context())
+		if !id.SignedIn() {
+			authError(w, r, "unauthenticated")
+			return
+		}
+		st.LinkUser = &id.UserID
+	}
+	var err error
+	if st.State, err = newToken(); err == nil {
+		if st.Verifier, err = newToken(); err == nil {
+			st.Nonce, err = newToken()
+		}
+	}
+	var sealed string
+	if err == nil {
+		sealed, err = m.sealState(st)
+	}
+	if err != nil {
+		m.log.ErrorContext(r.Context(), "accounts: oauth start", "err", err)
+		web.WriteError(w, err)
+		return
+	}
+	http.SetCookie(w, m.stateCookie(sealed, int(oauthCookieTTL/time.Second)))
+
+	v := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {prov.clientID},
+		"redirect_uri":          {m.redirectURI(prov.name)},
+		"scope":                 {prov.scope},
+		"state":                 {st.State},
+		"code_challenge":        {pkceChallenge(st.Verifier)},
+		"code_challenge_method": {"S256"},
+	}
+	if prov.name == "google" {
+		v.Set("nonce", st.Nonce)
+	}
+	sep := "?"
+	if strings.Contains(prov.ep.AuthURL, "?") {
+		sep = "&"
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, prov.ep.AuthURL+sep+v.Encode(), http.StatusFound)
+}
+
+// profile is what a provider told us about the person.
+type profile struct {
+	Subject  string
+	Email    string
+	Verified bool
+	Name     string
+}
+
+func (m *Module) oauthCallback(w http.ResponseWriter, r *http.Request) {
+	prov, ok := m.provider(r.PathValue("provider"))
+	if !ok {
+		web.WriteError(w, web.ErrNotFound)
+		return
+	}
+	ctx := r.Context()
+	w.Header().Set("Cache-Control", "no-store")
+	c, err := r.Cookie(oauthCookie)
+	http.SetCookie(w, m.stateCookie("", -1)) // one attempt per cookie
+	if err != nil {
+		authError(w, r, "invalid_state")
+		return
+	}
+	st, ok := m.openState(c.Value)
+	q := r.URL.Query()
+	if !ok || st.Provider != prov.name || st.State == "" ||
+		subtle.ConstantTimeCompare([]byte(st.State), []byte(q.Get("state"))) != 1 {
+		authError(w, r, "invalid_state")
+		return
+	}
+	if q.Get("error") != "" || q.Get("code") == "" {
+		authError(w, r, "provider_denied")
+		return
+	}
+	p, err := m.fetchProfile(ctx, prov, q.Get("code"), st)
+	if err != nil {
+		m.log.WarnContext(ctx, "accounts: provider sign-in failed", "provider", prov.name, "err", err)
+		authError(w, r, "provider_error")
+		return
+	}
+	email, okEmail := normalizeEmail(p.Email)
+	if !p.Verified || !okEmail || p.Subject == "" {
+		authError(w, r, "email_unverified")
+		return
+	}
+	p.Email = email
+
+	if st.LinkUser != nil {
+		id := web.IdentityFrom(ctx)
+		if !id.SignedIn() || id.UserID != *st.LinkUser {
+			authError(w, r, "unauthenticated")
+			return
+		}
+		switch err := m.linkProvider(ctx, id.UserID, prov.name, p.Subject); {
+		case errors.Is(err, errIdentityTaken):
+			authError(w, r, "conflict")
+		case err != nil:
+			m.log.ErrorContext(ctx, "accounts: link provider", "err", err)
+			authError(w, r, "server_error")
+		default:
+			http.Redirect(w, r, st.Next, http.StatusFound)
+		}
+		return
+	}
+
+	token, err := m.signInByProvider(ctx, r, prov.name, p)
+	switch {
+	case errors.Is(err, errIdentityTaken):
+		authError(w, r, "conflict")
+	case err != nil:
+		m.log.ErrorContext(ctx, "accounts: provider sign-in", "err", err)
+		authError(w, r, "server_error")
+	default:
+		m.setSessionCookie(w, token)
+		http.Redirect(w, r, st.Next, http.StatusFound)
+	}
+}
+
+var errIdentityTaken = errors.New("accounts: sign-in identity belongs to another account")
+
+// linkProvider attaches a provider identity to the signed-in account.
+func (m *Module) linkProvider(ctx context.Context, userID uuid.UUID, provider, subject string) error {
+	owner, err := m.q.GetIdentityUser(ctx, store.GetIdentityUserParams{Provider: provider, ProviderUserID: subject})
+	switch {
+	case err == nil && owner == userID:
+		return nil
+	case err == nil:
+		return errIdentityTaken
+	case !errors.Is(err, pgx.ErrNoRows):
+		return err
+	}
+	err = m.q.InsertIdentity(ctx, store.InsertIdentityParams{UserID: userID, Provider: provider, ProviderUserID: subject})
+	if _, dup := uniqueViolation(err); dup {
+		// Either someone else took it just now, or this account already has a
+		// different identity from the same provider.
+		return errIdentityTaken
+	}
+	return err
+}
+
+// signInByProvider resolves a verified provider profile to an account: by
+// (provider, subject) first, then by the verified address, else a new account.
+// It returns the new session's cookie value.
+func (m *Module) signInByProvider(ctx context.Context, r *http.Request, provider string, p profile) (string, error) {
+	tx, err := m.d.Pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	q := m.q.WithTx(tx)
+
+	userID, err := q.GetIdentityUser(ctx, store.GetIdentityUserParams{Provider: provider, ProviderUserID: p.Subject})
+	if errors.Is(err, pgx.ErrNoRows) {
+		u, uerr := q.GetUserByEmail(ctx, p.Email)
+		switch {
+		case uerr == nil:
+			userID = u.ID
+		case errors.Is(uerr, pgx.ErrNoRows):
+			name, _ := cleanText(p.Name, maxDisplayNameLen, false)
+			userID, uerr = q.CreateUser(ctx, store.CreateUserParams{Email: p.Email, DisplayName: name})
+			if errors.Is(uerr, pgx.ErrNoRows) { // created concurrently
+				if u, uerr = q.GetUserByEmail(ctx, p.Email); uerr == nil {
+					userID = u.ID
+				}
+			} else if uerr == nil {
+				// The provider verified the address, so a new account can
+				// use email links for it too.
+				uerr = q.EnsureIdentity(ctx, store.EnsureIdentityParams{UserID: userID, Provider: "email", ProviderUserID: p.Email})
+			}
+			if uerr != nil {
+				return "", uerr
+			}
+		default:
+			return "", uerr
+		}
+		err = q.InsertIdentity(ctx, store.InsertIdentityParams{UserID: userID, Provider: provider, ProviderUserID: p.Subject})
+		if _, dup := uniqueViolation(err); dup {
+			// The account with this address is already linked to a different
+			// identity at this provider.
+			return "", errIdentityTaken
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	token, err := m.newSession(ctx, q, r, userID)
+	if err != nil {
+		return "", err
+	}
+	return token, tx.Commit(ctx)
+}
+
+// fetchProfile exchanges the code (with the PKCE verifier) and reads the
+// person's identity from the provider.
+func (m *Module) fetchProfile(ctx context.Context, prov oauthProvider, code string, st oauthState) (profile, error) {
+	form := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {m.redirectURI(prov.name)},
+		"client_id":     {prov.clientID},
+		"client_secret": {prov.clientSecret},
+		"code_verifier": {st.Verifier},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, prov.ep.TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return profile{}, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	var tok struct {
+		AccessToken string `json:"access_token"`
+		IDToken     string `json:"id_token"`
+	}
+	if err := m.doJSON(req, &tok); err != nil {
+		return profile{}, fmt.Errorf("token exchange: %w", err)
+	}
+	if prov.name == "google" {
+		return m.googleProfile(tok.IDToken, prov, st.Nonce)
+	}
+	if tok.AccessToken == "" {
+		return profile{}, errors.New("token exchange: no access token")
+	}
+	req, err = http.NewRequestWithContext(ctx, http.MethodGet, prov.ep.UserURL, nil)
+	if err != nil {
+		return profile{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
+	req.Header.Set("Accept", "application/json")
+	var u struct {
+		ID         string `json:"id"`
+		Email      string `json:"email"`
+		Verified   bool   `json:"verified"`
+		GlobalName string `json:"global_name"`
+		Username   string `json:"username"`
+	}
+	if err := m.doJSON(req, &u); err != nil {
+		return profile{}, fmt.Errorf("user lookup: %w", err)
+	}
+	name := u.GlobalName
+	if name == "" {
+		name = u.Username
+	}
+	return profile{Subject: u.ID, Email: u.Email, Verified: u.Verified, Name: name}, nil
+}
+
+func (m *Module) doJSON(req *http.Request, out any) error {
+	resp, err := m.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("status %d", resp.StatusCode)
+	}
+	return json.Unmarshal(body, out)
+}
+
+// googleProfile reads the ID token returned by Google's token endpoint.
+//
+// The token's signature is not checked: it was received directly from the
+// token endpoint over TLS in exchange for our client secret and PKCE verifier,
+// which OpenID Connect Core 3.1.3.7 (6) accepts in place of signature
+// validation for the code flow. The claims are checked: iss is Google, aud is
+// our client id, exp is in the future, and nonce is the one this browser was
+// given at start. An ID token from anywhere else must never be passed here.
+func (m *Module) googleProfile(idToken string, prov oauthProvider, nonce string) (profile, error) {
+	parts := strings.Split(idToken, ".")
+	if len(parts) != 3 {
+		return profile{}, errors.New("id token: not a JWT")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return profile{}, errors.New("id token: bad encoding")
+	}
+	var c struct {
+		Iss           string          `json:"iss"`
+		Aud           json.RawMessage `json:"aud"`
+		Exp           int64           `json:"exp"`
+		Nonce         string          `json:"nonce"`
+		Sub           string          `json:"sub"`
+		Email         string          `json:"email"`
+		EmailVerified json.RawMessage `json:"email_verified"`
+		Name          string          `json:"name"`
+	}
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return profile{}, errors.New("id token: bad claims")
+	}
+	issOK := false
+	for _, iss := range prov.ep.Issuers {
+		issOK = issOK || c.Iss == iss
+	}
+	if !issOK {
+		return profile{}, errors.New("id token: wrong issuer")
+	}
+	// aud is a string, or an array that must then be exactly our client id.
+	var aud string
+	if json.Unmarshal(c.Aud, &aud) != nil {
+		var list []string
+		if json.Unmarshal(c.Aud, &list) == nil && len(list) == 1 {
+			aud = list[0]
+		}
+	}
+	if aud == "" || aud != prov.clientID {
+		return profile{}, errors.New("id token: wrong audience")
+	}
+	if c.Exp <= m.now().Unix() {
+		return profile{}, errors.New("id token: expired")
+	}
+	if nonce == "" || subtle.ConstantTimeCompare([]byte(c.Nonce), []byte(nonce)) != 1 {
+		return profile{}, errors.New("id token: wrong nonce")
+	}
+	v := strings.Trim(string(c.EmailVerified), `"`) // boolean, or the string "true"
+	return profile{Subject: c.Sub, Email: c.Email, Verified: v == "true", Name: c.Name}, nil
+}

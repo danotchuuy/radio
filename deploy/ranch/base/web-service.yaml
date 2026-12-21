@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: radio-web
+  labels:
+    app.kubernetes.io/name: radio-web
+spec:
+  selector:
+    app.kubernetes.io/name: radio-web
+  ports:
+    - { name: http, port: 8080, targetPort: http }

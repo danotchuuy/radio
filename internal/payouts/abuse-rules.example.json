@@ -1,0 +1,19 @@
+{
+  "single_artist": {
+    "disabled": false,
+    "min_seconds": 0,
+    "min_artist_share": 0
+  },
+  "shared_address": {
+    "disabled": false,
+    "min_accounts": 0,
+    "min_artist_share": 0
+  },
+  "new_accounts": {
+    "disabled": false,
+    "max_account_age_days": 0,
+    "max_accounts": 0,
+    "min_income_share": 0,
+    "min_income_cents": 0
+  }
+}
