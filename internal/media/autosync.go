@@ -19,6 +19,7 @@ import (
 	"github.com/danotchuuy/radio/internal/audit"
 	"github.com/danotchuuy/radio/internal/media/store"
 	"github.com/danotchuuy/radio/internal/web"
+	"github.com/danotchuuy/radio/internal/whisper"
 )
 
 // AutosyncArgs is the River job that listens to a track and suggests when
@@ -98,7 +99,7 @@ func (m *Module) handleAutosyncStart(w http.ResponseWriter, r *http.Request) err
 		if utf8.RuneCountInString(in.Lines[i]) > autosyncMaxLineLen {
 			return errInvalid(fmt.Sprintf("Line %d is longer than %d characters.", i+1, autosyncMaxLineLen))
 		}
-		splitUnits(in.Lines[i], func(string, int) { words++ })
+		whisper.SplitUnits(in.Lines[i], func(string, int) { words++ })
 	}
 	if len(in.Lines) > autosyncMaxLines*2 {
 		return errInvalid(fmt.Sprintf("Lyrics can have at most %d lines.", autosyncMaxLines))
@@ -276,10 +277,12 @@ func (m *Module) autosync(ctx context.Context, a store.LyricsAutosync) ([]LineSu
 		}
 		return nil, err
 	}
-	heard, err := m.transcriber.Transcribe(ctx, src, dir, lyricsPrompt(lines))
+	heard, err := m.transcriber.Transcribe(ctx, src, dir, whisper.Prompt(lines))
 	switch {
-	case errors.Is(err, errSyncUnavailable):
+	case errors.Is(err, whisper.ErrUnavailable):
 		return nil, &autosyncFailure{"Automatic syncing is not available right now. Sync by tapping along instead.", err}
+	case errors.Is(err, whisper.ErrBadAudio):
+		return nil, &autosyncFailure{"The track's audio could not be read for syncing.", err}
 	case err != nil:
 		return nil, err
 	}

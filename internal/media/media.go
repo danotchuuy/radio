@@ -19,6 +19,7 @@ import (
 
 	"github.com/danotchuuy/radio/internal/app"
 	"github.com/danotchuuy/radio/internal/web"
+	"github.com/danotchuuy/radio/internal/whisper"
 )
 
 // Module implements app.Module.
@@ -68,17 +69,18 @@ func NewWithOptions(d *app.Deps, o Options) (*Module, error) {
 		m.transcoder = ffmpegTranscoder{Path: cfg.FFmpegPath}
 	}
 	if m.transcriber == nil {
-		dtw := cfg.LyricsSyncDTW
-		if dtw == "" {
-			dtw = dtwPreset(cfg.LyricsSyncModel)
+		var h whisper.Hearer
+		if cfg.LyricsSyncURL != "" {
+			// The lyrics service on another machine (radio -mode=lyrics).
+			h = whisper.Client{URL: cfg.LyricsSyncURL, Token: cfg.LyricsSyncToken}
+		} else {
+			r := cfg.WhisperRunner()
+			if cfg.LyricsSyncModel != "" && r.DTW == "" {
+				d.Log.Warn("media: LYRICS_SYNC_DTW is not set and the model's file name does not say which it is; lyric times will be rough", "model", cfg.LyricsSyncModel)
+			}
+			h = r
 		}
-		if cfg.LyricsAutoSyncEnabled() && dtw == "" {
-			d.Log.Warn("media: LYRICS_SYNC_DTW is not set and the model's file name does not say which it is; lyric times will be rough", "model", cfg.LyricsSyncModel)
-		}
-		m.transcriber = whisperTranscriber{
-			FFmpeg: cfg.FFmpegPath, Whisper: cfg.WhisperPath, Model: cfg.LyricsSyncModel,
-			DTW: dtw, Language: cfg.LyricsSyncLanguage, Threads: cfg.LyricsSyncThreads,
-		}
+		m.transcriber = speechTranscriber{FFmpeg: cfg.FFmpegPath, Hearer: h}
 	}
 
 	seed := cfg.TokenSigningKey

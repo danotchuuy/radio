@@ -3,8 +3,9 @@ package media
 import (
 	"errors"
 	"strings"
-	"unicode"
 	"unicode/utf8"
+
+	"github.com/danotchuuy/radio/internal/whisper"
 )
 
 // Matching what the speech recogniser heard against the artist's own lyrics.
@@ -15,12 +16,6 @@ import (
 // sequences are aligned with the order kept (a weighted longest common
 // subsequence, where words that are nearly the same count for less), and each
 // line starts when its first matched unit was heard.
-
-// heardUnit is one unit the recogniser heard and when it started.
-type heardUnit struct {
-	Text string
-	Ms   int
-}
 
 // LineSuggestion is the suggested start of one line of lyrics. Sure is false
 // when the line was found only in part, or not at all (TimeMs nil); the
@@ -46,47 +41,9 @@ var (
 	errTooManyWords = errors.New("the lyrics or the track are too long to sync automatically")
 )
 
-// noSpaceScript reports scripts written without spaces between words: each
-// character is a unit of its own.
-func noSpaceScript(r rune) bool {
-	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar)
-}
-
-// splitUnits cuts s into lower-case units and calls emit with each and the
-// byte offset where it starts. Apostrophes join ("don't" is "dont") and
-// punctuation separates.
-func splitUnits(s string, emit func(unit string, at int)) {
-	var b strings.Builder
-	start := -1
-	flush := func() {
-		if b.Len() > 0 {
-			emit(b.String(), start)
-		}
-		b.Reset()
-		start = -1
-	}
-	for i, r := range s {
-		switch {
-		case r == '\'' || r == '’' || r == 'ʼ' || unicode.Is(unicode.Mn, r):
-			continue
-		case noSpaceScript(r):
-			flush()
-			emit(string(r), i)
-		case unicode.IsLetter(r) || unicode.IsDigit(r):
-			if start < 0 {
-				start = i
-			}
-			b.WriteRune(unicode.ToLower(r))
-		default:
-			flush()
-		}
-	}
-	flush()
-}
-
 // alignLyrics suggests a start for every line. Blank lines get no time and
 // count as sure: there is nothing to check.
-func alignLyrics(lines []string, heard []heardUnit) ([]LineSuggestion, error) {
+func alignLyrics(lines []string, heard []whisper.Unit) ([]LineSuggestion, error) {
 	if len(heard) == 0 {
 		return nil, errNothingHeard
 	}
@@ -96,7 +53,7 @@ func alignLyrics(lines []string, heard []heardUnit) ([]LineSuggestion, error) {
 	firstUnit := make([]int, len(lines)+1)
 	for li, line := range lines {
 		firstUnit[li] = len(lyric)
-		splitUnits(line, func(u string, _ int) {
+		whisper.SplitUnits(line, func(u string, _ int) {
 			lyric = append(lyric, u)
 			lineOf = append(lineOf, li)
 		})
@@ -177,7 +134,7 @@ func alignLyrics(lines []string, heard []heardUnit) ([]LineSuggestion, error) {
 // alignUnits returns, for each lyric unit, the index of the heard unit it
 // matched, or -1. The alignment keeps both orders and maximises the total
 // similarity of matched pairs.
-func alignUnits(lyric []string, heard []heardUnit) []int {
+func alignUnits(lyric []string, heard []whisper.Unit) []int {
 	// Score pairs by vocabulary, not by position: songs repeat words.
 	lv, lid := intern(len(lyric), func(i int) string { return lyric[i] })
 	hv, hid := intern(len(heard), func(i int) string { return heard[i].Text })

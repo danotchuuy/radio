@@ -6,9 +6,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/danotchuuy/radio/internal/whisper"
 )
 
-// testdata/whisper-small-dtw.json is real whisper-cli v1.9.6 output (small
+// ../whisper/testdata/whisper-small-dtw.json is real whisper-cli v1.9.6 output (small
 // model, --dtw small -nfa -ojf) for a test track: five spoken lines over a
 // backing chord and pink noise, starting at 2.0, 7.0, 12.0, 17.5 and 22.5 s.
 var fixtureLines = []string{
@@ -21,42 +23,9 @@ var fixtureLines = []string{
 }
 var fixtureStarts = []int{2000, 7000, -1, 12000, 17500, 22500}
 
-func TestParseWhisperJSON(t *testing.T) {
-	b, err := os.ReadFile("testdata/whisper-small-dtw.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	heard, err := parseWhisperJSON(b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var words []string
-	for _, h := range heard {
-		words = append(words, h.Text)
-	}
-	got := strings.Join(words, " ")
-	want := "rain on the window counting the drops fine rain falling over the rooftops rain on the river the lamps are all low rain on the window counting the drops until the morning i will not go"
-	if got != want {
-		t.Fatalf("heard %q", got)
-	}
-	// DTW times, not the tokens' own: the first word was sung at 2.0 s, which
-	// the plain token time puts at 0.
-	if heard[0].Ms < 1800 || heard[0].Ms > 2600 {
-		t.Errorf("first word at %d ms; the DTW time was not used", heard[0].Ms)
-	}
-	for i := 1; i < len(heard); i++ {
-		if heard[i].Ms < heard[i-1].Ms {
-			t.Errorf("times go backwards at %q", heard[i].Text)
-		}
-	}
-	if _, err := parseWhisperJSON([]byte("not json")); err == nil {
-		t.Error("garbage accepted")
-	}
-}
-
 func TestAlignFixture(t *testing.T) {
-	b, _ := os.ReadFile("testdata/whisper-small-dtw.json")
-	heard, err := parseWhisperJSON(b)
+	b, _ := os.ReadFile("../whisper/testdata/whisper-small-dtw.json")
+	heard, err := whisper.ParseJSON(b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,10 +51,10 @@ func TestAlignFixture(t *testing.T) {
 	}
 }
 
-func heardOf(s string, startMs, stepMs int) []heardUnit {
-	var out []heardUnit
+func heardOf(s string, startMs, stepMs int) []whisper.Unit {
+	var out []whisper.Unit
 	for i, w := range strings.Fields(s) {
-		out = append(out, heardUnit{Text: w, Ms: startMs + i*stepMs})
+		out = append(out, whisper.Unit{Text: w, Ms: startMs + i*stepMs})
 	}
 	return out
 }
@@ -144,10 +113,10 @@ func TestAlignLyrics(t *testing.T) {
 	})
 
 	t.Run("scripts without spaces match character by character", func(t *testing.T) {
-		heard := []heardUnit{{"雨", 1000}, {"の", 1200}, {"窓", 1400}, {"朝", 5000}, {"まで", 5200}}
-		var hu []heardUnit
+		heard := []whisper.Unit{{Text: "雨", Ms: 1000}, {Text: "の", Ms: 1200}, {Text: "窓", Ms: 1400}, {Text: "朝", Ms: 5000}, {Text: "まで", Ms: 5200}}
+		var hu []whisper.Unit
 		for _, h := range heard {
-			splitUnits(h.Text, func(u string, _ int) { hu = append(hu, heardUnit{u, h.Ms}) })
+			whisper.SplitUnits(h.Text, func(u string, _ int) { hu = append(hu, whisper.Unit{Text: u, Ms: h.Ms}) })
 		}
 		got, err := alignLyrics([]string{"雨の窓", "朝まで"}, hu)
 		if err != nil {
@@ -161,7 +130,7 @@ func TestAlignLyrics(t *testing.T) {
 
 	t.Run("lines that cannot be placed in order are marked to check", func(t *testing.T) {
 		// Three lines; the middle one's only match comes before the first line's.
-		heard := []heardUnit{{"bravo", 500}, {"alpha", 2000}, {"charlie", 4000}}
+		heard := []whisper.Unit{{Text: "bravo", Ms: 500}, {Text: "alpha", Ms: 2000}, {Text: "charlie", Ms: 4000}}
 		got, _ := alignLyrics([]string{"alpha", "bravo", "charlie"}, heard)
 		ts, _ := times(got)
 		for i := 1; i < len(ts); i++ {
@@ -181,67 +150,23 @@ func TestAlignLyrics(t *testing.T) {
 	})
 }
 
-func TestSplitUnits(t *testing.T) {
-	var got []string
-	splitUnits("Don't stop — Rock'n'Roll, ÉTÉ 2024!", func(u string, _ int) { got = append(got, u) })
-	if want := []string{"dont", "stop", "rocknroll", "été", "2024"}; !slices.Equal(got, want) {
-		t.Errorf("units %q, want %q", got, want)
-	}
-}
-
-func TestDTWPreset(t *testing.T) {
-	for model, want := range map[string]string{
-		"/models/ggml-small.bin":           "small",
-		"ggml-base.en.bin":                 "base.en",
-		"ggml-base.en-q5_1.bin":            "base.en",
-		"ggml-large-v3-turbo.bin":          "large.v3.turbo",
-		"ggml-large-v3-turbo-q8_0.bin":     "large.v3.turbo",
-		"/srv/models/ggml-medium-q5_0.bin": "medium",
-		"my-finetune.bin":                  "",
-	} {
-		if got := dtwPreset(model); got != want {
-			t.Errorf("dtwPreset(%q) = %q, want %q", model, got, want)
-		}
-	}
-}
-
-func TestWhisperArgs(t *testing.T) {
-	w := whisperTranscriber{Model: "/m/ggml-small.bin", DTW: "small", Threads: 6}
-	args := strings.Join(w.whisperArgs("in.wav", "out", "some words"), " ")
-	for _, want := range []string{"-m /m/ggml-small.bin", "-l auto", "-t 6", "-nfa", "-ojf", "-of out", "--dtw small", "--prompt some words"} {
-		if !strings.Contains(args, want) {
-			t.Errorf("args %q lack %q", args, want)
-		}
-	}
-	if args := strings.Join((whisperTranscriber{Model: "m"}).whisperArgs("a", "b", ""), " "); strings.Contains(args, "--dtw") || strings.Contains(args, "--prompt") {
-		t.Errorf("empty DTW or prompt still passed: %q", args)
-	}
-}
-
-func TestLyricsPrompt(t *testing.T) {
-	if got := lyricsPrompt([]string{" one ", "", "two"}); got != "one two" {
-		t.Errorf("prompt %q", got)
-	}
-	long := make([]string, 100)
-	for i := range long {
-		long[i] = strings.Repeat("x", 50)
-	}
-	if got := lyricsPrompt(long); len(got) > 600 {
-		t.Errorf("prompt is %d bytes", len(got))
-	}
-}
-
 // TestWhisperReal runs the real ffmpeg and whisper-cli on the test track the
 // fixture came from, and checks the suggested line times. It needs
-// RADIO_WHISPER_MODEL (a ggml model file) and RADIO_WHISPER_AUDIO (the test
-// track); run it inside the image, which has both programs.
+// RADIO_WHISPER_AUDIO (the test track) and either RADIO_WHISPER_MODEL (a ggml
+// model file, run here) or RADIO_LYRICS_URL and RADIO_LYRICS_TOKEN (a lyrics
+// service). Run it inside the image, which has ffmpeg and whisper-cli.
 func TestWhisperReal(t *testing.T) {
-	model, audio := os.Getenv("RADIO_WHISPER_MODEL"), os.Getenv("RADIO_WHISPER_AUDIO")
-	if model == "" || audio == "" {
-		t.Skip("RADIO_WHISPER_MODEL and RADIO_WHISPER_AUDIO are not set")
+	model, audio, service := os.Getenv("RADIO_WHISPER_MODEL"), os.Getenv("RADIO_WHISPER_AUDIO"), os.Getenv("RADIO_LYRICS_URL")
+	if (model == "" && service == "") || audio == "" {
+		t.Skip("RADIO_WHISPER_AUDIO and RADIO_WHISPER_MODEL or RADIO_LYRICS_URL are not set")
 	}
-	w := whisperTranscriber{FFmpeg: "ffmpeg", Whisper: "whisper-cli", Model: model, DTW: dtwPreset(model), Threads: 4}
-	heard, err := w.Transcribe(t.Context(), audio, t.TempDir(), lyricsPrompt(fixtureLines))
+	var h whisper.Hearer = whisper.Runner{Path: "whisper-cli", Model: model, DTW: whisper.DTWPreset(model), Threads: 4}
+	if service != "" {
+		// Through the lyrics service, as a worker with LYRICS_SYNC_URL does.
+		h = whisper.Client{URL: service, Token: os.Getenv("RADIO_LYRICS_TOKEN")}
+	}
+	w := speechTranscriber{FFmpeg: "ffmpeg", Hearer: h}
+	heard, err := w.Transcribe(t.Context(), audio, t.TempDir(), whisper.Prompt(fixtureLines))
 	if err != nil {
 		t.Fatal(err)
 	}

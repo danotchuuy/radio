@@ -56,7 +56,7 @@ what happens when a setting is missing, is in [docs/configuration.md](docs/confi
 | Memberships and artist payouts | `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET` |
 | Uploads and conversion | `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, and ffmpeg |
 | Streaming | `MEDIA_BASE_URL`, `TOKEN_SIGNING_KEY`, and the edge Worker's variables |
-| Automatic lyric sync | `LYRICS_SYNC_MODEL`, a whisper model file mounted in the worker |
+| Automatic lyric sync | `LYRICS_SYNC_MODEL`, a whisper model file mounted in the worker; or `LYRICS_SYNC_URL` and `LYRICS_SYNC_TOKEN` for the lyrics service on a faster machine ([deploy/lyrics](deploy/lyrics/README.md)) |
 | Running behind the Cloudflare tunnel | `CLIENT_IP_HEADER=CF-Connecting-IP` |
 | Two sites with failover | `SITE_ACTIVE` (`true` at one site only) |
 | Private fake-play thresholds | `ABUSE_RULES_FILE` |
@@ -84,6 +84,14 @@ make push                   # build, push, and move :latest to the new version
 `make push` refuses to overwrite a version that is already in the registry. Pass `NO_LATEST=1` to
 push a version without moving `:latest`. `IMAGE` and
 `BUILD_CONTEXT` in the `Makefile` name the repository and the Docker context that builds.
+
+The lyrics service image, for running automatic lyric sync on another machine
+([deploy/lyrics](deploy/lyrics/README.md)), is built from the same `Dockerfile` and pushed to the same
+repository as `<version>-lyrics`; `push-lyrics` moves `:lyrics` to it:
+
+```
+V=$(make -s version); make push VERSION=$V && make push-lyrics VERSION=$V
+```
 
 ## Deploy
 

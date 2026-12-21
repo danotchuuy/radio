@@ -27,7 +27,7 @@ Build either overlay locally with `kubectl kustomize deploy/ranch/overlays/stand
 
    | Secret | Keys |
    | --- | --- |
-   | `radio-secrets` | `DATABASE_URL` (`postgres://radio:<POSTGRES_PASSWORD>@radio-postgres:5432/radio?sslmode=disable`), `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (comma-separated: the account endpoint's and the Connect endpoint's signing secrets), `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `TOKEN_SIGNING_KEY`, `IP_HASH_SALT`, `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY`, and when those providers are on: `GOOGLE_CLIENT_SECRET`, `DISCORD_CLIENT_SECRET`, `TWITCH_CLIENT_SECRET` |
+   | `radio-secrets` | `DATABASE_URL` (`postgres://radio:<POSTGRES_PASSWORD>@radio-postgres:5432/radio?sslmode=disable`), `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` (comma-separated: the account endpoint's and the Connect endpoint's signing secrets), `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `TOKEN_SIGNING_KEY`, `IP_HASH_SALT`, `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY`, and when those providers are on: `GOOGLE_CLIENT_SECRET`, `DISCORD_CLIENT_SECRET`, `TWITCH_CLIENT_SECRET`; with the lyrics service: `LYRICS_SYNC_TOKEN` |
    | `radio-postgres` | `POSTGRES_PASSWORD`, `REPLICATION_PASSWORD` (the `replicator` role's password, as set in Bristol's `.env`) |
    | `radio-cloudflared` | `TUNNEL_TOKEN` of the ranch's own tunnel |
 
@@ -36,7 +36,9 @@ Build either overlay locally with `kubectl kustomize deploy/ranch/overlays/stand
 3. **Optional whisper model** for automatic lyric sync: if Bristol sets `LYRICS_SYNC_MODEL`,
    put the same model file in `/var/lib/radio/models` on the node that runs the worker (the
    worker mounts that host directory at `/models`) and set the same value in `base/settings.env`.
-   The small model needs about 1 GiB of the worker's memory while it runs.
+   The small model needs about 1 GiB of the worker's memory while it runs. Or run the lyrics
+   service on a faster machine and set `LYRICS_SYNC_URL` instead
+   ([deploy/lyrics](../lyrics/README.md); `k8s.example.yaml` there runs it on a chosen node).
 4. **Optional `radio-branding` ConfigMap** with the logo, icon and link-preview image
    (mounted at `/branding`; under 1 MiB in total).
 5. **Cloudflare tunnel.** Create a second, remotely managed tunnel for the ranch. Give it two

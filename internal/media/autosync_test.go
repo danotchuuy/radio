@@ -16,18 +16,20 @@ import (
 
 	"github.com/danotchuuy/radio/internal/config"
 	"github.com/danotchuuy/radio/internal/web"
+
+	"github.com/danotchuuy/radio/internal/whisper"
 )
 
 type fakeTranscriber struct {
 	mu      sync.Mutex
-	heard   []heardUnit
+	heard   []whisper.Unit
 	err     error
 	calls   int
 	srcData string
 	prompt  string
 }
 
-func (f *fakeTranscriber) Transcribe(_ context.Context, src, _ string, prompt string) ([]heardUnit, error) {
+func (f *fakeTranscriber) Transcribe(_ context.Context, src, _ string, prompt string) ([]whisper.Unit, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
@@ -160,7 +162,7 @@ func TestAutosyncFailures(t *testing.T) {
 	}
 
 	t.Run("the recogniser is missing: failed at once with a clear message", func(t *testing.T) {
-		err, got := run(t, &fakeTranscriber{err: fmt.Errorf("%w: no such file", errSyncUnavailable)}, []string{"words"}, 1, nil)
+		err, got := run(t, &fakeTranscriber{err: fmt.Errorf("%w: no such file", whisper.ErrUnavailable)}, []string{"words"}, 1, nil)
 		if !strings.Contains(fmt.Sprint(err), "not available") || got["status"] != "failed" || !strings.Contains(got["error"].(string), "not available") {
 			t.Errorf("err %v, got %v", err, got)
 		}

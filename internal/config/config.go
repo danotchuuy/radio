@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/danotchuuy/radio/internal/whisper"
 )
 
 type Config struct {
@@ -68,6 +70,11 @@ type Config struct {
 	LyricsSyncLanguage string // a language code, or "auto" to detect it per track
 	LyricsSyncThreads  int
 	WhisperPath        string
+	// The lyrics service (radio -mode=lyrics) on another machine. When set,
+	// the worker sends speech there instead of running whisper itself, and
+	// LyricsSyncModel is not needed here.
+	LyricsSyncURL   string
+	LyricsSyncToken string // shared with the service
 
 	// Playback tokens: Ed25519, signed here, verified by the edge Worker
 	TokenSigningKey string // base64 Ed25519 seed (32 bytes)
@@ -101,8 +108,43 @@ func (c *Config) GoogleEnabled() bool  { return c.GoogleClientID != "" && c.Goog
 func (c *Config) DiscordEnabled() bool { return c.DiscordClientID != "" && c.DiscordClientSecret != "" }
 func (c *Config) TwitchEnabled() bool  { return c.TwitchClientID != "" && c.TwitchClientSecret != "" }
 
-// LyricsAutoSyncEnabled: artists may ask the worker to sync lyrics for them.
-func (c *Config) LyricsAutoSyncEnabled() bool { return c.LyricsSyncModel != "" }
+// LyricsAutoSyncEnabled: artists may ask the worker to sync lyrics for them,
+// with whisper on the worker or with the lyrics service.
+func (c *Config) LyricsAutoSyncEnabled() bool {
+	return c.LyricsSyncModel != "" || c.LyricsSyncURL != ""
+}
+
+// WhisperRunner runs whisper-cli on this machine with these settings.
+func (c *Config) WhisperRunner() whisper.Runner {
+	dtw := c.LyricsSyncDTW
+	if dtw == "" {
+		dtw = whisper.DTWPreset(c.LyricsSyncModel)
+	}
+	return whisper.Runner{Path: c.WhisperPath, Model: c.LyricsSyncModel, DTW: dtw, Language: c.LyricsSyncLanguage, Threads: c.LyricsSyncThreads}
+}
+
+// LoadLyrics reads the settings of the lyrics service (radio -mode=lyrics):
+// only whisper's, the listening address and the shared token. It needs no
+// database, site or storage settings.
+func LoadLyrics() (*Config, error) {
+	c := &Config{
+		Mode:               "lyrics",
+		ListenAddr:         env("LISTEN_ADDR", ":8090"),
+		LyricsSyncModel:    env("LYRICS_SYNC_MODEL", ""),
+		LyricsSyncDTW:      env("LYRICS_SYNC_DTW", ""),
+		LyricsSyncLanguage: env("LYRICS_SYNC_LANGUAGE", "auto"),
+		LyricsSyncThreads:  int(envInt("LYRICS_SYNC_THREADS", 4)),
+		WhisperPath:        env("WHISPER_PATH", "whisper-cli"),
+		LyricsSyncToken:    env("LYRICS_SYNC_TOKEN", ""),
+	}
+	if c.LyricsSyncModel == "" {
+		return nil, fmt.Errorf("LYRICS_SYNC_MODEL is required in lyrics mode")
+	}
+	if len(c.LyricsSyncToken) < 16 {
+		return nil, fmt.Errorf("LYRICS_SYNC_TOKEN of at least 16 characters is required in lyrics mode (openssl rand -hex 32)")
+	}
+	return c, nil
+}
 
 // SignInMethods lists the configured methods, email first.
 func (c *Config) SignInMethods() []string {
@@ -162,6 +204,8 @@ func Load() (*Config, error) {
 		LyricsSyncLanguage: env("LYRICS_SYNC_LANGUAGE", "auto"),
 		LyricsSyncThreads:  int(envInt("LYRICS_SYNC_THREADS", 4)),
 		WhisperPath:        env("WHISPER_PATH", "whisper-cli"),
+		LyricsSyncURL:      env("LYRICS_SYNC_URL", ""),
+		LyricsSyncToken:    env("LYRICS_SYNC_TOKEN", ""),
 
 		TokenSigningKey: env("TOKEN_SIGNING_KEY", ""),
 		TokenTTL:        envDur("TOKEN_TTL", 20*time.Minute),

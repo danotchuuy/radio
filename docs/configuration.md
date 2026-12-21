@@ -22,7 +22,7 @@ Durations use Go syntax (`20m`, `72h`). Both sites run with the same values, apa
 | Artist payouts | The Stripe settings, and `SITE_ACTIVE=true` | No transfers are made; balances carry forward |
 | Uploads and conversion | The four R2 settings, ffmpeg, `SITE_ACTIVE=true` | Upload routes return 503 |
 | Streaming | `MEDIA_BASE_URL`, plus the edge Worker's own variables | Players get addresses that do not resolve |
-| Automatic lyric sync | `LYRICS_SYNC_MODEL` (a whisper model file the worker can read) | The "Sync automatically" button is hidden and its routes return 503 |
+| Automatic lyric sync | `LYRICS_SYNC_MODEL` (a whisper model file the worker can read), or `LYRICS_SYNC_URL` and `LYRICS_SYNC_TOKEN` (the lyrics service) | The "Sync automatically" button is hidden and its routes return 503 |
 | Correct per-visitor rate limits behind the tunnel | `CLIENT_IP_HEADER` | Every visitor shares one rate-limit bucket |
 
 ## Always required
@@ -213,6 +213,17 @@ marked "Check". Nothing is published until the artist saves. Audio never leaves 
 | `LYRICS_SYNC_LANGUAGE` | `auto` | Language code passed to whisper, or `auto` to detect it per track |
 | `LYRICS_SYNC_THREADS` | `4` | CPU threads for one recognition |
 | `WHISPER_PATH` | `whisper-cli` | The whisper.cpp program. The container image includes it |
+| `LYRICS_SYNC_URL` | empty | Address of the lyrics service on another machine (`radio -mode=lyrics`). When set, the worker sends speech there and needs no model of its own |
+| `LYRICS_SYNC_TOKEN` | empty | Secret shared with the lyrics service |
+
+### On another machine: the lyrics service
+
+`radio -mode=lyrics` (or the `lyrics` image, `make push-lyrics`) runs only the recogniser, as
+an HTTP service, on a faster machine. The worker
+converts the track with ffmpeg and sends the speech file and a token; everything else stays
+at the site. It needs only `LYRICS_SYNC_MODEL`, `LYRICS_SYNC_TOKEN` and optionally `LISTEN_ADDR`
+(default `:8090`), `LYRICS_SYNC_THREADS`, `LYRICS_SYNC_LANGUAGE` and `LYRICS_SYNC_DTW`; no
+database or site settings. Images, settings and example stacks: [deploy/lyrics](../deploy/lyrics/README.md).
 
 Get a model from the whisper.cpp project, for example:
 

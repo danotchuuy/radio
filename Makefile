@@ -24,7 +24,7 @@ DEV_DB_IMAGE ?= postgres:17
 
 SQLC_DIRS = $(patsubst %/sqlc.yaml,%,$(wildcard internal/*/sqlc.yaml))
 
-.PHONY: help build test vet web web-test sqlc sqlc-diff dev-db run image push version clean
+.PHONY: help build test vet web web-test sqlc sqlc-diff dev-db run image push lyrics-image push-lyrics version clean
 
 help:
 	@echo "build     front end + static binary at $(BIN)"
@@ -36,6 +36,8 @@ help:
 	@echo "version   print the version this run would build"
 	@echo "image     build $(IMAGE):<version> on the $(BUILD_CONTEXT) build host (not pushed)"
 	@echo "push      image, then push <version> to the registry and move :latest to it (NO_LATEST=1 leaves :latest alone)"
+	@echo "lyrics-image  build the lyrics service image <version>-lyrics"
+	@echo "push-lyrics   lyrics-image, then push it and move :lyrics to it (NO_LATEST=1 leaves :lyrics alone)"
 
 build: web
 	CGO_ENABLED=0 go build $(GOFLAGS_BUILD) -o $(BIN) ./cmd/radio
@@ -94,6 +96,27 @@ push: image
 		$(DOCKER_BUILD) tag $(IMAGE):$(VERSION) $(IMAGE):latest && $(DOCKER_BUILD) push $(IMAGE):latest; \
 	else echo ":latest left alone (NO_LATEST is set)"; fi
 	@echo "pushed $(IMAGE):$(VERSION) (revision $(REVISION))"
+
+# The lyrics service (radio -mode=lyrics) for a faster machine; the default
+# image already runs it on a CPU too. Same repository, tagged
+# <version>-lyrics; :lyrics follows the newest.
+lyrics-image:
+	@$(DOCKER_BUILD) info >/dev/null 2>&1 || { echo "cannot reach the docker context '$(BUILD_CONTEXT)' (docker context ls)"; exit 1; }
+	$(DOCKER_BUILD) buildx build --platform $(PLATFORM) --target lyrics \
+		--build-arg VERSION=$(VERSION) \
+		--label org.opencontainers.image.version=$(VERSION) \
+		--label org.opencontainers.image.revision=$(REVISION) \
+		--label org.opencontainers.image.created=$(shell date -u +%Y-%m-%dT%H:%M:%SZ) \
+		--label org.opencontainers.image.licenses=AGPL-3.0-only \
+		--tag $(IMAGE):$(VERSION)-lyrics --load .
+
+push-lyrics: lyrics-image
+	@! $(DOCKER_BUILD) manifest inspect $(IMAGE):$(VERSION)-lyrics >/dev/null 2>&1 || { echo "$(IMAGE):$(VERSION)-lyrics is already in the registry; set VERSION"; exit 1; }
+	$(DOCKER_BUILD) push $(IMAGE):$(VERSION)-lyrics
+	@if [ -z "$(NO_LATEST)" ]; then \
+		$(DOCKER_BUILD) tag $(IMAGE):$(VERSION)-lyrics $(IMAGE):lyrics && $(DOCKER_BUILD) push $(IMAGE):lyrics; \
+	else echo ":lyrics left alone (NO_LATEST is set)"; fi
+	@echo "pushed $(IMAGE):$(VERSION)-lyrics (revision $(REVISION))"
 
 clean:
 	rm -rf bin web/dist
