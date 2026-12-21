@@ -667,6 +667,24 @@ try {
     await dialog.getByText('Suggested times are ready:').waitFor()
     await dialog.getByRole('button', { name: 'Cancel' }).click()
   })
+  await step('artist: remove lines while syncing; the others keep their times', async () => {
+    await ap.getByRole('button', { name: 'Edit lyrics for Harbour Lights' }).click()
+    const dialog = ap.getByRole('dialog', { name: 'Lyrics for “Harbour Lights”' })
+    await dialog.getByRole('button', { name: 'Sync to the music', exact: true }).click()
+    const firstTime = await dialog.getByLabel('Time of line 2').inputValue()
+    assert(firstTime, 'the first sung line has no time to keep')
+    // [Intro] is line 1; removing it moves the first sung line up with its time.
+    await dialog.getByRole('button', { name: 'Remove line 1' }).click()
+    await until(async () => (await dialog.getByLabel('Time of line 1').count()) === 1, 'the first sung line to move up')
+    assert((await dialog.getByLabel('Time of line 1').inputValue()) === firstTime, 'the remaining line lost its time')
+    assert((await dialog.locator('.lyrics-sync .lyrics-section').count()) === 0, 'the section label is still there')
+    // Removing the last line also tidies away the gap left at the end.
+    await dialog.getByRole('button', { name: 'Remove line 3' }).click()
+    await dialog.getByText('1 of 1 lines have a time.').waitFor()
+    assert((await dialog.locator('.lyrics-sync .lyrics-gap').count()) === 0, 'a gap was left at the end')
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await dialog.waitFor({ state: 'detached' })
+  })
   await artistCtx.close()
 
   // ---- Admin ----

@@ -3,6 +3,7 @@ import { api, isApiError } from '../../api/client'
 import type { Autosync, LyricLine, Track } from '../../api/types'
 import { useSite } from '../../app/site'
 import { ActionError, Loading } from '../../app/states'
+import { CloseIcon } from '../../app/icons'
 import { useAction } from '../../app/useQuery'
 import { activeLine, formatLyricTime, isLrc, isSection, isSung, isSynced, parseLyrics, parseLyricTime, retime, sectionLabel, toLrc, toPlainText } from '../../lib/lyrics'
 import { LyricText, lyricsChanged } from '../../player/Lyrics'
@@ -260,6 +261,27 @@ function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
     setUnsure(new Set(lines.flatMap((l, i) => (isSung(l) && !s[i]?.sure ? [i] : []))))
     setCursor(lines.findIndex((l, i) => isSung(l) && s[i]?.timeMs == null && l.timeMs === null))
   }
+  /**
+   * Deletes a line. Every other line keeps its time and any “Check” mark; a gap left beside
+   * another gap, or at either end, goes too. When the line was next to tap, the one after it is.
+   */
+  const removeLine = (i: number) => {
+    const order: number[] = []
+    for (let j = 0; j < lines.length; j++) {
+      if (j === i) continue
+      if (lines[j]!.text === '' && (order.length === 0 || lines[order.at(-1)!]!.text === '')) continue
+      order.push(j)
+    }
+    while (order.length > 0 && lines[order.at(-1)!]!.text === '') order.pop()
+    const moved = new Map(order.map((j, k) => [j, k]))
+    setLines(order.map((j) => lines[j]!))
+    setUnsure(new Set([...unsure].flatMap((j) => (moved.has(j) ? [moved.get(j)!] : []))))
+    const c = cursor === i ? nextWords(lines, i + 1) : cursor
+    setCursor(c < 0 ? -1 : (moved.get(c) ?? -1))
+  }
+  const removeButton = (i: number) => (
+    <Button label={`Remove line ${i + 1}`} size="sm" variant="ghost" icon={<CloseIcon />} iconOnly onClick={() => removeLine(i)} />
+  )
   const stamp = () => {
     if (cursor < 0 || !mine) return
     setTime(cursor, positionMs)
@@ -282,7 +304,7 @@ function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
     <div className="stack">
       <p className="muted" style={{ margin: 0, fontSize: 14 }}>
         Press Play, then press <strong>Next line</strong> (or Space or Enter while it is focused) as each line starts. Choose a line to sync again from
-        there. You can also type a time, like 1:05.25.
+        there. You can also type a time, like 1:05.25, or remove a line with ×.
       </p>
       <div className="row" style={{ alignItems: 'center' }}>
         <Button label={playing ? 'Pause' : mine ? 'Play' : 'Play the track'} onClick={playPause} />
@@ -309,6 +331,7 @@ function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
           ) : isSection(l.text) ? (
             <li key={i} className="lyrics-section">
               <span className="lyrics-section-label">{sectionLabel(l.text)}</span>
+              {removeButton(i)}
             </li>
           ) : (
             <li
@@ -328,6 +351,7 @@ function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
                 ) : null}
               </button>
               <Button label="Now" size="sm" variant="ghost" disabled={!mine} onClick={() => setTime(i, positionMs)} />
+              {removeButton(i)}
             </li>
           ),
         )}
