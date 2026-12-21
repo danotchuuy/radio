@@ -723,7 +723,12 @@ func TestOAuthSignIn(t *testing.T) {
 
 			// PKCE mismatch: the provider saw a different challenge than our verifier makes.
 			state = f.begin(c5, provider, "")
-			f.challenge = "A" + f.challenge[1:]
+			// Always a different first character (a fixed "A" was the same 1 time in 64).
+			first := "A"
+			if f.challenge[0] == 'A' {
+				first = "B"
+			}
+			f.challenge = first + f.challenge[1:]
 			if loc := f.finish(c5, provider, state); loc != "/auth/error?code=provider_error" {
 				t.Fatalf("PKCE mismatch: %q", loc)
 			}
