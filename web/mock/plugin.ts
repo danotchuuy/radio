@@ -26,7 +26,7 @@ const plays = new Map<string, Play>()
 const uploads = new Map<string, { kind: 'track' | 'artwork' | 'image'; id: string; size: number; received: number }>()
 const emailChanges = new Map<string, { userId: string; newEmail: string; old: boolean; new: boolean }>()
 // Counters the browser tests read from /api/_mock/state.
-const stats = { heartbeats: [] as { sessionId: string; positionMs: number; segment: number; at: number }[], ended: [] as string[], mediaOk: 0, mediaDenied: 0, tokensIssued: 0, csrfRejected: 0, uploadsBytes: 0, grants: 0 }
+const stats = { heartbeats: [] as { sessionId: string; positionMs: number; segment: number; at: number }[], ended: [] as string[], mediaOk: 0, mediaDenied: 0, tokensIssued: 0, csrfRejected: 0, uploadsBytes: 0, grants: 0, lastUpload: null as null | { kind: string; contentType: string; size: number; head: string } }
 
 class HttpError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {
@@ -605,6 +605,7 @@ async function mockPages(c: Ctx, path: string): Promise<boolean> {
     }
     u.received = body.length
     stats.uploadsBytes += body.length
+    stats.lastUpload = { kind: u.kind, contentType: String(req.headers['content-type'] ?? ''), size: body.length, head: body.subarray(0, 32).toString('base64') }
     res.statusCode = 200
     res.end()
     return true

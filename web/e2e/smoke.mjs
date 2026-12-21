@@ -426,6 +426,44 @@ try {
     await ap.getByRole('button', { name: 'Send counter-notice' }).click()
     await ap.getByText('Counter-notice sent').first().waitFor()
   })
+  await step('artist: crop the profile picture with previews before it uploads', async () => {
+    await ap.goto('/artist/profile')
+    const bytes = (await state()).uploadsBytes
+    await ap.getByLabel(/Choose a JPEG, PNG or WebP image/).setInputFiles(join(root, 'e2e', 'fixtures', 'wide.png'))
+    const dialog = ap.getByRole('dialog', { name: 'Crop your picture' })
+    await dialog.getByText('Artist page').waitFor()
+    for (const label of ['Artist page', 'Lists', 'Small']) assert(await dialog.getByText(label, { exact: true }).isVisible(), `no ${label} preview`)
+    assert((await state()).uploadsBytes === bytes, 'the picture was uploaded before it was cropped')
+
+    // Zoom in with the keyboard until the crop is too small, then the warning shows.
+    const frame = dialog.getByRole('group', { name: /Picture crop/ })
+    await frame.focus()
+    for (let i = 0; i < 12; i++) await ap.keyboard.press('+')
+    await dialog.getByText('This crop may look blurry').waitFor()
+    // Drag moves the picture, and the previews follow the frame.
+    const img = dialog.getByAltText('The picture being cropped')
+    const before = await img.evaluate((el) => el.style.left)
+    const box = await frame.boundingBox()
+    await ap.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await ap.mouse.down()
+    await ap.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2, { steps: 5 })
+    await ap.mouse.up()
+    assert((await img.evaluate((el) => el.style.left)) !== before, 'dragging did not move the picture')
+
+    await dialog.screenshot({ path: join(out, 'picture-editor.png') })
+    // Back to the whole height of the picture, then save.
+    await dialog.getByRole('button', { name: 'Reset' }).click()
+    assert(!(await dialog.getByText('This crop may look blurry').isVisible()), 'the warning stayed after reset')
+    await dialog.getByRole('button', { name: 'Save picture' }).click()
+    await ap.getByText('Picture saved.').waitFor()
+    const up = (await state()).lastUpload
+    assert(up && up.kind === 'image' && up.contentType === 'image/png', `unexpected upload ${JSON.stringify(up)}`)
+    // A PNG's width and height are at bytes 16 to 23: the saved picture is the 400-pixel square.
+    const head = Buffer.from(up.head, 'base64')
+    assert(head.readUInt32BE(16) === 400 && head.readUInt32BE(20) === 400, `saved ${head.readUInt32BE(16)}x${head.readUInt32BE(20)}, want 400x400`)
+    await ap.screenshot({ path: join(out, 'artist-picture.png'), fullPage: true })
+  })
+
   await artistCtx.close()
 
   // ---- Admin ----
