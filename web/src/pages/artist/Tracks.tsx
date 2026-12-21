@@ -5,7 +5,7 @@ import { ActionError, ErrorView, Loading } from '../../app/states'
 import { useAction, useQuery } from '../../app/useQuery'
 import { readFileDetails } from '../../lib/audioTags'
 import { formatDuration } from '../../lib/format'
-import { Button, Checkbox, ConfirmDialog, Dialog, EmptyState, Notice, Progress, TextArea, TextField, useToast } from '../../ui'
+import { Button, Checkbox, ConfirmDialog, Dialog, EmptyState, Notice, Progress, Select, TextArea, TextField, useToast } from '../../ui'
 import { putFile } from '../../api/upload'
 import { AUDIO_ACCEPT, contentTypeOf, IMAGE_ACCEPT, TrackStatusBadge, useTrackPolling, useUpload } from './common'
 import { LyricsEditor } from './LyricsEditor'
@@ -20,6 +20,29 @@ const parseCredits = (text: string): Credit[] =>
 
 const creditsText = (credits: Credit[]) => credits.map((c) => `${c.role}: ${c.name}`).join('\n')
 
+/** What to do with cover art found in an added file. */
+type CoverUse = 'none' | 'track' | 'release'
+
+/**
+ * The choices for a found cover, first the default. Outside a release it becomes the track's own
+ * artwork. In a release it fills the release's artwork when there is none; existing release artwork
+ * is kept unless the artist chooses otherwise.
+ */
+function coverChoices(artwork: ReleaseArtwork | undefined): { value: CoverUse; label: string }[] {
+  if (!artwork) return [{ value: 'track', label: 'Use it as the track’s artwork' }, { value: 'none', label: 'Don’t use it' }]
+  if (!artwork.has)
+    return [
+      { value: 'release', label: 'Use it as the release artwork' },
+      { value: 'track', label: 'Use it for this track only' },
+      { value: 'none', label: 'Don’t use it' },
+    ]
+  return [
+    { value: 'none', label: 'Keep the release artwork' },
+    { value: 'track', label: 'Use it for this track only' },
+    { value: 'release', label: 'Replace the release artwork' },
+  ]
+}
+
 /**
  * Adds or edits a track. When adding, the artist can start from the audio file: its tags
  * pre-fill the form, and the file is uploaded as soon as the track is created.
@@ -32,7 +55,7 @@ function TrackDialog(props: {
   nextPosition: number
   /** Positions already taken in the release, so a tagged track number is used only when free. */
   usedPositions?: number[]
-  /** The release's artwork, so cover art embedded in the file can be offered for it. */
+  /** The release's artwork, so cover art embedded in the file can be offered for it too. */
   artwork?: ReleaseArtwork
   onSaved: (t: Track, file?: File) => void
 }) {
@@ -46,7 +69,7 @@ function TrackDialog(props: {
   const [filled, setFilled] = useState<string | null>(null)
   const [taggedNumber, setTaggedNumber] = useState<number | null>(null)
   const [cover, setCover] = useState<Blob | null>(null)
-  const [useCover, setUseCover] = useState(false)
+  const [coverUse, setCoverUse] = useState<CoverUse>('none')
   const latest = useRef(0)
   // A preview address for the embedded cover, released when it changes or the dialog closes.
   const [coverUrl, setCoverUrl] = useState<string | null>(null)
@@ -69,8 +92,7 @@ function TrackDialog(props: {
     setCredits(creditsText(d.credits))
     setTaggedNumber(d.trackNumber)
     setCover(d.cover)
-    // Offered by default only when the release has no artwork yet, so nothing is replaced unasked.
-    setUseCover(d.cover !== null && props.artwork !== undefined && !props.artwork.has)
+    setCoverUse(d.cover ? coverChoices(props.artwork)[0]!.value : 'none')
     setFilled(d.fromTags ? 'Filled in from the file’s tags. Check the details before adding.' : 'This file has no title tag, so the title comes from its name.')
   }
 
@@ -80,16 +102,22 @@ function TrackDialog(props: {
       props.onSaved(await api.updateTrack(track.id, body))
     } else {
       const free = taggedNumber !== null && props.releaseId !== undefined && !(props.usedPositions ?? []).includes(taggedNumber)
-      const saved = await api.createTrack({ ...body, releaseId: props.releaseId, position: free ? taggedNumber : props.nextPosition })
-      if (cover && useCover && props.artwork && props.releaseId) {
+      let saved = await api.createTrack({ ...body, releaseId: props.releaseId, position: free ? taggedNumber : props.nextPosition })
+      if (cover && coverUse !== 'none') {
         // The track is already created: a problem with the picture must not lose it.
         try {
-          const link = await api.artworkUpload(props.releaseId, { contentType: cover.type, sizeBytes: cover.size })
-          await putFile(link, cover).done
-          props.artwork.onChanged((await api.artworkComplete(props.releaseId, link.key)).artworkUrl)
+          if (coverUse === 'release' && props.artwork && props.releaseId) {
+            const link = await api.artworkUpload(props.releaseId, { contentType: cover.type, sizeBytes: cover.size })
+            await putFile(link, cover).done
+            props.artwork.onChanged((await api.artworkComplete(props.releaseId, link.key)).artworkUrl)
+          } else {
+            const link = await api.trackArtworkUpload(saved.id, { contentType: cover.type, sizeBytes: cover.size })
+            await putFile(link, cover).done
+            saved = await api.trackArtworkComplete(saved.id, link.key)
+          }
           toast('Artwork set from the file')
         } catch {
-          toast('The cover in the file could not be used. You can upload artwork below.', { tone: 'error' })
+          toast('The cover in the file could not be used. You can add artwork yourself below.', { tone: 'error' })
         }
       }
       props.onSaved(saved, file ?? undefined)
@@ -114,14 +142,14 @@ function TrackDialog(props: {
             <span className="muted" style={{ fontSize: 14 }} role="status">
               {reading ? 'Reading the file’s details…' : (filled ?? 'Optional. Upload the best quality you have: WAV, FLAC or AIFF. Its title and credits are filled in for you.')}
             </span>
-            {cover && coverUrl && props.artwork ? (
+            {cover && coverUrl ? (
               <div className="row" style={{ alignItems: 'center', gap: 12, flexWrap: 'nowrap' }}>
                 <img src={coverUrl} alt="Cover art found in the file" width={56} height={56} style={{ borderRadius: 6, objectFit: 'cover' }} />
-                <Checkbox
-                  label={props.artwork.has ? 'Replace the release artwork with this cover' : 'Use this cover as the release artwork'}
-                  checked={useCover}
-                  onChange={setUseCover}
-                />
+                {props.artwork ? (
+                  <Select<CoverUse> label="Use the cover from the file" value={coverUse} onChange={setCoverUse} options={coverChoices(props.artwork)} />
+                ) : (
+                  <Checkbox label="Use this cover as the track’s artwork" checked={coverUse === 'track'} onChange={(on) => setCoverUse(on ? 'track' : 'none')} />
+                )}
               </div>
             ) : null}
           </div>

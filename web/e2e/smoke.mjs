@@ -448,11 +448,12 @@ try {
     await dialog.getByText(/Filled in from the file/).waitFor()
     assert((await dialog.getByLabel('Title').inputValue()) === 'Harbour Lights', 'the title was not read from the tags')
     assert((await dialog.getByLabel('Credits').inputValue()) === 'Written by: A. Writer', 'the credits were not read from the tags')
-    // The file carries cover art. This release already has artwork, so replacing it is offered but not preselected.
+    // The file carries cover art. This release already has artwork, so keeping it is the default.
     await dialog.getByAltText('Cover art found in the file').waitFor()
-    const useCover = dialog.getByLabel('Replace the release artwork with this cover')
-    assert(!(await useCover.isChecked()), 'replacing existing artwork must not be preselected')
-    await useCover.check()
+    const coverUse = dialog.getByRole('combobox', { name: 'Use the cover from the file' })
+    assert(/Keep the release artwork/.test((await coverUse.textContent()) ?? ''), 'replacing existing artwork must not be preselected')
+    await coverUse.click()
+    await ap.getByRole('option', { name: 'Replace the release artwork' }).click()
     const artBefore = await ap.getByAltText('Current artwork').getAttribute('src')
     await dialog.getByRole('button', { name: 'Add and upload' }).click()
     await ap.getByText('Artwork set from the file').first().waitFor()
@@ -463,6 +464,20 @@ try {
     // The tagged track number (4) is free in this release, so it is used.
     const row = ap.locator('li.item-card', { has: ap.locator('strong', { hasText: /^Harbour Lights$/ }) })
     assert((await row.locator('.num').first().innerText()).trim() === '4', 'the tagged track number was not used')
+  })
+
+  await step('artist: a track added from its file outside a release takes the file’s cover as its own artwork', async () => {
+    await ap.goto('/artist/releases')
+    await ap.getByRole('button', { name: 'Add a track' }).click()
+    const dialog = ap.getByRole('dialog')
+    await dialog.getByLabel('Audio file').setInputFiles(join(root, 'e2e', 'fixtures', 'tagged.mp3'))
+    await dialog.getByAltText('Cover art found in the file').waitFor()
+    const useCover = dialog.getByLabel('Use this cover as the track’s artwork')
+    assert(await useCover.isChecked(), 'the cover is not used by default for a track in no release')
+    await dialog.getByLabel('Title').fill('Cover Song')
+    await dialog.getByRole('button', { name: 'Add and upload' }).click()
+    await ap.getByText('Artwork set from the file').first().waitFor()
+    await ap.getByAltText('Artwork for Cover Song').waitFor()
   })
 
   await step('artist: a track in no release can be added to a release', async () => {
