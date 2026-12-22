@@ -1,5 +1,6 @@
 // Audio for the mock back end, generated in memory so that no binary files are committed.
 import { createCipheriv, randomBytes } from 'node:crypto'
+import { crc32, deflateSync } from 'node:zlib'
 
 /** A 30-second mono WAV: a soft two-note tone that differs per track. The preview clip. */
 export function previewWav(seed: number, seconds = 30): Buffer {
@@ -80,4 +81,26 @@ export function artSvg(id: string, label: string): string {
   for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) % 360
   const esc = label.replace(/[<>&"]/g, '')
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="hsl(${h} 70% 45%)"/><stop offset="1" stop-color="hsl(${(h + 70) % 360} 70% 25%)"/></linearGradient></defs><rect width="400" height="400" fill="url(#g)"/><circle cx="${100 + (h % 200)}" cy="${120 + (h % 160)}" r="${60 + (h % 80)}" fill="rgb(255 255 255 / 0.12)"/><text x="24" y="368" font-family="system-ui,sans-serif" font-size="28" font-weight="700" fill="rgb(255 255 255 / 0.92)">${esc.slice(0, 22)}</text></svg>`
+}
+
+/** A square PNG of one colour: the app icons the server would generate. */
+export function solidPng(size: number, hex: string): Buffer {
+  const rgb = /^#([0-9a-f]{6})$/i.test(hex) ? Buffer.from(hex.slice(1), 'hex') : Buffer.from([0x3b, 0x6f, 0xd4])
+  const chunk = (type: string, data: Buffer) => {
+    const head = Buffer.alloc(8)
+    head.writeUInt32BE(data.length, 0)
+    head.write(type, 4)
+    const crc = Buffer.alloc(4)
+    crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])), 0)
+    return Buffer.concat([head, data, crc])
+  }
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(size, 0)
+  ihdr.writeUInt32BE(size, 4)
+  ihdr[8] = 8 // bit depth
+  ihdr[9] = 2 // truecolour
+  // Each row: filter byte 0, then RGB per pixel.
+  const row = Buffer.concat([Buffer.from([0]), ...Array.from({ length: size }, () => rgb)])
+  const pixels = Buffer.concat(Array.from({ length: size }, () => row))
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(pixels)), chunk('IEND', Buffer.alloc(0))])
 }

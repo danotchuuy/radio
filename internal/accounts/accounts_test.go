@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"io"
 	"log/slog"
 	"net/http"
@@ -2265,5 +2266,72 @@ func TestPatreonAccess(t *testing.T) {
 	art.want(200, "GET", "/api/artist", nil, &a)
 	if a.PatreonLinked || a.PatreonMinCents != nil {
 		t.Fatalf("artist after unlinking: %+v", a)
+	}
+}
+
+func TestManifestAndAppIcons(t *testing.T) {
+	e := newEnv(t)
+	c := e.client()
+	var mf manifestJSON
+	c.want(200, "GET", "/manifest.webmanifest", nil, &mf)
+	if mf.Name != testSiteName || mf.StartURL != "/" || mf.Display != "standalone" || mf.ThemeColor != "#123456" {
+		t.Fatalf("manifest: %+v", mf)
+	}
+	srcs := map[string]bool{}
+	for _, ic := range mf.Icons {
+		srcs[ic.Src+" "+ic.Sizes+" "+ic.Purpose] = true
+	}
+	for _, want := range []string{"/app-icon-192.png 192x192 ", "/app-icon-512.png 512x512 ", "/app-icon-512.png 512x512 maskable"} {
+		if !srcs[want] {
+			t.Fatalf("icons %v lack %q", srcs, want)
+		}
+	}
+	for path, size := range map[string]int{"/app-icon-192.png": 192, "/app-icon-512.png": 512, "/apple-touch-icon.png": 180} {
+		resp, err := http.Get(e.srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := png.Decode(resp.Body)
+		resp.Body.Close()
+		if err != nil || img.Bounds().Dx() != size || img.Bounds().Dy() != size {
+			t.Fatalf("%s: %v %v", path, err, img)
+		}
+		// Corner in the accent colour, centre dot white.
+		if r, g, b, _ := img.At(1, 1).RGBA(); r>>8 != 0x12 || g>>8 != 0x34 || b>>8 != 0x56 {
+			t.Fatalf("%s corner = %x %x %x", path, r>>8, g>>8, b>>8)
+		}
+		if r, _, _, _ := img.At(size/2, size/2).RGBA(); r>>8 != 0xff {
+			t.Fatalf("%s centre not white", path)
+		}
+	}
+
+	// The site's own icons win.
+	dir := e.cfg.BrandAssetsDir
+	for _, f := range []string{"icon-192.png", "icon-512.png", "icon.svg"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.want(200, "GET", "/manifest.webmanifest", nil, &mf)
+	srcs = map[string]bool{}
+	for _, ic := range mf.Icons {
+		srcs[ic.Src+" "+ic.Sizes] = true
+	}
+	for _, want := range []string{"/api/site/brand/icon-192.png 192x192", "/api/site/brand/icon-512.png 512x512", "/api/site/brand/icon.svg any"} {
+		if !srcs[want] {
+			t.Fatalf("icons %v lack %q", srcs, want)
+		}
+	}
+	noRedirect := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := noRedirect.Get(e.srv.URL + "/app-icon-192.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "/api/site/brand/icon-192.png" {
+		t.Fatalf("own icon: %d %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	if shortName("A Rather Long Listening Room") != "A" || shortName("Harbourlights Radio") != "Harbourlight" || shortName("Short") != "Short" {
+		t.Fatal("shortName")
 	}
 }

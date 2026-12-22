@@ -22,6 +22,8 @@ address creates the account.
 | --- | --- | --- |
 | `GET /api/site` | public | → `Site` (includes `signInMethods`) |
 | `GET /api/site/brand/{file}` | public | logo, icon, link-preview image from `BRAND_ASSETS_DIR` |
+| `GET /manifest.webmanifest` | public | Web app manifest for installing the site: `SITE_NAME`, `SITE_TAGLINE`, `BRAND_ACCENT_COLOR` and icons |
+| `GET /app-icon-192.png`, `/app-icon-512.png`, `/apple-touch-icon.png` | public | The brand file `icon-192.png`, `icon-512.png` or `apple-touch-icon.png` (302 to it), else a plain generated icon: a white record on the accent colour |
 | `POST /api/auth/email/start` | public | `{email,next?}` → 202 always (never reveals whether the address has an account) |
 | `POST /api/auth/email/finish` | public | `{token}` → `{me: Me, purpose, next}` (sets the cookie for `sign_in`) |
 | `GET /api/auth/oauth/{provider}/start` | public | `?next=&link=1` → 302 to Google, Discord or Twitch; 404 when not configured |
