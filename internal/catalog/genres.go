@@ -121,3 +121,12 @@ func nonNil(s []string) []string {
 	}
 	return s
 }
+
+// GenreName returns a genre's display name, and whether the id is a genre.
+func GenreName(id string) (string, bool) {
+	i, ok := genreIndex[id]
+	if !ok {
+		return "", false
+	}
+	return Genres[i].Name, true
+}

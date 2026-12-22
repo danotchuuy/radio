@@ -32,6 +32,7 @@ import (
 	"github.com/danotchuuy/radio/internal/media"
 	"github.com/danotchuuy/radio/internal/moderation"
 	"github.com/danotchuuy/radio/internal/payouts"
+	"github.com/danotchuuy/radio/internal/stations"
 	"github.com/danotchuuy/radio/internal/web"
 	"github.com/danotchuuy/radio/internal/whisper"
 )
@@ -132,6 +133,7 @@ func run(log *slog.Logger) error {
 	payoutsMod := payouts.New(deps, billingMod)
 	libraryMod := library.New(deps)
 	accessMod := access.New(deps)
+	stationsMod := stations.New(deps)
 
 	// Cross-module wiring. Each package defines the small interface it needs;
 	// this is the only place that knows who implements it.
@@ -145,7 +147,10 @@ func run(log *slog.Logger) error {
 		if err := libraryMod.ForgetUser(ctx, userID); err != nil {
 			return err
 		}
-		return accessMod.ForgetUser(ctx, userID)
+		if err := accessMod.ForgetUser(ctx, userID); err != nil {
+			return err
+		}
+		return stationsMod.ForgetUser(ctx, userID)
 	})
 	mediaMod.SetSubscriberChecker(accountsMod)
 	mediaMod.SetAccessChecker(accessMod)
@@ -155,7 +160,7 @@ func run(log *slog.Logger) error {
 	payoutsMod.SetNotifier(notices)
 	payoutsMod.SetFeeBackfiller(billingMod)
 
-	modules := []app.Module{mailMod, accountsMod, catalogMod, moderationMod, mediaMod, billingMod, payoutsMod, libraryMod, accessMod}
+	modules := []app.Module{mailMod, accountsMod, catalogMod, moderationMod, mediaMod, billingMod, payoutsMod, libraryMod, accessMod, stationsMod}
 
 	workers := river.NewWorkers()
 	var periodic []*river.PeriodicJob

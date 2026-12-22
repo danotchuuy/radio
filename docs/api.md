@@ -320,6 +320,30 @@ type MyAccess = { artist: ArtistCard; expiresAt: string }
 - Grants cover all of the artist's music, including releases marked members-only for Twitch or
   Patreon.
 
+## Stations — `internal/stations`
+
+Endless radio from a starting point. Tracks sharing the most genres with the seed come first,
+tracks the listener gave a thumbs up are favoured, and their thumbs-down tracks, what they played
+in the last 6 hours and what the station already queued are left out. No artist plays twice in a
+row and at most 3 per batch while there is a choice; each batch keeps 3 places for tracks sharing no
+genre with the seed, and when close matches run out the station widens to any public track.
+Plays from a station count like any other. Listener-behaviour matching is not built: the thumbs
+are collected for it, and the admin data page shows how much listening there is to work with.
+
+| Route | Who | Body / result |
+| --- | --- | --- |
+| `POST /api/stations/next` | anyone | `{seed: 'track:<id>'|'artist:<slug>'|'release:<id>'|'genre:<id>', exclude?: string[]}` → `StationBatch` of up to 20. Send everything already queued in `exclude` (the last 500 count). A track station's first batch starts with that track. 404 for a seed the public can't see |
+| `PUT /api/me/ratings/{trackId}` | user | `{rating: 1 | -1 | 0}` → 204; 0 clears it |
+| `GET /api/me/ratings?ids=a,b` | user | → `{ratings: {[trackId]: 1 | -1}}` for up to 100 tracks; unrated tracks are absent |
+| `GET /api/admin/stations/data` | admin | → `{days: 90, members, plays, skips, ratings, tracksWithListeners, minListeners: 20, behaviourMatching: false}` |
+
+```ts
+type StationBatch = { seed: { kind: 'track'|'artist'|'release'|'genre'; id: string; title: string;
+    genres: string[] };
+  items: { track: Track;
+    reason: { kind: 'seed' | 'shared_genres' | 'liked' | 'discovery'; genres?: string[] } }[] }
+```
+
 ## Media — `internal/media`
 
 | Route | Guard | Body → Response |
