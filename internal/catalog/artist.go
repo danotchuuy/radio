@@ -411,7 +411,11 @@ func (m *Module) createTrack(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if today >= int64(m.d.Cfg.UploadsPerDay) {
+	perDay := int64(m.d.Cfg.UploadsPerDay)
+	if a.TracksPerDay != nil {
+		perDay = int64(*a.TracksPerDay)
+	}
+	if today >= perDay {
 		return web.Err(errRateStatus, "rate_limited", "The daily limit for new tracks has been reached. Try again tomorrow.")
 	}
 

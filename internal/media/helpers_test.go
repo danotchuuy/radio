@@ -213,6 +213,8 @@ func newEnv(t *testing.T, opts ...envOpt) *env {
 	clock := newClock()
 	storage := newMemStorage()
 	cfg := &config.Config{
+		UploadMaxMB: 500, UploadMaxMinutes: 20, UploadsPerDay: 10,
+		StorageBaseMB: 2048, StorageMBPer1000Plays: 1024, StorageMaxMB: 51200,
 		SiteActive:      true,
 		PublicBaseURL:   testIssuer,
 		MediaBaseURL:    testMediaURL,

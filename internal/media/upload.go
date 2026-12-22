@@ -20,8 +20,8 @@ import (
 )
 
 const (
-	maxAudioBytes = 500 << 20 // 500 MB master
-	maxImageBytes = 10 << 20  // 10 MB artwork or artist image
+	maxAudioBytes = 2000 << 20 // the largest UPLOAD_MAX_MB allows; each artist's limit is lower
+	maxImageBytes = 10 << 20   // 10 MB artwork or artist image
 	uploadLinkTTL = 15 * time.Minute
 
 	metaOwner  = "owner"  // artist id, signed into the upload link
@@ -112,7 +112,8 @@ func (m *Module) handleTrackUpload(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	track, err := store.New(m.d.Pool).GetTrackStatusForArtist(r.Context(), store.GetTrackStatusForArtistParams{ID: trackID, ArtistID: id.ArtistID})
+	q := store.New(m.d.Pool)
+	track, err := q.GetTrackStatusForArtist(r.Context(), store.GetTrackStatusForArtistParams{ID: trackID, ArtistID: id.ArtistID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return web.ErrNotFound
 	}
@@ -121,6 +122,16 @@ func (m *Module) handleTrackUpload(w http.ResponseWriter, r *http.Request) error
 	}
 	if !uploadableStatus(track.Status) {
 		return errConflict("This track already has audio.")
+	}
+	limits, _, err := m.limitsFor(r.Context(), q, id.ArtistID)
+	if err != nil {
+		return err
+	}
+	if req.SizeBytes > limits.MaxFileBytes {
+		return errTooLarge(limits)
+	}
+	if err := m.checkStorage(r.Context(), q, id.ArtistID, &trackID, req.SizeBytes, limits); err != nil {
+		return err
 	}
 	link, err := m.link(r.Context(), originalKey(trackID), PutSpec{
 		ContentType: req.ContentType,
@@ -179,6 +190,22 @@ func (m *Module) handleTrackUploadComplete(w http.ResponseWriter, r *http.Reques
 	if info.Size <= 0 || info.Size > maxAudioBytes || !audioTypes[mediaType(info.ContentType)] ||
 		info.Metadata[metaOwner] != id.ArtistID.String() {
 		return errInvalid("The uploaded file is not an accepted audio file.")
+	}
+	// Again, in case an admin lowered a limit or another upload used the
+	// space since the link was issued.
+	limits, _, err := m.limitsFor(ctx, q, id.ArtistID)
+	if err != nil {
+		return err
+	}
+	if info.Size > limits.MaxFileBytes {
+		return errTooLarge(limits)
+	}
+	if err := m.checkStorage(ctx, q, id.ArtistID, &trackID, info.Size, limits); err != nil {
+		return err
+	}
+	size := info.Size
+	if err := q.SetOriginalBytes(ctx, store.SetOriginalBytesParams{ID: trackID, OriginalBytes: &size}); err != nil {
+		return err
 	}
 
 	if err := q.MarkTrackProcessing(ctx, store.MarkTrackProcessingParams{ID: trackID, OriginalKey: &key}); err != nil {

@@ -121,8 +121,13 @@ DELETE FROM releases WHERE id = sqlc.arg(id);
 -- name: WithdrawRelease :exec
 UPDATE releases SET deleted_at = now() WHERE id = sqlc.arg(id);
 
+-- tracks_per_day is an admin's override (artist_limits belongs to media).
 -- name: LockArtistForUpload :one
-SELECT terms_accepted_at, suspended_at FROM artists WHERE id = sqlc.arg(id) FOR UPDATE;
+SELECT a.terms_accepted_at, a.suspended_at, l.tracks_per_day
+FROM artists a
+LEFT JOIN artist_limits l ON l.artist_id = a.id
+WHERE a.id = sqlc.arg(id)
+FOR UPDATE OF a;
 
 -- Counts withdrawn tracks too, so deleting does not free a slot.
 -- name: CountTracksCreatedSince :one

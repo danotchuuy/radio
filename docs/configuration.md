@@ -166,6 +166,11 @@ from Stripe.
 | `TOKEN_SIGNING_KEY` | empty | Base64 Ed25519 seed that signs playback tokens: `openssl rand -base64 32` |
 | `TOKEN_TTL` | `20m` | Lifetime of a playback token |
 | `UPLOADS_PER_DAY` | `10` | New tracks an artist may create per day |
+| `UPLOAD_MAX_MB` | `500` | Largest audio file accepted, in megabytes (at most 2000) |
+| `UPLOAD_MAX_MINUTES` | `20` | Longest track accepted; a longer one fails conversion with a message |
+| `STORAGE_BASE_MB` | `2048` | Storage every artist starts with: original files plus the converted copies |
+| `STORAGE_MB_PER_1000_PLAYS` | `1024` | Added for every 1,000 counted plays of the artist's music by paying members; `0` keeps everyone at the base |
+| `STORAGE_MAX_MB` | `51200` | The most plays can raise an artist's storage to. Admins can set any artist's limits by hand |
 | `TERMS_VERSION` | `1` | Version of the upload terms recorded when an artist accepts them |
 
 All four R2 settings must be set, or the upload routes return 503. Conversion runs only in worker

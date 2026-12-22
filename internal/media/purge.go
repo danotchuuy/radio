@@ -230,6 +230,7 @@ func (w *sweepWorker) Work(ctx context.Context, _ *river.Job[SweepArgs]) error {
 	if _, err := q.CloseAbandonedSessions(ctx, m.now().UTC().Add(-abandonedAfter)); err != nil {
 		note(err, "close abandoned sessions", uuid.Nil)
 	}
+	note(m.measureOriginals(ctx), "measure originals", uuid.Nil)
 	return firstErr
 }
 

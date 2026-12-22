@@ -219,6 +219,13 @@ body { margin: 0; font-family: var(--font-family-body); background: var(--color-
 .stat-value { font-size: 26px; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
 .stat-note { font-size: 13px; color: var(--color-text-secondary); }
 
+/* Upload limits: the storage meter on the artist's music pages */
+.limits .stat-value { font-size: 22px; }
+.limits-usage { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.limits-note { font-size: 14px; }
+.limits-line { margin: 0; font-size: 14px; }
+.limits-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
+
 /* Charts. One series, one hue: blue from the data-viz palette, stepped for each mode. */
 .viz { --series-1: #257de0; --viz-grid: var(--color-border); }
 @media (prefers-color-scheme: dark) { .viz { --series-1: #338ced; } }

@@ -1,11 +1,12 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
-import { NavLink } from 'react-router'
+import { NavLink, useSearchParams } from 'react-router'
 import { api } from '../../api/client'
-import type { AdminMonth, AdminPayout, AuditEntry, FraudFlag, List, Payout, Takedown, TakedownStatus } from '../../api/types'
+import type { AdminLimits, AdminMonth, AdminPayout, ArtistCard, AuditEntry, FraudFlag, LimitsOverride, List, Payout, Takedown, TakedownStatus } from '../../api/types'
 import { useMoney } from '../../app/site'
 import { ActionError, Page, QueryView } from '../../app/states'
 import { useAction, useQuery, type Query } from '../../app/useQuery'
 import { currentMonth, formatDateTime, formatMonth } from '../../lib/format'
+import { formatBytes, minutesText } from '../../lib/limits'
 import { Badge, Button, ConfirmDialog, DataTable, Dialog, EmptyState, Link, Notice, Select, Tabs, TextArea, TextField, useToast, type Tone } from '../../ui'
 import { TAKEDOWN } from '../artist/Takedowns'
 
@@ -17,6 +18,7 @@ function AdminPage({ title, intro, children, actions }: { title: string; intro?:
         <NavLink to="/admin/flags" className="nav-link">Fraud flags</NavLink>
         <NavLink to="/admin/months" className="nav-link">Months</NavLink>
         <NavLink to="/admin/payouts" className="nav-link">Payouts</NavLink>
+        <NavLink to="/admin/limits" className="nav-link">Upload limits</NavLink>
         <NavLink to="/admin/audit" className="nav-link">Audit log</NavLink>
       </nav>
       {children}
@@ -441,6 +443,164 @@ export function AdminAudit() {
           </>
         )}
       </QueryView>
+    </AdminPage>
+  )
+}
+
+// Upload limits
+
+/** One editable limit: the field's text ('' keeps the site setting) and its allowed range. */
+type LimitField = { key: 'maxFileMb' | 'maxMinutes' | 'tracksPerDay' | 'storageMb'; label: string; min: number; max: number; error: string }
+const LIMIT_FIELDS: LimitField[] = [
+  { key: 'maxFileMb', label: 'Largest file (MB)', min: 1, max: 2000, error: 'The file size limit must be between 1 and 2,000 MB.' },
+  { key: 'maxMinutes', label: 'Longest track (minutes)', min: 1, max: 600, error: 'The length limit must be between 1 and 600 minutes.' },
+  { key: 'tracksPerDay', label: 'New tracks per day', min: 0, max: 1000, error: 'Tracks per day must be between 0 and 1,000.' },
+  { key: 'storageMb', label: 'Storage (MB)', min: 0, max: 10_000_000, error: 'Storage must be between 0 and 10,000,000 MB.' },
+]
+type LimitTexts = Record<LimitField['key'], string>
+
+const textsOf = (o: LimitsOverride): LimitTexts => ({
+  maxFileMb: o.maxFileMb?.toString() ?? '',
+  maxMinutes: o.maxMinutes?.toString() ?? '',
+  tracksPerDay: o.tracksPerDay?.toString() ?? '',
+  storageMb: o.storageMb?.toString() ?? '',
+})
+
+/** The value in force for a field, for the hint under it. */
+function effectiveText(f: LimitField, l: AdminLimits): string {
+  const e = l.effective
+  const set = l.override[f.key] !== null && l.override[f.key] !== undefined
+  const source = set ? 'set for this artist' : f.key === 'storageMb' ? 'earned through plays' : 'site setting'
+  const value =
+    f.key === 'maxFileMb' ? formatBytes(e.maxFileBytes) : f.key === 'maxMinutes' ? minutesText(e.maxMinutes) : f.key === 'tracksPerDay' ? e.tracksPerDay.toLocaleString('en-US') : formatBytes(e.storageBytes)
+  return `Now ${value} (${source}). Leave empty for the ${f.key === 'storageMb' ? 'allowance earned through plays' : 'site setting'}.`
+}
+
+function LimitsEditor({ slug }: { slug: string }) {
+  const toast = useToast()
+  const q = useQuery(`adm-limits:${slug}`, (signal) => api.adminArtistLimits(slug, signal))
+  return (
+    <QueryView query={q}>
+      {(data) => (
+        <LimitsForm
+          key={JSON.stringify(data.override)}
+          slug={slug}
+          data={data}
+          onSaved={(next, cleared) => {
+            q.setData(next)
+            toast(cleared ? `${next.artist} is back on the site settings` : `Limits saved for ${next.artist}`)
+          }}
+        />
+      )}
+    </QueryView>
+  )
+}
+
+function LimitsForm({ slug, data, onSaved }: { slug: string; data: AdminLimits; onSaved: (l: AdminLimits, cleared: boolean) => void }) {
+  const [texts, setTexts] = useState<LimitTexts>(() => textsOf(data.override))
+  const [note, setNote] = useState(data.override.note ?? '')
+  const [tried, setTried] = useState(false)
+  const problems = Object.fromEntries(
+    LIMIT_FIELDS.map((f) => {
+      const t = texts[f.key].trim().replace(/,/g, '')
+      if (t === '') return [f.key, null]
+      const n = Number(t)
+      return [f.key, /^\d+$/.test(t) && n >= f.min && n <= f.max ? null : f.error]
+    }),
+  ) as Record<LimitField['key'], string | null>
+  const noteError = note.trim().length > 200 ? 'Keep the note to 200 characters.' : null
+  const save = useAction(async (clear: boolean) => {
+    const body: LimitsOverride = clear ? {} : { note: note.trim() }
+    if (!clear) for (const f of LIMIT_FIELDS) {
+      const t = texts[f.key].trim().replace(/,/g, '')
+      body[f.key] = t === '' ? null : Number(t)
+    }
+    onSaved(await api.setAdminArtistLimits(slug, body), clear)
+  })
+  const e = data.effective
+  return (
+    <div className="stack">
+      <dl className="kv" aria-label={`Limits in force for ${data.artist}`}>
+        <dt>Artist</dt><dd>{data.artist} <span className="muted">· {slug}</span></dd>
+        <dt>Storage used</dt><dd className="num">{formatBytes(data.usedBytes)} of {formatBytes(e.storageBytes)}{e.storageSet ? ' (set by hand)' : ' (earned)'}</dd>
+        <dt>Largest file</dt><dd className="num">{formatBytes(e.maxFileBytes)}</dd>
+        <dt>Longest track</dt><dd>{minutesText(e.maxMinutes)}</dd>
+        <dt>New tracks per day</dt><dd className="num">{e.tracksPerDay.toLocaleString('en-US')}</dd>
+      </dl>
+      <form
+        className="stack"
+        noValidate
+        onSubmit={(ev: FormEvent) => {
+          ev.preventDefault()
+          setTried(true)
+          if (!noteError && LIMIT_FIELDS.every((f) => !problems[f.key])) void save.run(false)
+        }}
+      >
+        <div className="limits-form">
+          {LIMIT_FIELDS.map((f) => (
+            <TextField key={f.key} label={f.label} value={texts[f.key]} onChange={(v) => setTexts((t) => ({ ...t, [f.key]: v }))} optional description={effectiveText(f, data)} error={tried ? problems[f.key] : null} />
+          ))}
+        </div>
+        <TextField label="Note" value={note} onChange={setNote} optional description="Why these limits, for other admins. Saved in the audit log." error={tried ? noteError : null} />
+        <ActionError error={save.error} />
+        <div className="row end">
+          <Button label="Use site settings" onClick={() => void save.run(true)} disabled={save.pending} />
+          <Button label="Save limits" variant="primary" type="submit" loading={save.pending} />
+        </div>
+      </form>
+    </div>
+  )
+}
+
+export function AdminUploadLimits() {
+  const [params, setParams] = useSearchParams()
+  const slug = params.get('artist') ?? ''
+  const [text, setText] = useState('')
+  const [found, setFound] = useState<{ q: string; items: ArtistCard[] } | null>(null)
+  const search = useAction(async () => {
+    const q = text.trim()
+    if (!q) return
+    setFound({ q, items: (await api.artists({ q, limit: 20 })).items })
+  })
+  const open = (s: string) => setParams({ artist: s })
+  // Artists without public music are not in the search: offer the text as an address name instead.
+  const asSlug = found && found.items.length === 0 && /^[a-z0-9-]+$/.test(found.q) ? found.q : null
+  return (
+    <AdminPage title="Upload limits" intro="Each artist gets the site settings unless you set their limits here. Storage otherwise grows with their plays.">
+      <form className="stack tight" style={{ maxWidth: 520 }} onSubmit={(ev: FormEvent) => { ev.preventDefault(); void search.run() }}>
+        <div className="row" style={{ alignItems: 'flex-end', flexWrap: 'nowrap' }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <TextField label="Find an artist" value={text} onChange={setText} placeholder="Name or address name" />
+          </div>
+          <Button label="Search" type="submit" loading={search.pending} />
+        </div>
+        <ActionError error={search.error} />
+        {found ? (
+          found.items.length || asSlug ? (
+            <ul className="picker" aria-label="Artists found">
+              {found.items.map((a) => (
+                <li key={a.id}>
+                  <button type="button" className="picker-item" onClick={() => open(a.slug)} aria-label={`Edit limits for ${a.name}`}>
+                    <span className="picker-name">{a.name}</span>
+                    <span className="muted">{a.slug}</span>
+                  </button>
+                </li>
+              ))}
+              {asSlug ? (
+                <li>
+                  <button type="button" className="picker-item" onClick={() => open(asSlug)}>
+                    <span className="picker-name">Open “{asSlug}”</span>
+                    <span className="muted">by address name</span>
+                  </button>
+                </li>
+              ) : null}
+            </ul>
+          ) : (
+            <span className="muted">No artist matches “{found.q}”. Artists without public music are found by their exact address name.</span>
+          )
+        ) : null}
+      </form>
+      {slug ? <LimitsEditor key={slug} slug={slug} /> : <EmptyState compact title="Choose an artist" description="Search by name, or type the artist’s address name to open someone without public music." />}
     </AdminPage>
   )
 }

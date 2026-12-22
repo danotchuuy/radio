@@ -400,3 +400,72 @@ export const accessAttempts = new Map<string, number[]>()
   accessCodes.push(old)
   accessGrants.push({ id: randomUUID(), artistId: hl, email: 'crew-chief@mock.test', userId: null, codeId: null, note: 'YouTube member since 2024', expiresAt: iso(120), revokedAt: null, createdAt: iso(-12) })
 }
+
+// Upload limits and storage (internal/media/limits.go). The site settings are the Go defaults.
+const MB = 1 << 20
+export const SITE_LIMITS = { maxFileMb: 500, maxMinutes: 20, tracksPerDay: 10, storageBaseMb: 2048, storageMbPer1000Plays: 1024, storageMaxMb: 51200 }
+/** Per-artist overrides an admin set; a missing field keeps the site setting. */
+export const artistLimits = new Map<string, T.LimitsOverride>()
+/** Counted plays by paying members, which raise the allowance. */
+export const countedPlays = new Map<string, number>([[artists[0]!.id, 1450], [artists[1]!.id, 4200], [artists[2]!.id, 300]])
+/** Bytes each track takes: its original (null: not measured yet) and its streaming copies. */
+export const trackBytes = new Map<string, { original: number | null; streams: number }>()
+/** When tracks were created through the mock, for the daily limit. Seeded tracks are older. */
+export const trackCreatedAt = new Map<string, number>()
+tracks.forEach((t, i) => {
+  if (t.status === 'pending_upload') return
+  const original = (48 + ((i * 17) % 40)) * MB + i * 4099
+  trackBytes.set(t.id, { original: t.title === 'Signal Flags' ? null : original, streams: Math.round(original * 0.18) })
+})
+
+/** The allowance for a number of counted plays: the base plus a step per full 1,000, up to the most. */
+export const earnedStorageMb = (plays: number) => {
+  const { storageBaseMb: base, storageMbPer1000Plays: per, storageMaxMb: most } = SITE_LIMITS
+  if (per <= 0 || plays < 1000) return base
+  return Math.min(base + Math.floor(plays / 1000) * per, most)
+}
+
+/** Storage in use: originals of every track, streams while the track can be streamed. */
+export const storageUsed = (artistId: string, exceptId?: string) => {
+  let used = 0
+  let unmeasured = 0
+  for (const t of tracks) {
+    if (t.artist.id !== artistId || t.id === exceptId) continue
+    const b = trackBytes.get(t.id)
+    if (!b) continue
+    if (b.original === null) unmeasured++
+    used += (b.original ?? 0) + (t.status === 'live' ? b.streams : 0)
+  }
+  return { used, unmeasured }
+}
+
+export const limitsFor = (artistId: string) => {
+  const o = artistLimits.get(artistId) ?? {}
+  const storageSet = o.storageMb !== null && o.storageMb !== undefined
+  return {
+    maxFileBytes: (o.maxFileMb ?? SITE_LIMITS.maxFileMb) * MB,
+    maxMinutes: o.maxMinutes ?? SITE_LIMITS.maxMinutes,
+    tracksPerDay: o.tracksPerDay ?? SITE_LIMITS.tracksPerDay,
+    storageBytes: (storageSet ? o.storageMb! : earnedStorageMb(countedPlays.get(artistId) ?? 0)) * MB,
+    storageSet,
+  }
+}
+
+/** New tracks since midnight UTC. */
+export const tracksToday = (artistId: string) => {
+  const midnight = new Date().setUTCHours(0, 0, 0, 0)
+  return tracks.filter((t) => t.artist.id === artistId && (trackCreatedAt.get(t.id) ?? 0) >= midnight).length
+}
+
+export const uploadLimits = (artistId: string): T.UploadLimits => {
+  const l = limitsFor(artistId)
+  const { used, unmeasured } = storageUsed(artistId)
+  const plays = countedPlays.get(artistId) ?? 0
+  let nextStepPlays: number | null = null
+  let nextStepBytes: number | null = null
+  if (!l.storageSet && SITE_LIMITS.storageMbPer1000Plays > 0 && l.storageBytes < SITE_LIMITS.storageMaxMb * MB) {
+    nextStepPlays = (Math.floor(plays / 1000) + 1) * 1000
+    nextStepBytes = earnedStorageMb(nextStepPlays) * MB
+  }
+  return { ...l, tracksToday: tracksToday(artistId), usedBytes: used, unmeasured, countedPlays: plays, nextStepPlays, nextStepBytes }
+}

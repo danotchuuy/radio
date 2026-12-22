@@ -150,6 +150,9 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	artist := func(h web.HandlerFunc) http.Handler { return web.RequireArtist(m.handler(h)) }
 	user := func(h web.HandlerFunc) http.Handler { return web.RequireUser(m.handler(h)) }
 
+	mux.Handle("GET /api/artist/limits", artist(m.handleArtistLimits))
+	mux.Handle("GET /api/admin/artists/{slug}/limits", web.RequireAdmin(m.handler(m.handleAdminLimitsGet)))
+	mux.Handle("PUT /api/admin/artists/{slug}/limits", web.RequireAdmin(m.handler(m.handleAdminLimitsPut)))
 	mux.Handle("POST /api/artist/tracks/{id}/upload", artist(m.handleTrackUpload))
 	mux.Handle("POST /api/artist/tracks/{id}/upload/complete", artist(m.handleTrackUploadComplete))
 	mux.Handle("POST /api/artist/releases/{id}/artwork", artist(m.handleArtworkUpload))

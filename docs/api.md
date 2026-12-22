@@ -323,8 +323,11 @@ type MyAccess = { artist: ArtistCard; expiresAt: string }
 
 | Route | Guard | Body → Response |
 | --- | --- | --- |
-| `POST /api/artist/tracks/{id}/upload` | artist | `{contentType,sizeBytes}` → `{uploadUrl,method:'PUT',headers,expiresAt}` one-time R2 link |
-| `POST /api/artist/tracks/{id}/upload/complete` | artist | → `Track` (status `processing`; conversion job enqueued) |
+| `GET /api/artist/limits` | artist | → `UploadLimits` |
+| `POST /api/artist/tracks/{id}/upload` | artist | `{contentType,sizeBytes}` → `{uploadUrl,method:'PUT',headers,expiresAt}` one-time R2 link. 422 over the file size limit; 409 `storage_full` when the file doesn't fit the artist's storage |
+| `POST /api/artist/tracks/{id}/upload/complete` | artist | → `Track` (status `processing`; conversion job enqueued). Checks the limits again |
+| `GET /api/admin/artists/{slug}/limits` | admin | → `AdminLimits` |
+| `PUT /api/admin/artists/{slug}/limits` | admin | `LimitsOverride` → `AdminLimits`. Replaces the artist's overrides; `{}` returns them to the site settings |
 | `POST /api/artist/releases/{id}/artwork` | artist | `{contentType,sizeBytes}` → upload link as above, plus `key` |
 | `POST /api/artist/releases/{id}/artwork/complete` | artist | `{key}` → `{artworkUrl}` |
 | `POST /api/artist/tracks/{id}/artwork` | artist | `{contentType,sizeBytes}` → upload link as above, plus `key` |
@@ -336,7 +339,28 @@ type MyAccess = { artist: ArtistCard; expiresAt: string }
 | `POST /api/play/sessions/{id}/heartbeat` | as for play | `{positionMs,segment}` → `{token?,expiresAt?}` (new token when near expiry) |
 | `POST /api/play/sessions/{id}/end` | as for play | → 204 |
 
+Upload limits: the largest audio file (`UPLOAD_MAX_MB`), the longest track (`UPLOAD_MAX_MINUTES`;
+a longer one fails conversion), new tracks per day (`UPLOADS_PER_DAY`, checked when a track is created)
+and storage. Storage counts each track's original file and, while it can be streamed, its converted
+copies; a withdrawn track stops counting at once, a taken-down one keeps counting its original. It
+starts at `STORAGE_BASE_MB` and grows by `STORAGE_MB_PER_1000_PLAYS` for every 1,000 counted plays
+of the artist's music by paying members, up to `STORAGE_MAX_MB`. An admin can override each limit
+per artist. Nothing published is removed when an artist is over a limit. Images don't count.
+
 ```ts
+type UploadLimits = { maxFileBytes: number; maxMinutes: number; tracksPerDay: number;
+  storageBytes: number;                 // the allowance
+  storageSet: boolean;                  // fixed by an admin rather than earned
+  tracksToday: number; usedBytes: number;
+  unmeasured: number;                   // older files not measured yet (counted once measured)
+  countedPlays: number;
+  nextStepPlays: number | null;         // counted plays at which the allowance grows next
+  nextStepBytes: number | null }        // the allowance then
+type LimitsOverride = { maxFileMb?: number | null; maxMinutes?: number | null;
+  tracksPerDay?: number | null; storageMb?: number | null; note?: string } // null: the site setting
+type AdminLimits = { artist: string;   // the artist's name
+  effective: Pick<UploadLimits, 'maxFileBytes'|'maxMinutes'|'tracksPerDay'|'storageBytes'|'storageSet'>;
+  override: LimitsOverride; usedBytes: number }
 type PlayGrant = { sessionId: string; playlistUrl: string; token: string; expiresAt: string;
   heartbeatSeconds: number }
 ```

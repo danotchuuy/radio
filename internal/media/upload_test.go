@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -161,7 +162,7 @@ func TestTrackUploadRules(t *testing.T) {
 		}
 	}
 	for _, ct := range []string{"audio/wav", "audio/flac", "audio/mpeg", "audio/aac", "audio/ogg", "Audio/FLAC; charset=binary"} {
-		if code, b := e.do(artist, "POST", path, map[string]any{"contentType": ct, "sizeBytes": maxAudioBytes}); code != http.StatusOK {
+		if code, b := e.do(artist, "POST", path, map[string]any{"contentType": ct, "sizeBytes": 500 << 20}); code != http.StatusOK {
 			t.Errorf("%s: %d %v", ct, code, b)
 		}
 	}
@@ -413,5 +414,95 @@ func TestTrackArtworkFlow(t *testing.T) {
 	}
 	if code, _ := e.do(other, "DELETE", base, nil); code != http.StatusNotFound {
 		t.Errorf("another artist removing: %d", code)
+	}
+}
+
+func TestUploadLimits(t *testing.T) {
+	e := newEnv(t)
+	artist := e.artist()
+	admin := web.Identity{UserID: e.user(), IsAdmin: true}
+	var slug string
+	e.scan(`SELECT slug FROM artists WHERE id = $1`, []any{artist.ArtistID}, &slug)
+	link := func(track uuid.UUID, size int64) (int, map[string]any) {
+		return e.do(artist, "POST", "/api/artist/tracks/"+track.String()+"/upload", map[string]any{"contentType": "audio/flac", "sizeBytes": size})
+	}
+
+	// File size: the site's 500 MB, then an admin's 100 MB.
+	tr := e.track(artist, "pending_upload")
+	if code, b := link(tr, 501<<20); code != 422 || !strings.Contains(b["error"].(map[string]any)["message"].(string), "500 MB") {
+		t.Fatalf("over 500 MB: %d %v", code, b)
+	}
+	if code, b := e.do(artist, "PUT", "/api/admin/artists/"+slug+"/limits", map[string]any{"maxFileMb": 100}); code != 403 {
+		t.Fatalf("artist set own limits: %d %v", code, b)
+	}
+	if code, b := e.do(admin, "PUT", "/api/admin/artists/"+slug+"/limits", map[string]any{"maxFileMb": 100, "storageMb": 300, "note": "testing"}); code != 200 {
+		t.Fatalf("admin set limits: %d %v", code, b)
+	}
+	if code, _ := link(tr, 101<<20); code != 422 {
+		t.Fatalf("over 100 MB: %d", code)
+	}
+
+	// Storage: 300 MB fixed by the admin; two 90 MB tracks and a 50 MB one in stream.
+	for _, size := range []int64{90, 90} {
+		id := e.liveTrack(artist, 3*time.Minute)
+		e.exec(`UPDATE tracks SET original_key = 'originals/x', original_bytes = $2, stream_bytes = $3 WHERE id = $1`, id, size<<20, int64(25)<<20)
+	}
+	// Used: 2 × (90 + 25) = 230 MB; 70 MB free.
+	if code, b := link(tr, 80<<20); code != 409 || errCode(b) != "storage_full" {
+		t.Fatalf("over storage: %d %v", code, b)
+	}
+	if code, _ := link(tr, 60<<20); code != 200 {
+		t.Fatalf("within storage: %d", code)
+	}
+	// Withdrawn tracks stop counting; taken-down ones still count.
+	var ids []uuid.UUID
+	rows, _ := e.pool.Query(context.Background(), `SELECT id FROM tracks WHERE artist_id = $1 AND original_bytes IS NOT NULL ORDER BY id`, artist.ArtistID)
+	for rows.Next() {
+		var id uuid.UUID
+		_ = rows.Scan(&id)
+		ids = append(ids, id)
+	}
+	rows.Close()
+	// Taking one down drops its stream copy (25 MB): 205 MB used, 95 MB free.
+	e.exec(`UPDATE tracks SET status = 'taken_down', hls_prefix = NULL WHERE id = $1`, ids[0])
+	if code, _ := link(tr, 100<<20); code != 409 {
+		t.Fatalf("taken-down original should count: %d", code)
+	}
+	e.exec(`UPDATE tracks SET deleted_at = now() WHERE id = $1`, ids[1])
+	if code, _ := link(tr, 100<<20); code != 200 {
+		t.Fatalf("withdrawn track should free space: %d", code)
+	}
+
+	// The artist's view.
+	var usage struct {
+		MaxFileBytes, StorageBytes, UsedBytes int64
+		StorageSet                            bool
+		TracksPerDay                          int
+		NextStepPlays                         *int64
+	}
+	code, b := e.do(artist, "GET", "/api/artist/limits", nil)
+	raw, _ := json.Marshal(b)
+	_ = json.Unmarshal(raw, &usage)
+	if code != 200 || usage.MaxFileBytes != 100<<20 || usage.StorageBytes != 300<<20 || !usage.StorageSet || usage.UsedBytes != 90<<20 || usage.TracksPerDay != 10 || usage.NextStepPlays != nil {
+		t.Fatalf("usage: %d %+v", code, usage)
+	}
+
+	// Back to the site settings: storage grows with counted plays.
+	if code, b := e.do(admin, "PUT", "/api/admin/artists/"+slug+"/limits", map[string]any{}); code != 200 {
+		t.Fatalf("clear: %d %v", code, b)
+	}
+	code, b = e.do(artist, "GET", "/api/artist/limits", nil)
+	raw, _ = json.Marshal(b)
+	usage.NextStepPlays = nil
+	_ = json.Unmarshal(raw, &usage)
+	if usage.StorageBytes != 2048<<20 || usage.StorageSet || usage.NextStepPlays == nil || *usage.NextStepPlays != 1000 {
+		t.Fatalf("site usage: %d %+v", code, usage)
+	}
+	if earnedStorageMB(2048, 1024, 51200, 2500) != 4096 || earnedStorageMB(2048, 1024, 51200, 999) != 2048 ||
+		earnedStorageMB(2048, 1024, 51200, 1<<40) != 51200 || earnedStorageMB(2048, 0, 51200, 5000) != 2048 {
+		t.Fatal("earnedStorageMB")
+	}
+	if humanBytes(1536<<20) != "1.5 GB" || humanBytes(2048<<20) != "2 GB" || humanBytes(420<<20) != "420 MB" {
+		t.Fatal("humanBytes", humanBytes(1536<<20), humanBytes(2048<<20))
 	}
 }

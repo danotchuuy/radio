@@ -594,3 +594,32 @@ func isMPEGTS(b []byte) bool {
 	}
 	return b[0] == 0x47 && b[188] == 0x47 && b[376] == 0x47
 }
+
+func TestConvertRefusesTooLong(t *testing.T) {
+	tr := &fakeTranscoder{segments: 11} // 66 seconds
+	e := newEnv(t, withTranscoder(tr))
+	track, etag := e.uploaded([]byte("master"))
+	var artist uuid.UUID
+	e.scan(`SELECT artist_id FROM tracks WHERE id = $1`, []any{track}, &artist)
+	e.exec(`INSERT INTO artist_limits (artist_id, max_minutes) VALUES ($1, 1)`, artist)
+	err := (&convertWorker{m: e.m}).Work(context.Background(), job(track, etag, 1))
+	var cancel *rivertype.JobCancelError
+	if !errors.As(err, &cancel) || !strings.Contains(err.Error(), "1-minute limit") {
+		t.Fatalf("err = %v, want the job cancelled for length", err)
+	}
+	if s := e.trackStatus(track); s != "failed" {
+		t.Fatalf("status = %s", s)
+	}
+
+	// Within the limit it goes live, with its converted size recorded.
+	e.exec(`UPDATE artist_limits SET max_minutes = 2 WHERE artist_id = $1`, artist)
+	track2, etag2 := e.uploaded([]byte("master"))
+	if err := (&convertWorker{m: e.m}).Work(context.Background(), job(track2, etag2, 1)); err != nil {
+		t.Fatal(err)
+	}
+	var stream *int64
+	e.scan(`SELECT stream_bytes FROM tracks WHERE id = $1`, []any{track2}, &stream)
+	if stream == nil || *stream <= 0 {
+		t.Fatalf("stream_bytes = %v", stream)
+	}
+}

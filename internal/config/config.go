@@ -51,7 +51,13 @@ type Config struct {
 	GracePeriod      time.Duration
 	TermsVersion     string
 	UploadsPerDay    int
-	AbuseRulesFile   string // private thresholds, kept outside the repository
+	// Upload limits; an admin can override each one for an artist.
+	UploadMaxMB           int64  // largest audio file accepted
+	UploadMaxMinutes      int    // longest track accepted
+	StorageBaseMB         int64  // what every artist may store
+	StorageMBPer1000Plays int64  // more for every 1,000 counted plays by paying members
+	StorageMaxMB          int64  // the most the plays can raise it to
+	AbuseRulesFile        string // private thresholds, kept outside the repository
 
 	// Storage (Cloudflare R2 through the S3 protocol)
 	R2Endpoint        string
@@ -191,13 +197,18 @@ func Load() (*Config, error) {
 		StripeWebhookSecret: env("STRIPE_WEBHOOK_SECRET", ""),
 		StripePriceID:       env("STRIPE_PRICE_ID", ""),
 
-		SiteShareBPS:     envInt("SITE_SHARE_BPS", 1500),
-		PayoutMinCents:   envInt("PAYOUT_MIN_CENTS", 1000),
-		PayoutDayOfMonth: int(envInt("PAYOUT_DAY_OF_MONTH", 5)),
-		GracePeriod:      envDur("GRACE_PERIOD", 72*time.Hour),
-		TermsVersion:     env("TERMS_VERSION", "1"),
-		UploadsPerDay:    int(envInt("UPLOADS_PER_DAY", 10)),
-		AbuseRulesFile:   env("ABUSE_RULES_FILE", ""),
+		SiteShareBPS:          envInt("SITE_SHARE_BPS", 1500),
+		PayoutMinCents:        envInt("PAYOUT_MIN_CENTS", 1000),
+		PayoutDayOfMonth:      int(envInt("PAYOUT_DAY_OF_MONTH", 5)),
+		GracePeriod:           envDur("GRACE_PERIOD", 72*time.Hour),
+		TermsVersion:          env("TERMS_VERSION", "1"),
+		UploadsPerDay:         int(envInt("UPLOADS_PER_DAY", 10)),
+		UploadMaxMB:           envInt("UPLOAD_MAX_MB", 500),
+		UploadMaxMinutes:      int(envInt("UPLOAD_MAX_MINUTES", 20)),
+		StorageBaseMB:         envInt("STORAGE_BASE_MB", 2048),
+		StorageMBPer1000Plays: envInt("STORAGE_MB_PER_1000_PLAYS", 1024),
+		StorageMaxMB:          envInt("STORAGE_MAX_MB", 51200),
+		AbuseRulesFile:        env("ABUSE_RULES_FILE", ""),
 
 		R2Endpoint:        env("R2_ENDPOINT", ""),
 		R2AccessKeyID:     env("R2_ACCESS_KEY_ID", ""),
@@ -241,6 +252,15 @@ func Load() (*Config, error) {
 	}
 	if c.SiteName == "" {
 		return nil, fmt.Errorf("SITE_NAME is required")
+	}
+	if c.UploadMaxMB < 1 || c.UploadMaxMB > 2000 {
+		return nil, fmt.Errorf("UPLOAD_MAX_MB must be between 1 and 2000, got %d", c.UploadMaxMB)
+	}
+	if c.UploadMaxMinutes < 1 || c.UploadMaxMinutes > 600 {
+		return nil, fmt.Errorf("UPLOAD_MAX_MINUTES must be between 1 and 600, got %d", c.UploadMaxMinutes)
+	}
+	if c.StorageBaseMB < 1 || c.StorageMBPer1000Plays < 0 || c.StorageMaxMB < c.StorageBaseMB {
+		return nil, fmt.Errorf("STORAGE_BASE_MB must be at least 1, STORAGE_MB_PER_1000_PLAYS at least 0 and STORAGE_MAX_MB at least STORAGE_BASE_MB")
 	}
 	switch c.Mode {
 	case "web", "worker", "all":

@@ -227,6 +227,43 @@ export type UploadLink = { uploadUrl: string; method: 'PUT'; headers: Record<str
 /** Image links also carry the storage `key`, which is passed to the matching `complete` route. */
 export type ImageUploadLink = UploadLink & { key: string }
 
+/** An artist's upload limits and storage use (`GET /api/artist/limits`). Sizes are bytes. */
+export type UploadLimits = {
+  maxFileBytes: number
+  maxMinutes: number
+  tracksPerDay: number
+  /** The storage allowance. */
+  storageBytes: number
+  /** Fixed by an admin rather than earned through plays. */
+  storageSet: boolean
+  tracksToday: number
+  usedBytes: number
+  /** Older files not measured yet; they are counted once measured. */
+  unmeasured: number
+  countedPlays: number
+  /** Counted plays at which the allowance grows next; null when it is fixed or at the most. */
+  nextStepPlays: number | null
+  /** The allowance then. */
+  nextStepBytes: number | null
+}
+
+/** One artist's overrides; null (or missing) keeps the site setting. */
+export type LimitsOverride = {
+  maxFileMb?: number | null
+  maxMinutes?: number | null
+  tracksPerDay?: number | null
+  storageMb?: number | null
+  note?: string
+}
+
+export type AdminLimits = {
+  /** The artist's name. */
+  artist: string
+  effective: Pick<UploadLimits, 'maxFileBytes' | 'maxMinutes' | 'tracksPerDay' | 'storageBytes' | 'storageSet'>
+  override: LimitsOverride
+  usedBytes: number
+}
+
 export type PlayGrant = {
   sessionId: string
   playlistUrl: string
@@ -357,6 +394,7 @@ export type ErrorCode =
   | 'invalid'
   | 'rate_limited'
   | 'billing_unconfigured'
+  | 'storage_full'
   | (string & {})
 
 export type ErrorBody = { error: { code: ErrorCode; message: string } }
