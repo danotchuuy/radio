@@ -1,8 +1,10 @@
 import { useEffect, useId, useState } from 'react'
 import { Link } from 'react-router'
 import { CloseIcon, LyricsIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, QueueIcon, RepeatIcon, ShuffleIcon, VolumeIcon } from '../app/icons'
+import { ShareButton } from '../app/share'
 import { useSite } from '../app/site'
 import { formatDuration } from '../lib/format'
+import { trackPath } from '../lib/share'
 import { Button } from '../ui'
 import { LyricsPanel, useHasLyrics } from './Lyrics'
 import { connectMediaSession } from './mediaSession'
@@ -152,6 +154,10 @@ export function PlayerBar() {
             style={{ '--fill': `${(s.muted ? 0 : s.volume) * 100}%` } as React.CSSProperties}
             onChange={(e) => player.setVolume(Number(e.target.value))}
           />
+          {/* Phones have little room here; the track page and track rows have Share too. */}
+          <span className="player-share">
+            <ShareButton icon title={`${current.title} — ${current.artist.name}`} name={current.title} path={trackPath(current.id)} />
+          </span>
           {hasLyrics ? (
             <button type="button" className="icon-button" aria-label="Lyrics" aria-expanded={panel === 'lyrics'} aria-controls={lyricsId} onClick={() => setPanel((p) => (p === 'lyrics' ? null : 'lyrics'))}>
               <LyricsIcon />

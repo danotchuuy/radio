@@ -5,9 +5,9 @@ import { CloseIcon } from '../app/icons'
 import { activeLine, isSection, isSung, lineParts, sectionLabel } from '../lib/lyrics'
 import { usePlayer, usePlayerState } from './PlayerContext'
 
-// Lyrics change rarely; one fetch per track per page load is enough.
+// Lyrics change rarely; one fetch per track per page load is enough. Null when the track has none.
 const cache = new Map<string, Promise<Lyrics | null>>()
-function loadLyrics(trackId: string): Promise<Lyrics | null> {
+export function loadLyrics(trackId: string): Promise<Lyrics | null> {
   let p = cache.get(trackId)
   if (!p) {
     p = api.lyrics(trackId).catch((e: unknown) => {

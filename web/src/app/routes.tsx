@@ -6,6 +6,7 @@ import { Browse } from '../pages/Browse'
 import { ArtistPublic, ReleasePublic } from '../pages/Catalog'
 import { AuthError, AuthLink, SignIn, Welcome } from '../pages/Auth'
 import { NotFound } from '../pages/NotFound'
+import { TrackPublic } from '../pages/Track'
 
 // Screens most visitors never open are split out so the listening path stays small.
 const Account = lazy(() => import('../pages/Account').then((m) => ({ default: m.Account })))
@@ -42,6 +43,7 @@ export function AppRoutes() {
           <Route path="/browse" element={<Browse />} />
           <Route path="/artists/:slug" element={<ArtistPublic />} />
           <Route path="/releases/:id" element={<ReleasePublic />} />
+          <Route path="/tracks/:id" element={<TrackPublic />} />
           <Route path="/login" element={<SignIn />} />
           <Route path="/signup" element={<ToSignIn />} />
           <Route path="/auth/link" element={<AuthLink />} />

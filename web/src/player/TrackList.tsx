@@ -1,9 +1,11 @@
+import { Link } from 'react-router'
 import { PauseIcon, PlayIcon } from '../app/icons'
 import { usePatreonMemberships } from '../app/patreon'
 import { useSession } from '../app/session'
 import { useTwitchSubscriptions } from '../app/twitch'
 import type { Track } from '../api/types'
 import { formatDuration } from '../lib/format'
+import { trackPath } from '../lib/share'
 import { usePlayer, usePlayerState } from './PlayerContext'
 import { TrackActions } from './TrackActions'
 
@@ -23,19 +25,18 @@ export function useFullAccess(): (t: Track) => boolean {
 }
 
 /**
- * Tracks with play buttons. Playing one queues the whole list from that point. Signed-in people
- * also get a heart and "Add to playlist" on each row. `numbered` counts rows instead of showing
+ * Tracks with play buttons. Playing one queues the whole list from that point. Each title links to
+ * the track's page and each row can be shared; signed-in people also get a heart and "Add to playlist". `numbered` counts rows instead of showing
  * each track's place on its release.
  */
 export function TrackList({ tracks, showArtist, numbered }: { tracks: Track[]; showArtist?: boolean; numbered?: boolean }) {
   const player = usePlayer()
-  const { user } = useSession()
   const currentId = usePlayerState((s) => s.current?.id ?? null)
   const active = usePlayerState((s) => s.status === 'playing' || s.status === 'loading')
   const full = useFullAccess()
 
   return (
-    <ol className={user ? 'tracks has-actions' : 'tracks'}>
+    <ol className="tracks has-actions">
       {tracks.map((t, i) => {
         const isCurrent = t.id === currentId
         const playing = isCurrent && active
@@ -52,7 +53,7 @@ export function TrackList({ tracks, showArtist, numbered }: { tracks: Track[]; s
             </button>
             <span className="track-pos" aria-hidden="true">{numbered ? i + 1 : t.position || i + 1}</span>
             <span className="track-title">
-              {t.title}
+              <Link className="track-link" to={trackPath(t.id)}>{t.title}</Link>
               {showArtist ? <span className="muted"> · {t.artist.name}</span> : null}
               {t.credits.length ? <span className="track-credits muted">{t.credits.map((c) => `${c.role}: ${c.name}`).join(' · ')}</span> : null}
             </span>

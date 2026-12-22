@@ -269,6 +269,105 @@ try {
   })
   await visitorCtx.close()
 
+  // ---- Track pages and sharing ----
+  const trackId = (n) => `t1000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+  const SLIPWAY = trackId(1)
+  const LOW_TIDE = 'r1000000-0000-4000-8000-000000000001'
+  /** No system share sheet, and a clipboard that records what was written to it. */
+  const stubShare = (ctx) =>
+    ctx.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, 'share', { value: undefined, configurable: true })
+      window.__copied = []
+      Object.defineProperty(Navigator.prototype, 'clipboard', { value: { writeText: async (t) => void window.__copied.push(t) }, configurable: true })
+    })
+  const lastCopied = (p) => p.evaluate(() => window.__copied.at(-1))
+  const trackCtx = await newContext()
+  await stubShare(trackCtx)
+  const tp = await trackCtx.newPage()
+  await step('track page: a visitor sees the artwork, title, artist and release, hears the preview and is asked to join', async () => {
+    await tp.goto(`/tracks/${SLIPWAY}`)
+    await tp.getByRole('heading', { level: 1, name: 'Slipway' }).waitFor()
+    assert((await tp.title()) === `Slipway — Harbour Lights — ${site.name}`, `title is "${await tp.title()}"`)
+    const hero = tp.locator('.track-hero')
+    await until(() => hero.getByRole('img', { name: 'Artwork of Slipway' }).evaluate((img) => img.complete && img.naturalWidth > 0), 'the artwork to load')
+    assert((await hero.getByRole('link', { name: 'Harbour Lights' }).getAttribute('href')) === '/artists/harbour-lights', 'artist link is wrong')
+    await hero.getByRole('link', { name: 'Low Tide Radio' }).waitFor()
+    assert((await hero.getByRole('link', { name: 'Low Tide Radio' }).getAttribute('href')) === `/releases/${LOW_TIDE}`, 'release link is wrong')
+    assert((await hero.innerText()).includes('Written by'), 'credits are missing')
+    const strip = tp.locator('.join-strip')
+    await strip.getByText('Hear the whole track: join for $5.00 a month.').waitFor()
+    await strip.getByRole('link', { name: 'Join' }).waitFor()
+    assert((await strip.getByRole('link', { name: 'Log in' }).getAttribute('href')) === `/login?next=${encodeURIComponent(`/tracks/${SLIPWAY}`)}`, 'log in does not come back here')
+    assert((await tp.locator('.track-hero').getByRole('button', { name: /favorites/ }).count()) === 0, 'a visitor must not see the heart')
+    await hero.getByRole('button', { name: 'Play preview' }).click()
+    await tp.locator('.player .chip', { hasText: 'Preview' }).waitFor()
+    await tp.locator('.player-notice', { hasText: '30-second preview' }).getByRole('link', { name: 'Log in' }).waitFor()
+    await until(() => tp.evaluate(() => document.querySelector('.play-button')?.getAttribute('aria-label') === 'Pause'), 'preview to play')
+    await hero.getByRole('button', { name: 'Pause' }).waitFor()
+    assert((await state()).grants === 0, 'a visitor must not get a play grant')
+    await tp.screenshot({ path: join(out, 'track-page.png'), fullPage: true })
+    await hero.getByRole('button', { name: 'Pause' }).click()
+  })
+  await step('share: copies the absolute address of a track, a release and an artist when there is no share sheet', async () => {
+    const base = site.baseUrl.replace(/\/$/, '')
+    await tp.locator('.track-hero').getByRole('button', { name: 'Share', exact: true }).click()
+    await tp.getByText('Link copied').first().waitFor()
+    assert((await lastCopied(tp)) === `${base}/tracks/${SLIPWAY}`, `copied ${await lastCopied(tp)}`)
+    await tp.locator('.player').getByRole('button', { name: 'Share Slipway' }).click()
+    await until(async () => (await tp.evaluate(() => window.__copied.length)) === 2, 'the player to copy the link')
+    assert((await lastCopied(tp)) === `${base}/tracks/${SLIPWAY}`, `the player copied ${await lastCopied(tp)}`)
+    await tp.locator('.track-hero').getByRole('link', { name: 'Low Tide Radio' }).click()
+    await tp.getByRole('heading', { level: 1, name: 'Low Tide Radio' }).waitFor()
+    await tp.locator('.hero').getByRole('button', { name: 'Share', exact: true }).click()
+    await until(async () => (await lastCopied(tp)) === `${base}/releases/${LOW_TIDE}`, 'the release link to be copied')
+    await tp.locator('.tracks').getByRole('button', { name: 'Share Night Ferry' }).click()
+    await until(async () => (await lastCopied(tp)) === `${base}/tracks/${trackId(4)}`, 'the row’s track link to be copied')
+    // A title in a track list opens the track's page; its play button still plays.
+    await tp.locator('.tracks').getByRole('link', { name: 'Night Ferry' }).click()
+    await tp.waitForURL((u) => u.pathname === `/tracks/${trackId(4)}`)
+    await tp.getByRole('heading', { level: 1, name: 'Night Ferry' }).waitFor()
+    await tp.goto('/artists/harbour-lights')
+    await tp.getByRole('heading', { level: 1, name: 'Harbour Lights' }).waitFor()
+    await tp.locator('.hero').getByRole('button', { name: 'Share', exact: true }).click()
+    await until(async () => (await lastCopied(tp)) === `${base}/artists/harbour-lights`, 'the artist link to be copied')
+  })
+  await step('track page: hidden, scheduled and unknown tracks are not found', async () => {
+    // Unfinished Demo is still uploading, Foghorn Choir is on a scheduled release.
+    for (const id of [trackId(5), trackId(19), 'no-such-track']) {
+      await tp.goto(`/tracks/${id}`)
+      await tp.getByRole('heading', { name: 'Not found' }).waitFor()
+      assert((await tp.locator('h1').count()) === 0, `/tracks/${id} shows a track`)
+    }
+  })
+  await step('track page: fits a phone screen, player included; Share opens the share sheet', async () => {
+    const phone = await newContext({ viewport: { width: 390, height: 844 } })
+    // A phone has a share sheet: record what it is given.
+    await phone.addInitScript(() => {
+      window.__shared = []
+      Object.defineProperty(Navigator.prototype, 'share', { value: async (d) => void window.__shared.push(d), configurable: true })
+    })
+    const pp = await phone.newPage()
+    await pp.goto(`/tracks/${trackId(10)}`)
+    await pp.getByRole('heading', { level: 1, name: 'Pluie Fine' }).waitFor()
+    await pp.getByRole('heading', { level: 2, name: 'Lyrics' }).waitFor()
+    await pp.getByText('Rain on the window').waitFor()
+    await pp.getByRole('button', { name: 'Play preview' }).click()
+    await pp.locator('.player .chip', { hasText: 'Preview' }).waitFor()
+    // The player has no room for Share on a phone; the page has it.
+    assert(!(await pp.locator('.player').getByRole('button', { name: 'Share Pluie Fine' }).isVisible()), 'the player shows Share on a phone')
+    await pp.locator('.track-hero').getByRole('button', { name: 'Share', exact: true }).click()
+    const shared = await until(() => pp.evaluate(() => window.__shared[0]), 'the share sheet to open')
+    const want = { title: 'Pluie Fine — Inès Moreau', url: `${site.baseUrl.replace(/\/$/, '')}/tracks/${trackId(10)}` }
+    assert(JSON.stringify(shared) === JSON.stringify(want), `shared ${JSON.stringify(shared)}`)
+    assert((await pp.getByText('Link copied').count()) === 0, 'the link was copied as well as shared')
+    const overflow = await pp.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+    assert(overflow <= 1, `the track page overflows sideways by ${overflow}px on a phone`)
+    await pp.evaluate(() => window.scrollTo(0, 0))
+    await pp.screenshot({ path: join(out, 'track-page-mobile.png') })
+    await phone.close()
+  })
+  await trackCtx.close()
+
   // ---- Member: full playback ----
   const memberCtx = await newContext()
   const mp = await memberCtx.newPage()
@@ -598,6 +697,24 @@ try {
     await mp.getByRole('button', { name: 'Save', exact: true }).click()
     await mp.getByRole('button', { name: 'Morgan M.' }).waitFor()
     await mp.screenshot({ path: join(out, 'account.png'), fullPage: true })
+  })
+  await step('track page: a member plays the whole track and sees no join prompt', async () => {
+    const PLUIE = 't1000000-0000-4000-8000-000000000010'
+    const before = await state()
+    await mp.goto(`/tracks/${PLUIE}`)
+    const hero = mp.locator('.track-hero')
+    await mp.getByRole('heading', { level: 1, name: 'Pluie Fine' }).waitFor()
+    await hero.getByRole('link', { name: 'Pluie Fine' }).waitFor()
+    await mp.getByText('Rain on the window').waitFor()
+    await hero.getByRole('button', { name: /favorites/ }).waitFor()
+    await hero.getByRole('button', { name: 'Add Pluie Fine to a playlist' }).waitFor()
+    assert((await mp.locator('.join-strip').count()) === 0, 'a member sees the join prompt')
+    await hero.getByRole('button', { name: 'Play', exact: true }).click()
+    await until(async () => (await state()).grants > before.grants, 'a play grant')
+    await hero.getByRole('button', { name: 'Pause' }).waitFor()
+    assert((await mp.locator('.player .chip').count()) === 0, 'member playback must not be a preview')
+    await hero.getByRole('button', { name: 'Pause' }).click()
+    await mp.goto('/legal/terms')
   })
   await memberCtx.close()
 
