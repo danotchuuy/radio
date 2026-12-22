@@ -302,7 +302,8 @@ function TrackRow({ track, onChange, onRemoved, initialFile }: { track: Track; o
   const [single, setSingle] = useState(false)
   useTrackPolling(track, (t) => {
     onChange(t)
-    toast(t.status === 'live' ? `“${t.title}” is live` : `“${t.title}” could not be converted`, { tone: t.status === 'live' ? 'info' : 'error' })
+    if (t.status === 'held') toast(`“${t.title}” is held for review`, { tone: 'info' })
+    else toast(t.status === 'live' ? `“${t.title}” is live` : `“${t.title}” could not be converted`, { tone: t.status === 'live' ? 'info' : 'error' })
   })
   const limitsQuery = useUploadLimits()
   const limits = limitsQuery?.data
@@ -342,12 +343,12 @@ function TrackRow({ track, onChange, onRemoved, initialFile }: { track: Track; o
           <span className="muted num">{track.position}</span>
           <strong>{track.title}</strong>
           <TrackStatusBadge status={track.status} />
-          {track.status === 'live' ? <span className="muted num">{formatDuration(track.durationMs)}</span> : null}
+          {track.status === 'live' || track.status === 'held' ? <span className="muted num">{formatDuration(track.durationMs)}</span> : null}
         </div>
         <div className="row">
           <Button label={`Edit ${track.title}`} size="sm" onClick={() => setEditing(true)} />
           <Button label={`${track.hasLyrics ? 'Edit lyrics' : 'Add lyrics'} for ${track.title}`} size="sm" onClick={() => setLyricsOpen(true)} />
-          {!track.releaseId && track.status !== 'taken_down' ? <Button label={`Release ${track.title} as a single`} size="sm" onClick={() => setSingle(true)} /> : null}
+          {!track.releaseId && track.status !== 'taken_down' && track.status !== 'held' ? <Button label={`Release ${track.title} as a single`} size="sm" onClick={() => setSingle(true)} /> : null}
           <Button label={`Delete ${track.title}`} size="sm" variant="ghost" loading={remove.pending} onClick={() => setDeleting(true)} />
         </div>
       </div>
@@ -366,6 +367,7 @@ function TrackRow({ track, onChange, onRemoved, initialFile }: { track: Track; o
         </Notice>
       ) : null}
       {track.status === 'taken_down' ? <Notice tone="warning" title="This track was taken down after a copyright notice" action={<Button label="See takedowns" size="sm" href="/artist/takedowns" />} /> : null}
+      {track.status === 'held' ? <HeldNotice /> : null}
 
       {canUpload ? (
         <div className="stack tight">
@@ -412,6 +414,15 @@ function TrackRow({ track, onChange, onRemoved, initialFile }: { track: Track; o
         onConfirm={() => void remove.run()}
       />
     </li>
+  )
+}
+
+/** Why a held track is not public yet. */
+function HeldNotice() {
+  return (
+    <Notice tone="warning" title="An admin will check this upload">
+      This upload sounds like another track on the site, so an admin will listen to both before it goes out. Until then it isn’t public and can’t be played. You don’t need to do anything.
+    </Notice>
   )
 }
 

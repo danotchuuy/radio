@@ -248,6 +248,9 @@ function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
   }, [cursor])
 
   const words = useMemo(() => lines.filter(isSung).length, [lines])
+  if (track.status === 'held') {
+    return <Notice tone="info" title="Syncing opens once the track is live">This track is held for review. You can write the words now.</Notice>
+  }
   if (track.status !== 'live') {
     return <Notice tone="info" title="Syncing opens once the track is live">Upload the audio and wait for it to finish converting. You can write the words now.</Notice>
   }

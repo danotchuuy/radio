@@ -555,6 +555,9 @@ func (m *Module) releaseAsSingle(w http.ResponseWriter, r *http.Request) error {
 	if t.Status == "taken_down" {
 		return conflict("This track was taken down.")
 	}
+	if t.Status == "held" {
+		return conflict("This track is held for review, so it can't be released until an admin has checked it.")
+	}
 	title := t.Title
 	if in.Title != nil {
 		if title, err = cleanTitle(*in.Title); err != nil {

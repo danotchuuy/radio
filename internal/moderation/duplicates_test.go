@@ -48,4 +48,9 @@ func TestRejectDuplicateStrikesAndSuspends(t *testing.T) {
 	if audits != 1 {
 		t.Fatalf("suspend audits %d", audits)
 	}
+	var last int
+	e.scan(`SELECT (details->>'strikes')::int FROM audit_entries WHERE action = 'artist.strike' AND subject_id = $1 ORDER BY id DESC LIMIT 1`, []any{a.ArtistID.String()}, &last)
+	if last != StrikeThreshold {
+		t.Fatalf("last strike audit says %d", last)
+	}
 }

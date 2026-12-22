@@ -263,6 +263,13 @@ body { margin: 0; font-family: var(--font-family-body); background: var(--color-
 .pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-family-code, monospace); font-size: 13px; margin: 0; }
 .list-plain { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
 .item-card { border: 1px solid var(--color-border); border-radius: var(--radius-container); padding: 16px; display: grid; gap: 12px; background: var(--color-background-surface); }
+.dup-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 12px; }
+.dup-side { border: 1px solid var(--color-border); border-radius: var(--radius-inner); padding: 12px; display: grid; gap: 8px; align-content: start; min-width: 0; }
+.dup-heading { font-size: 13px; font-weight: 600; color: var(--color-text-secondary); }
+.dup-title { overflow-wrap: anywhere; }
+.dup-audio { width: 100%; }
+.dup-score { font-size: 14px; }
+.dup-score strong { font-size: 20px; }
 .divider-text { display: flex; align-items: center; gap: 12px; color: var(--color-text-secondary); font-size: 14px; }
 .divider-text::before, .divider-text::after { content: ''; flex: 1; height: 1px; background: var(--color-border); }
 .narrow { max-width: 440px; margin: 0 auto; width: 100%; }

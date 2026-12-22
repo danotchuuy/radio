@@ -316,6 +316,11 @@ export function createApi(options: ApiOptions = {}) {
       list<T.Takedown>('/api/admin/takedowns', q, signal),
     takedownAction: (takedownId: string, body: { action: 'remove' | 'reject' | 'restore'; note: string }) =>
       post<T.Takedown>(`/api/admin/takedowns/${id(takedownId)}/action`, body),
+    /** Held uploads, oldest first (up to 200; not paged). */
+    duplicates: (signal?: AbortSignal) => get<{ items: T.UploadMatch[] }>('/api/admin/duplicates', undefined, signal),
+    /** `release` publishes the held upload; `reject` takes it down and counts a strike against its artist. 409 once decided. */
+    resolveDuplicate: (matchId: string, body: { action: 'release' | 'reject'; note?: string }) =>
+      post<void>(`/api/admin/duplicates/${id(matchId)}/resolve`, body),
     myTakedowns: (page?: Page, signal?: AbortSignal) => list<T.Takedown>('/api/artist/takedowns', page, signal),
     counterNotice: (takedownId: string, text: string) =>
       post<T.Takedown>(`/api/artist/takedowns/${id(takedownId)}/counter-notice`, { text }),

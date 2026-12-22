@@ -34,6 +34,14 @@ func (m *Module) RejectDuplicate(ctx context.Context, tx pgx.Tx, trackID, adminI
 	if err != nil {
 		return err
 	}
+	// The strike is recorded on its own, so admins can see an artist's count.
+	if err := audit.Write(ctx, tx, audit.Entry{
+		ActorUserID: adminID, Actor: "admin", Action: "artist.strike",
+		SubjectType: "artist", SubjectID: track.ArtistID.String(),
+		Details: map[string]any{"reason": "duplicate", "strikes": after.Strikes, "track": trackID},
+	}); err != nil {
+		return err
+	}
 	if before.SuspendedAt == nil && after.SuspendedAt != nil {
 		return audit.Write(ctx, tx, audit.Entry{
 			ActorUserID: adminID, Actor: "admin", Action: "artist.suspend",

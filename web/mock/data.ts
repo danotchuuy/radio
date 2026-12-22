@@ -186,10 +186,10 @@ export const mkTrack = (artist: T.ArtistCard, releaseId: string | null, title: s
     releaseId,
     title,
     position,
-    durationMs: status === 'live' || status === 'taken_down' ? STREAM_MS : 0,
+    durationMs: status === 'live' || status === 'taken_down' || status === 'held' ? STREAM_MS : 0,
     credits: position === 1 ? [{ role: 'Written by', name: artist.name }] : [],
     status,
-    previewUrl: status === 'live' ? `/mock-media/previews/${id}.wav` : null,
+    previewUrl: status === 'live' || status === 'held' ? `/mock-media/previews/${id}.wav` : null,
     artworkUrl: releaseId ? `/mock-media/art/${releaseId}.svg` : artist.imageUrl,
   }
 }
@@ -251,6 +251,8 @@ mkRelease(artists[2]!, 5, 'Mile Markers', 'album', '2026-06-09', ['Mile 1', 'Mil
   mkRelease(artists[0]!, 6, 'Foghorn Choir', 'single', at.toISOString().slice(0, 10), ['Foghorn Choir'], ['folk'], null, null, at.toISOString())
 }
 tracks.push(mkTrack(artists[0]!, null, 'Shed Session (live)', 1))
+// Held by the duplicate check (see `uploadMatches`). Added last so the other tracks keep their ids.
+tracks.push(mkTrack(artists[0]!, 'r1000000-0000-4000-8000-000000000002', 'Tidewater', 4, 'held'), mkTrack(artists[2]!, 'r1000000-0000-4000-8000-000000000005', 'Chorus, Borrowed', 5, 'held'))
 
 export const releaseWithTracks = ({ createdAt: _, ...r }: MockRelease, all: boolean): T.Release => ({
   ...r,
@@ -320,6 +322,22 @@ export const takedowns: T.Takedown[] = [
   { id: randomUUID(), track: tracks.find((t) => t.title === 'Orage')!, claimantName: 'J. Claimant', noticeText: 'I wrote the lyrics to this song in 2019 and did not give permission for this recording.\n\n22 Sample Road. +1 555 0101.', receivedAt: iso(-1), status: 'received', actionNote: '', counterNotice: null },
   { id: randomUUID(), track: tracks.find((t) => t.title === 'Mile 40')!, claimantName: 'Somebody Else', noticeText: 'This sounds like my song.', receivedAt: iso(-30), status: 'rejected', actionNote: 'Notice did not identify the work or the claimant’s rights.', counterNotice: null },
 ]
+
+/**
+ * The duplicate check's open and decided matches (upload_matches). Harbour Lights' "Tidewater" sounds
+ * like Inès Moreau's "Umbrella Song"; The Quiet Tens' "Chorus, Borrowed" like the taken-down "Borrowed Chorus".
+ */
+export type MockUploadMatch = { id: string; trackId: string; matchedTrackId: string; score: number; reason: T.UploadMatch['reason']; createdAt: string; resolvedAt: string | null; resolution: 'released' | 'rejected' | null; note: string }
+export const uploadMatches: MockUploadMatch[] = []
+{
+  const byTitle = (title: string) => tracks.find((t) => t.title === title)!.id
+  uploadMatches.push(
+    { id: 'd1000000-0000-4000-8000-000000000001', trackId: byTitle('Tidewater'), matchedTrackId: byTitle('Umbrella Song'), score: 0.912, reason: 'other_artist', createdAt: iso(-2), resolvedAt: null, resolution: null, note: '' },
+    { id: 'd1000000-0000-4000-8000-000000000002', trackId: byTitle('Chorus, Borrowed'), matchedTrackId: takenDown.id, score: 0.968, reason: 'taken_down', createdAt: iso(-1), resolvedAt: null, resolution: null, note: '' },
+  )
+}
+/** Strikes by artist id, as upheld notices and rejected duplicates count them (artists.strikes). */
+export const strikes = new Map<string, number>()
 
 export const flags: T.FraudFlag[] = [
   { id: randomUUID(), month: month(-1), userId: users[4]!.id, artist: artists[2]!, reason: 'single_artist_round_the_clock', details: { hoursPerDay: 23.4, days: 27 }, status: 'open', createdAt: iso(-3) },
@@ -434,7 +452,7 @@ export const storageUsed = (artistId: string, exceptId?: string) => {
     const b = trackBytes.get(t.id)
     if (!b) continue
     if (b.original === null) unmeasured++
-    used += (b.original ?? 0) + (t.status === 'live' ? b.streams : 0)
+    used += (b.original ?? 0) + (t.status === 'live' || t.status === 'held' ? b.streams : 0)
   }
   return { used, unmeasured }
 }
