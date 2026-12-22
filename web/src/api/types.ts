@@ -156,6 +156,8 @@ export type Release = {
   genres: string[]
   /** When a scheduled release goes public (RFC 3339 UTC); null once out or if not scheduled. */
   publishAt: string | null
+  /** The release's UPC or EAN barcode number, 12 or 13 digits; left out when not set. */
+  upc?: string
 }
 
 export type Genre = { id: string; name: string }
@@ -187,6 +189,8 @@ export type Track = {
   ownArtwork?: boolean
   /** Whether the track has lyrics (`api.lyrics`). */
   hasLyrics?: boolean
+  /** The recording's ISRC, 12 characters without dashes (`formatISRC` adds them); left out when not set. */
+  isrc?: string
 }
 
 /** A member's playlist as lists show it. `trackCount` and `durationMs` count only the tracks shown. */

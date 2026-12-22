@@ -6,6 +6,7 @@ import { ShareButton } from '../app/share'
 import { QueryView, Section, useTitle } from '../app/states'
 import { useQuery } from '../app/useQuery'
 import { formatDate, formatDuration } from '../lib/format'
+import { barcodeKind } from '../lib/identifiers'
 import { formatSchedule } from '../lib/schedule'
 import { artistPath, releasePath } from '../lib/share'
 import { usePlayer } from '../player/PlayerContext'
@@ -129,10 +130,15 @@ function ReleaseView({ release }: { release: Release }) {
         </div>
       </header>
       {release.tracks.length ? (
-        <TrackList tracks={release.tracks} />
+        <TrackList tracks={release.tracks} showIsrc />
       ) : (
         <EmptyState compact title="No tracks available" description="The tracks on this release are not available right now." />
       )}
+      {release.upc ? (
+        <p className="muted num" style={{ fontSize: 13, margin: 0 }}>
+          {barcodeKind(release.upc)} {release.upc}
+        </p>
+      ) : null}
       <p className="muted" style={{ fontSize: 14 }}>
         Is something here yours and posted without permission? <Link to={`/legal/copyright?release=${release.id}`}>Report it</Link>.
       </p>

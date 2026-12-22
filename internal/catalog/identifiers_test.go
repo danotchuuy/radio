@@ -8,7 +8,7 @@ func TestCleanIdentifiers(t *testing.T) {
 			t.Errorf("isrc %q: %q %v", in, got, err)
 		}
 	}
-	for _, in := range []string{"", "US-S1Z-99-0001", "U1-S1Z-99-00001", "US-S1Z-9A-00001", "USS1Z99000011"} {
+	for _, in := range []string{"", "US-S1Z-99-0001", "U1-S1Z-99-00001", "US-S1Z-9A-00001", "USS1Z99000011", "uſs1z9900001"} {
 		if _, err := cleanISRC(in); err == nil {
 			t.Errorf("isrc %q accepted", in)
 		}

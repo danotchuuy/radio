@@ -14,8 +14,17 @@ import (
 // stored form: a two-letter country code, three letters or digits for the
 // registrant, two digits for the year and five for the recording.
 func cleanISRC(in string) (string, error) {
-	s := strings.ToUpper(strip(in))
+	s := strip(in)
+	// Upper-case ASCII only: strings.ToUpper would turn a few other letters
+	// (such as ſ) into A–Z.
 	ok := len(s) == 12
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'a' && c <= 'z' {
+			b[i] = c - 'a' + 'A'
+		}
+	}
+	s = string(b)
 	for i, r := range s {
 		if !ok {
 			break

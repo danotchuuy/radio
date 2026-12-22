@@ -5,9 +5,10 @@ import type { PatreonTier, Release, ReleaseKind, TwitchTier } from '../../api/ty
 import { useMoney } from '../../app/site'
 import { ActionError, ErrorView, Loading, Page, Section } from '../../app/states'
 import { useAction, useQuery } from '../../app/useQuery'
+import { cleanUPC, isBlank, upcProblem } from '../../lib/identifiers'
 import { ANY_PATRON, describePatreonMin, pledgeTiers, tierAt, tierLabel } from '../../lib/patreon'
 import { formatScheduleShort } from '../../lib/schedule'
-import { Button, ConfirmDialog, Dialog, EmptyState, Link, Notice, Progress, Select, useToast } from '../../ui'
+import { Button, ConfirmDialog, Dialog, EmptyState, Link, Notice, Progress, Select, TextField, useToast } from '../../ui'
 import { ArtistNav, contentTypeOf, IMAGE_ACCEPT, useUpload } from './common'
 import { GenrePicker } from './GenrePicker'
 import { PictureEditor, type PreviewSpec } from './PictureEditor'
@@ -68,11 +69,18 @@ function Details({
   const [tier, setTier] = useState<ReleaseTier>(releaseTierOf(release))
   const [patron, setPatron] = useState<ReleasePatron>(releasePatronOf(release))
   const [genres, setGenres] = useState<string[]>(release.genres ?? [])
+  const [upc, setUpc] = useState(release.upc ?? '')
   const [tried, setTried] = useState(false)
+  // Checked here the way the server does, check digit included.
+  const upcCheck = isBlank(upc) ? null : cleanUPC(upc)
+  const upcError = tried && upcCheck && !upcCheck.ok ? upcProblem(upcCheck.problem) : null
   const save = useAction(async () => {
     const twitchTier = artistTier === null ? undefined : tier === 'default' ? null : (Number(tier) as Release['twitchTier'])
     const patreonMinCents = patreon.minCents === null ? undefined : patron === 'default' ? null : Number(patron)
-    onSaved(await api.updateRelease(release.id, { title: title.trim(), kind, releaseDate: date || undefined, twitchTier, patreonMinCents, genres }))
+    const newUpc = upcCheck?.ok ? upcCheck.value : null
+    const saved = await api.updateRelease(release.id, { title: title.trim(), kind, releaseDate: date || undefined, twitchTier, patreonMinCents, genres, ...(newUpc === (release.upc ?? null) ? {} : { upc: newUpc }) })
+    setUpc(saved.upc ?? '')
+    onSaved(saved)
     toast('Release saved')
   })
   return (
@@ -83,11 +91,12 @@ function Details({
         onSubmit={(e: FormEvent) => {
           e.preventDefault()
           setTried(true)
-          if (title.trim() && validDate(date)) void save.run()
+          if (title.trim() && validDate(date) && !(upcCheck && !upcCheck.ok)) void save.run()
         }}
       >
         <ReleaseFields title={title} setTitle={setTitle} kind={kind} setKind={setKind} date={date} setDate={setDate} titleError={tried && !title.trim() ? 'Enter a title.' : null} dateError={tried && !validDate(date) ? 'Use the form YYYY-MM-DD.' : null} />
         <GenrePicker value={genres} onChange={setGenres} />
+        <TextField label="UPC / EAN" value={upc} onChange={setUpc} optional placeholder="12 or 13 digits" description="The number under the release’s barcode, from your distributor." error={upcError} />
         {artistTier !== null ? (
           <div className="stack tight">
             <Select<ReleaseTier> label="Twitch subscribers" value={tier} onChange={setTier} options={tierChoices(artistTier)} width={260} />

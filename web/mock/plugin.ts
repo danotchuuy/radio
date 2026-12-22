@@ -19,6 +19,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
 import type * as T from '../src/api/types.ts'
 import { formatBytes } from '../src/lib/limits.ts'
+import { cleanISRC, cleanUPC } from '../src/lib/identifiers.ts'
 import { isSung, isSynced } from '../src/lib/lyrics.ts'
 import { PLATFORM_NAMES, platformOf } from '../src/lib/platforms.ts'
 import { foldText, searchable } from '../src/lib/search.ts'
@@ -558,6 +559,25 @@ const releaseMin = (body: Record<string, unknown>): number | null | undefined =>
   if (v !== null && (typeof v !== 'number' || !Number.isInteger(v) || v < 0)) fail(422, 'invalid', 'patreonMinCents must be a whole number of cents or null.')
   return v as number | null
 }
+/** `upc` from a body, as internal/catalog checks it: undefined when absent, null to clear it. */
+function releaseUpc(body: Record<string, unknown>): string | null | undefined {
+  if (!('upc' in body)) return undefined
+  const v = body.upc
+  if (v === null || (typeof v === 'string' && !v.replace(/[-\s]/g, ''))) return null
+  const c = cleanUPC(typeof v === 'string' ? v : '')
+  if (c.ok) return c.value
+  return fail(422, 'invalid', c.problem === 'format' ? "upc must be the 12 or 13 digits of the release's barcode." : "That upc's check digit is wrong: look at the number under the barcode again.")
+}
+/** `isrc` from a body: undefined when absent, null to clear it; 409 when another track has it. */
+function trackIsrc(body: Record<string, unknown>, trackId: string): string | null | undefined {
+  if (!('isrc' in body)) return undefined
+  const v = body.isrc
+  if (v === null || (typeof v === 'string' && !v.replace(/[-\s]/g, ''))) return null
+  const c = cleanISRC(typeof v === 'string' ? v : '')
+  if (!c.ok) return fail(422, 'invalid', 'isrc must look like CC-XXX-YY-NNNNN: a two-letter country code, three letters or digits, then seven digits.')
+  if (db.tracks.some((t) => t.id !== trackId && t.isrc === c.value)) fail(409, 'conflict', 'Another track on the site already has that ISRC. Each recording has its own.')
+  return c.value
+}
 on('GET', '/api/artist/releases', (c) => {
   const { artistId } = needArtist(c.req)
   return list(db.releases.filter((r) => r.artist.id === artistId).map((r) => db.releaseWithTracks(r, true)), c.url)
@@ -573,6 +593,7 @@ on('POST', '/api/artist/releases', (c) => {
 on('PATCH', '/api/artist/releases/{id}', (c, id) => {
   const r = ownRelease(needArtist(c.req).artistId, id)
   const genres = releaseGenres(c.body)
+  const upc = releaseUpc(c.body)
   let publishAt: string | null | undefined
   if (c.body.publishAt === null) {
     // Publishing now: it came out at this moment, for the order of recent releases.
@@ -591,6 +612,8 @@ on('PATCH', '/api/artist/releases/{id}', (c, id) => {
   const min = releaseMin(c.body)
   if (min !== undefined) r.patreonMinCents = min
   if (genres !== undefined) r.genres = genres
+  if (upc === null) delete r.upc
+  else if (upc !== undefined) r.upc = upc
   return db.releaseWithTracks(r, true)
 })
 on('DELETE', '/api/artist/releases/{id}', (c, id) => {
@@ -620,6 +643,7 @@ on('POST', '/api/artist/tracks', (c) => {
 })
 on('PATCH', '/api/artist/tracks/{id}', (c, id) => {
   const t = ownTrack(needArtist(c.req).artistId, id)
+  const isrc = trackIsrc(c.body, t.id)
   if (typeof c.body.title === 'string') t.title = c.body.title
   if (typeof c.body.position === 'number') t.position = c.body.position
   if ('releaseId' in c.body) {
@@ -629,6 +653,8 @@ on('PATCH', '/api/artist/tracks/{id}', (c, id) => {
     t.artworkUrl = db.releases.find((r) => r.id === releaseId)?.artworkUrl ?? null
   }
   if (Array.isArray(c.body.credits)) t.credits = c.body.credits as T.Credit[]
+  if (isrc === null) delete t.isrc
+  else if (isrc !== undefined) t.isrc = isrc
   return t
 })
 on('POST', '/api/artist/tracks/{id}/single', (c, id) => {

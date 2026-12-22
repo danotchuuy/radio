@@ -1,4 +1,5 @@
 import type { Credit } from '../api/types'
+import { cleanISRC } from './identifiers'
 
 /** What an audio file says about itself, used to pre-fill the track form. */
 export type FileDetails = {
@@ -11,6 +12,8 @@ export type FileDetails = {
   fromTags: boolean
   /** Cover art embedded in the file, when it is an image the site accepts. */
   cover: Blob | null
+  /** The first well-formed ISRC in the tags, as 12 characters, when there is one. */
+  isrc: string | null
 }
 
 /** A picture embedded in an audio file (music-metadata's shape). */
@@ -54,9 +57,10 @@ export type CommonTags = {
   remixers?: string[]
   arrangers?: string[]
   conductors?: string[]
+  isrcs?: string[]
 }
 
-const ROLES: [Exclude<keyof CommonTags, 'title' | 'album' | 'artists' | 'trackNumber'>, string][] = [
+const ROLES: [Exclude<keyof CommonTags, 'title' | 'album' | 'artists' | 'trackNumber' | 'isrcs'>, string][] = [
   ['composers', 'Written by'],
   ['writers', 'Written by'],
   ['lyricists', 'Lyrics by'],
@@ -95,6 +99,7 @@ export function detailsFromTags(tags: CommonTags | null, fileName: string, cover
     for (const n of tags?.[field] ?? []) add(role, n)
   }
   const no = tags?.trackNumber
+  const isrc = (tags?.isrcs ?? []).map(cleanISRC).find((c) => c.ok)
   return {
     title: tagTitle || titleFromFileName(fileName),
     credits,
@@ -102,6 +107,7 @@ export function detailsFromTags(tags: CommonTags | null, fileName: string, cover
     album: tags?.album?.trim() || null,
     fromTags: tagTitle !== '',
     cover,
+    isrc: isrc?.ok ? isrc.value : null,
   }
 }
 

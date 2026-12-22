@@ -205,15 +205,16 @@ export function createApi(options: ApiOptions = {}) {
     myReleases: (page?: Page, signal?: AbortSignal) => list<T.Release>('/api/artist/releases', page, signal),
     createRelease: (body: { title: string; kind: T.ReleaseKind; releaseDate?: string; twitchTier?: T.Release['twitchTier']; patreonMinCents?: number | null; genres?: string[]; publishAt?: string }) =>
       post<T.Release>('/api/artist/releases', body),
-    /** `twitchTier: null` and `patreonMinCents: null` go back to the artist's default. `genres` replaces the list; `[]` clears it. */
-    updateRelease: (releaseId: string, body: { title?: string; kind?: T.ReleaseKind; releaseDate?: string; twitchTier?: T.Release['twitchTier']; patreonMinCents?: number | null; genres?: string[]; publishAt?: string | null }) =>
+    /** `twitchTier: null` and `patreonMinCents: null` go back to the artist's default. `genres` replaces the list; `[]` clears it. `upc: null` clears it. */
+    updateRelease: (releaseId: string, body: { title?: string; kind?: T.ReleaseKind; releaseDate?: string; twitchTier?: T.Release['twitchTier']; patreonMinCents?: number | null; genres?: string[]; publishAt?: string | null; upc?: string | null }) =>
       patch<T.Release>(`/api/artist/releases/${id(releaseId)}`, body),
     deleteRelease: (releaseId: string) => del(`/api/artist/releases/${id(releaseId)}`),
     createTrack: (body: { title: string; releaseId?: string; position?: number; credits?: T.Credit[] }) =>
       post<T.Track>('/api/artist/tracks', body),
+    /** `isrc` may have dashes or spaces; null clears it. 409 when another track on the site has it. */
     updateTrack: (
       trackId: string,
-      body: { title?: string; releaseId?: string; position?: number; credits?: T.Credit[] },
+      body: { title?: string; releaseId?: string; position?: number; credits?: T.Credit[]; isrc?: string | null },
     ) => patch<T.Track>(`/api/artist/tracks/${id(trackId)}`, body),
     deleteTrack: (trackId: string) => del(`/api/artist/tracks/${id(trackId)}`),
     /** A new single holding just this track; its own artwork moves to the release. */
