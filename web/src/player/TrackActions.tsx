@@ -3,9 +3,11 @@ import { api, isApiError } from '../api/client'
 import type { PlaylistSummary, Track } from '../api/types'
 import { useFavorites } from '../app/favorites'
 import { HeartIcon, PlaylistAddIcon } from '../app/icons'
+import { ShareButton } from '../app/share'
 import { ActionError, Loading } from '../app/states'
 import { useAction, useQuery } from '../app/useQuery'
 import { nameError, playlistMeta } from '../lib/library'
+import { trackPath } from '../lib/share'
 import { Button, Dialog, TextField, useToast } from '../ui'
 
 /** The heart that marks a track as a favorite. Renders nothing for visitors. */
@@ -119,17 +121,22 @@ export function AddToPlaylistDialog({ track, onClose }: { track: Track; onClose:
   )
 }
 
-/** A row's heart and "Add to playlist" button, for signed-in people. */
-export function TrackActions({ track }: { track: Track }) {
+/** A row's Share button, and for signed-in people its heart and "Add to playlist" button. */
+export function TrackActions({ track, share = true }: { track: Track; share?: boolean }) {
   const fav = useFavorites()
   const [adding, setAdding] = useState(false)
-  if (!fav.enabled) return null
+  if (!fav.enabled && !share) return null
   return (
     <span className="track-actions">
-      <FavoriteButton track={track} />
-      <button type="button" className="icon-button" aria-label={`Add ${track.title} to a playlist`} aria-haspopup="dialog" onClick={() => setAdding(true)}>
-        <PlaylistAddIcon />
-      </button>
+      {fav.enabled ? (
+        <>
+          <FavoriteButton track={track} />
+          <button type="button" className="icon-button" aria-label={`Add ${track.title} to a playlist`} aria-haspopup="dialog" onClick={() => setAdding(true)}>
+            <PlaylistAddIcon />
+          </button>
+        </>
+      ) : null}
+      {share ? <ShareButton icon title={`${track.title} — ${track.artist.name}`} name={track.title} path={trackPath(track.id)} /> : null}
       {adding ? <AddToPlaylistDialog track={track} onClose={() => setAdding(false)} /> : null}
     </span>
   )

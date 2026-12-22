@@ -2,10 +2,12 @@ import { useParams } from 'react-router'
 import { api } from '../api/client'
 import type { ArtistPage, Release, Upcoming } from '../api/types'
 import { PlatformIcon } from '../app/platformIcons'
+import { ShareButton } from '../app/share'
 import { QueryView, Section, useTitle } from '../app/states'
 import { useQuery } from '../app/useQuery'
 import { formatDate, formatDuration } from '../lib/format'
 import { formatSchedule } from '../lib/schedule'
+import { artistPath, releasePath } from '../lib/share'
 import { usePlayer } from '../player/PlayerContext'
 import { TrackList } from '../player/TrackList'
 import { Button, EmptyState, Link } from '../ui'
@@ -49,11 +51,10 @@ function ArtistView({ artist }: { artist: ArtistPage }) {
           <h1>{artist.name}</h1>
           {artist.bio ? <p className="muted" style={{ whiteSpace: 'pre-line', margin: 0 }}>{artist.bio}</p> : null}
           <GenreLinks ids={artist.genres ?? []} label={`Genres of ${artist.name}`} />
-          {all.length ? (
-            <div className="row">
-              <Button label="Play all" variant="primary" onClick={() => void player.playQueue(all, 0)} />
-            </div>
-          ) : null}
+          <div className="row">
+            {all.length ? <Button label="Play all" variant="primary" onClick={() => void player.playQueue(all, 0)} /> : null}
+            <ShareButton title={artist.name} path={artistPath(artist.slug)} />
+          </div>
           {artist.links.length ? (
             <ul className="link-pills" aria-label={`${artist.name} elsewhere`}>
               {artist.links.map((l, i) => (
@@ -120,6 +121,7 @@ function ReleaseView({ release }: { release: Release }) {
           <div className="row">
             {release.tracks.length ? <Button label="Play" variant="primary" onClick={() => void player.playQueue(release.tracks, 0)} /> : null}
             {release.tracks.length ? <Button label="Add to queue" onClick={() => player.enqueue(release.tracks)} /> : null}
+            <ShareButton title={`${release.title} by ${release.artist.name}`} path={releasePath(release.id)} />
           </div>
         </div>
       </header>

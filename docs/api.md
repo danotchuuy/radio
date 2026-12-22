@@ -395,3 +395,10 @@ type Takedown = { id: string; track: Track; claimantName: string; noticeText: st
 
 `GET /healthz` → 200 `{"ok":true,"active":<SITE_ACTIVE>}` when the database answers.
 Every other path serves the embedded single-page app.
+
+Link previews: the pages `/artists/{slug}`, `/releases/{id}` and `/tracks/{id}` are served with
+Open Graph and Twitter card tags in the page itself (title, description, artwork, the canonical
+`PUBLIC_BASE_URL` address and, for a track or release, `og:audio` pointing at the public 30-second
+preview), so Discord, chat apps and social sites show a card without running scripts. The tags
+appear only for what the public can see; anything else gets the plain page. The `<title>Loading…</title>`
+in `web/index.html` is the placeholder they replace, so keep it.

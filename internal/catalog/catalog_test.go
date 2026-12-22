@@ -25,14 +25,16 @@ type env struct {
 	t    *testing.T
 	pool *pgxpool.Pool
 	mux  *http.ServeMux
+	m    *Module
 }
 
 func newEnv(t *testing.T, uploadsPerDay int) *env {
 	t.Helper()
 	pool := testdb.New(t)
 	mux := http.NewServeMux()
-	New(&app.Deps{Cfg: &config.Config{MediaBaseURL: mediaBase, UploadsPerDay: uploadsPerDay}, Pool: pool}).Routes(mux)
-	return &env{t: t, pool: pool, mux: mux}
+	m := New(&app.Deps{Cfg: &config.Config{MediaBaseURL: mediaBase, UploadsPerDay: uploadsPerDay}, Pool: pool})
+	m.Routes(mux)
+	return &env{t: t, pool: pool, mux: mux, m: m}
 }
 
 func (e *env) exec(sql string, args ...any) {

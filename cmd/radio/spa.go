@@ -11,8 +11,9 @@ import (
 
 // newSPA serves the embedded front end. Files that exist are served as they
 // are; every other path gets the application shell so client-side routes work
-// on reload. Signed-out visitors to "/" get the separate landing page.
-func newSPA() (http.Handler, error) {
+// on reload. Signed-out visitors to "/" get the separate landing page. Public
+// artist, release and track pages carry link-preview tags from share.
+func newSPA(share sharer, siteName, baseURL string) (http.Handler, error) {
 	dist, err := webui.Dist()
 	if err != nil {
 		return nil, err
@@ -56,6 +57,9 @@ func newSPA() (http.Handler, error) {
 		case strings.HasPrefix(p, "assets/") || path.Ext(p) != "":
 			http.NotFound(w, r) // a missing file is a 404, not the app shell
 		default:
+			if exists("index.html") && serveShared(w, r, dist, share, siteName, baseURL) {
+				return
+			}
 			serve(w, r, "index.html")
 		}
 	}), nil

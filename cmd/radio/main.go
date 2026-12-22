@@ -191,7 +191,7 @@ func run(log *slog.Logger) error {
 	var srv *http.Server
 	errc := make(chan error, 1)
 	if cfg.RunsWeb() {
-		handler, err := newHandler(deps, accountsMod, modules)
+		handler, err := newHandler(deps, accountsMod, catalogMod.ShareFor, modules)
 		if err != nil {
 			return err
 		}
@@ -226,7 +226,7 @@ func run(log *slog.Logger) error {
 	return nil
 }
 
-func newHandler(d *app.Deps, acc *accounts.Module, modules []app.Module) (http.Handler, error) {
+func newHandler(d *app.Deps, acc *accounts.Module, share sharer, modules []app.Module) (http.Handler, error) {
 	mux := http.NewServeMux()
 	for _, m := range modules {
 		m.Routes(mux)
@@ -243,7 +243,7 @@ func newHandler(d *app.Deps, acc *accounts.Module, modules []app.Module) (http.H
 	// Unknown API paths are JSON 404s, never the single-page app.
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { web.WriteError(w, web.ErrNotFound) })
 
-	spa, err := newSPA()
+	spa, err := newSPA(share, d.Cfg.SiteName, d.Cfg.PublicBaseURL)
 	if err != nil {
 		return nil, err
 	}

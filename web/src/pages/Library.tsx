@@ -7,6 +7,7 @@ import { ActionError, Page, QueryView, Section, useTitle } from '../app/states'
 import { useAction, useQuery } from '../app/useQuery'
 import { formatDuration } from '../lib/format'
 import { moveItem, nameError, playlistMeta } from '../lib/library'
+import { trackPath } from '../lib/share'
 import { usePlayer, usePlayerState } from '../player/PlayerContext'
 import { TrackActions } from '../player/TrackActions'
 import { TrackList, useFullAccess } from '../player/TrackList'
@@ -281,7 +282,7 @@ function PlaylistView({ playlist, setPlaylist, reload }: { playlist: Playlist; s
                 </button>
                 <span className="track-pos" aria-hidden="true">{i + 1}</span>
                 <span className="track-title">
-                  {t.title}
+                  <Link className="track-link" to={trackPath(t.id)}>{t.title}</Link>
                   <span className="muted"> · {t.artist.name}</span>
                 </span>
                 <span className="track-time">{formatDuration(t.durationMs)}</span>
