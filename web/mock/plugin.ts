@@ -18,6 +18,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
 import type * as T from '../src/api/types.ts'
+import { formatBytes } from '../src/lib/limits.ts'
 import { isSung, isSynced } from '../src/lib/lyrics.ts'
 import { PLATFORM_NAMES, platformOf } from '../src/lib/platforms.ts'
 import { foldText, searchable } from '../src/lib/search.ts'
@@ -40,7 +41,7 @@ const plays = new Map<string, Play>()
 const uploads = new Map<string, { kind: 'track' | 'artwork' | 'image'; id: string; size: number; received: number }>()
 const emailChanges = new Map<string, { userId: string; newEmail: string; old: boolean; new: boolean }>()
 // Counters the browser tests read from /api/_mock/state.
-const stats = { heartbeats: [] as { sessionId: string; positionMs: number; segment: number; at: number }[], ended: [] as string[], mediaOk: 0, mediaDenied: 0, tokensIssued: 0, csrfRejected: 0, uploadsBytes: 0, grants: 0, lastUpload: null as null | { kind: string; contentType: string; size: number; head: string } }
+const stats = { heartbeats: [] as { sessionId: string; positionMs: number; segment: number; at: number }[], ended: [] as string[], mediaOk: 0, mediaDenied: 0, tokensIssued: 0, csrfRejected: 0, uploadsBytes: 0, trackLinks: 0, grants: 0, lastUpload: null as null | { kind: string; contentType: string; size: number; head: string } }
 
 class HttpError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {
@@ -607,7 +608,9 @@ on('POST', '/api/artist/tracks', (c) => {
   if (!String(c.body.title ?? '').trim()) fail(422, 'invalid', 'A title is required.')
   const releaseId = (c.body.releaseId as string) ?? null
   if (releaseId) ownRelease(artistId, releaseId)
+  if (db.tracksToday(artistId) >= db.limitsFor(artistId).tracksPerDay) fail(429, 'rate_limited', 'The daily limit for new tracks has been reached. Try again tomorrow.')
   const t = db.mkTrack(card, releaseId, String(c.body.title), Number(c.body.position) || 1, 'pending_upload')
+  db.trackCreatedAt.set(t.id, Date.now())
   t.credits = (c.body.credits as T.Credit[]) ?? []
   t.artworkUrl = db.releases.find((r) => r.id === releaseId)?.artworkUrl ?? null
   db.tracks.push(t)
@@ -754,20 +757,63 @@ on('PUT', '/api/me/playlists/{id}/order', (c, id) => {
 })
 
 // Media
+/** The same checks and messages as internal/media/limits.go: the file size limit, then storage. */
+const checkTrackFile = (artistId: string, trackId: string, size: number) => {
+  const l = db.limitsFor(artistId)
+  if (size > l.maxFileBytes) fail(422, 'invalid', `That file is too large: the limit is ${formatBytes(l.maxFileBytes)}.`)
+  const { used } = db.storageUsed(artistId, trackId)
+  if (used + size > l.storageBytes) {
+    fail(409, 'storage_full', `This file needs ${formatBytes(size)}, but only ${formatBytes(Math.max(l.storageBytes - used, 0))} of your ${formatBytes(l.storageBytes)} of storage is free. Delete tracks you no longer need to make room; your storage also grows as members listen to your music.`)
+  }
+}
+on('GET', '/api/artist/limits', (c) => db.uploadLimits(needArtist(c.req).artistId))
+const adminLimits = (slug: string): T.AdminLimits => {
+  const a = db.artists.find((x) => x.slug === slug) ?? fail(404, 'not_found', 'Not found.')
+  const { tracksToday: _t, usedBytes, unmeasured: _u, countedPlays: _c, nextStepPlays: _p, nextStepBytes: _b, ...effective } = db.uploadLimits(a.id)
+  return { artist: a.name, effective, override: { maxFileMb: null, maxMinutes: null, tracksPerDay: null, storageMb: null, note: '', ...db.artistLimits.get(a.id) }, usedBytes }
+}
+on('GET', '/api/admin/artists/{slug}/limits', (c, slug) => (needAdmin(c.req), adminLimits(slug)))
+on('PUT', '/api/admin/artists/{slug}/limits', (c, slug) => {
+  const admin = needAdmin(c.req)
+  const b = c.body as T.LimitsOverride
+  const out = (v: unknown, lo: number, hi: number) => v !== null && v !== undefined && (typeof v !== 'number' || !Number.isInteger(v) || v < lo || v > hi)
+  if (out(b.maxFileMb, 1, 2000)) fail(422, 'invalid', 'The file size limit must be between 1 and 2,000 MB.')
+  if (out(b.maxMinutes, 1, 600)) fail(422, 'invalid', 'The length limit must be between 1 and 600 minutes.')
+  if (out(b.tracksPerDay, 0, 1000)) fail(422, 'invalid', 'Tracks per day must be between 0 and 1,000.')
+  if (out(b.storageMb, 0, 10_000_000)) fail(422, 'invalid', 'Storage must be between 0 and 10,000,000 MB.')
+  const note = String(b.note ?? '').trim()
+  if ([...note].length > 200) fail(422, 'invalid', 'Keep the note to 200 characters.')
+  const a = db.artists.find((x) => x.slug === slug) ?? fail(404, 'not_found', 'Not found.')
+  const o: T.LimitsOverride = { maxFileMb: b.maxFileMb ?? null, maxMinutes: b.maxMinutes ?? null, tracksPerDay: b.tracksPerDay ?? null, storageMb: b.storageMb ?? null, note }
+  db.artistLimits.set(a.id, o)
+  db.audit.unshift({ id: db.audit.length + 1, actor: admin.displayName, actorUserId: admin.id, action: 'artist.limits.set', subjectType: 'artist', subjectId: a.id, details: { ...o }, createdAt: new Date().toISOString() })
+  return adminLimits(slug)
+})
 on('POST', '/api/artist/tracks/{id}/upload', (c, id) => {
-  const t = ownTrack(needArtist(c.req).artistId, id)
+  const { artistId } = needArtist(c.req)
+  const t = ownTrack(artistId, id)
   if (t.status === 'taken_down') fail(409, 'conflict', 'This track has been taken down.')
+  if (!c.body.contentType || !c.body.sizeBytes) fail(422, 'invalid', 'contentType and sizeBytes are required.')
+  checkTrackFile(artistId, id, Number(c.body.sizeBytes))
+  stats.trackLinks++
   const { key: _key, ...link } = uploadLink(c.origin, 'track', id, c.body)
   uploads.set(`track:${id}`, uploads.get(_key)!)
   return link
 })
 on('POST', '/api/artist/tracks/{id}/upload/complete', (c, id) => {
-  const t = ownTrack(needArtist(c.req).artistId, id)
+  const { artistId } = needArtist(c.req)
+  const t = ownTrack(artistId, id)
   uploaded(`track:${id}`, 'track', id)
+  // Checked again, as the server does: an admin may have lowered a limit since the link was issued.
+  const size = uploads.get(`track:${id}`)!.received
+  checkTrackFile(artistId, id, size)
+  db.trackBytes.set(id, { original: size, streams: 0 })
   t.status = 'processing'
-  // "Conversion": live after a few seconds, or failed when the title says so.
+  // "Conversion": live after a few seconds, or failed when the title says so (as an over-long
+  // track would be: the mock cannot measure the audio).
   setTimeout(() => {
-    if (/fail/i.test(t.title)) return void (t.status = 'failed')
+    if (/fail|too long/i.test(t.title)) return void (t.status = 'failed')
+    db.trackBytes.set(id, { original: size, streams: Math.round(size * 0.18) })
     t.status = 'live'
     t.durationMs = STREAM_MS
     t.previewUrl = `/mock-media/previews/${t.id}.wav`

@@ -44,16 +44,18 @@ export function TrackStatusBadge({ status }: { status: TrackStatus }) {
 
 export type UploadState =
   | { phase: 'idle' }
+  | { phase: 'checking' }
   | { phase: 'uploading'; fraction: number }
   | { phase: 'finishing' }
   | { phase: 'done' }
-  | { phase: 'error'; message: string }
+  | { phase: 'error'; message: string; refused?: boolean }
 
 /**
  * Sends one file through a one-time upload link: ask for the link, PUT the file straight to
  * storage with progress, then tell the caller. Cancels the transfer if the screen goes away.
+ * `check`, when given, runs first: a message from it refuses the file before any link is asked for.
  */
-export function useUpload<L extends UploadLink>(requestLink: (file: File) => Promise<L>, onUploaded: (link: L) => Promise<void>) {
+export function useUpload<L extends UploadLink>(requestLink: (file: File) => Promise<L>, onUploaded: (link: L) => Promise<void>, check?: (file: File) => Promise<string | null>) {
   const [state, setState] = useState<UploadState>({ phase: 'idle' })
   const handle = useRef<UploadHandle | null>(null)
   const alive = useRef(true)
@@ -69,6 +71,11 @@ export function useUpload<L extends UploadLink>(requestLink: (file: File) => Pro
   }
 
   const start = async (file: File) => {
+    if (check) {
+      set({ phase: 'checking' })
+      const problem = await check(file)
+      if (problem) return set({ phase: 'error', message: problem, refused: true })
+    }
     set({ phase: 'uploading', fraction: 0 })
     try {
       const link = await requestLink(file)

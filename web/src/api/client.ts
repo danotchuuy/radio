@@ -242,6 +242,13 @@ export function createApi(options: ApiOptions = {}) {
     reorderPlaylist: (playlistId: string, itemIds: string[]) => put<T.Playlist>(`/api/me/playlists/${id(playlistId)}/order`, { itemIds }),
 
     // Media
+    /** The artist's upload limits and how much storage they use. */
+    artistLimits: (signal?: AbortSignal) => get<T.UploadLimits>('/api/artist/limits', undefined, signal),
+    /** One artist's limits as an admin sees them; 404 for an unknown slug. */
+    adminArtistLimits: (slug: string, signal?: AbortSignal) => get<T.AdminLimits>(`/api/admin/artists/${id(slug)}/limits`, undefined, signal),
+    /** Replaces the artist's overrides; `{}` returns them to the site settings. 422 out of range. */
+    setAdminArtistLimits: (slug: string, body: T.LimitsOverride) => put<T.AdminLimits>(`/api/admin/artists/${id(slug)}/limits`, body),
+    /** 422 over the artist's file size limit; 409 `storage_full` when the file does not fit their storage. */
     trackUpload: (trackId: string, body: { contentType: string; sizeBytes: number }) =>
       post<T.UploadLink>(`/api/artist/tracks/${id(trackId)}/upload`, body),
     trackUploadComplete: (trackId: string) => post<T.Track>(`/api/artist/tracks/${id(trackId)}/upload/complete`),

@@ -10,6 +10,7 @@ import { genresOf } from '../../lib/genres'
 import { formatScheduleShort } from '../../lib/schedule'
 import { Badge, Button, Dialog, EmptyState, Select, TextField } from '../../ui'
 import { ArtistNav, TrackStatusBadge } from './common'
+import { StorageMeter, UploadLimitsProvider } from './limits'
 import { TrackManager } from './Tracks'
 
 export const KINDS: { value: ReleaseKind; label: string }[] = [
@@ -96,40 +97,45 @@ export function ArtistReleases() {
   const releases = useQuery('my-releases', (signal) => api.myReleases({ limit: 100 }, signal))
   const tracks = useQuery('my-tracks', (signal) => api.myTracks({ limit: 200 }, signal))
   return (
-    <Page title="Your music" actions={<Button label="New release" variant="primary" onClick={() => setCreating(true)} />}>
-      <ArtistNav />
-      <Section title="Releases">
-        <QueryView query={releases}>
-          {(data) =>
-            data.items.length ? (
-              <ul className="list-plain">
-                {data.items.map((r) => (
-                  <ReleaseCard key={r.id} release={r} />
-                ))}
-              </ul>
-            ) : (
-              <EmptyState compact title="No releases yet" description="A release groups tracks into an album, EP or single, with artwork." actions={<Button label="New release" variant="primary" onClick={() => setCreating(true)} />} />
-            )
-          }
-        </QueryView>
-      </Section>
-      <Section title="Tracks not in a release">
-        <QueryView query={tracks}>
-          {(data) => (
-            <TrackManager
-              tracks={data.items.filter((t) => !t.releaseId)}
-              onTracks={(update) =>
-                tracks.setData((d) => {
-                  if (!d) return d
-                  const loose = update(d.items.filter((t) => !t.releaseId))
-                  return { ...d, items: [...d.items.filter((t) => t.releaseId), ...loose] }
-                })
-              }
-            />
-          )}
-        </QueryView>
-      </Section>
-      {creating ? <NewRelease onClose={() => setCreating(false)} /> : null}
-    </Page>
+    <UploadLimitsProvider>
+      <Page title="Your music" actions={<Button label="New release" variant="primary" onClick={() => setCreating(true)} />}>
+        <ArtistNav />
+        <Section title="Releases">
+          <QueryView query={releases}>
+            {(data) =>
+              data.items.length ? (
+                <ul className="list-plain">
+                  {data.items.map((r) => (
+                    <ReleaseCard key={r.id} release={r} />
+                  ))}
+                </ul>
+              ) : (
+                <EmptyState compact title="No releases yet" description="A release groups tracks into an album, EP or single, with artwork." actions={<Button label="New release" variant="primary" onClick={() => setCreating(true)} />} />
+              )
+            }
+          </QueryView>
+        </Section>
+        <Section title="Tracks not in a release">
+          <QueryView query={tracks}>
+            {(data) => (
+              <TrackManager
+                tracks={data.items.filter((t) => !t.releaseId)}
+                onTracks={(update) =>
+                  tracks.setData((d) => {
+                    if (!d) return d
+                    const loose = update(d.items.filter((t) => !t.releaseId))
+                    return { ...d, items: [...d.items.filter((t) => t.releaseId), ...loose] }
+                  })
+                }
+              />
+            )}
+          </QueryView>
+        </Section>
+        <Section title="Storage and upload limits">
+          <StorageMeter />
+        </Section>
+        {creating ? <NewRelease onClose={() => setCreating(false)} /> : null}
+      </Page>
+    </UploadLimitsProvider>
   )
 }

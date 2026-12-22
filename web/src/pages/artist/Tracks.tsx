@@ -6,11 +6,14 @@ import { ActionError, ErrorView, Loading } from '../../app/states'
 import { useAction, useQuery } from '../../app/useQuery'
 import { readFileDetails } from '../../lib/audioTags'
 import { formatDuration } from '../../lib/format'
+import { readAudioDuration } from '../../lib/audioDuration'
+import { checkAudioFile, formatBytes, minutesText } from '../../lib/limits'
 import { Button, Checkbox, ConfirmDialog, Dialog, EmptyState, Notice, Progress, Select, TextArea, TextField, useToast } from '../../ui'
 import { putFile } from '../../api/upload'
 import { AUDIO_ACCEPT, contentTypeOf, IMAGE_ACCEPT, TrackStatusBadge, useTrackPolling, useUpload } from './common'
 import { LyricsEditor } from './LyricsEditor'
 import { PictureEditor, type PreviewSpec } from './PictureEditor'
+import { useUploadLimits } from './limits'
 
 const parseCredits = (text: string): Credit[] =>
   text
@@ -71,6 +74,8 @@ function TrackDialog(props: {
   const [taggedNumber, setTaggedNumber] = useState<number | null>(null)
   const [cover, setCover] = useState<Blob | null>(null)
   const [coverUse, setCoverUse] = useState<CoverUse>('none')
+  const [refused, setRefused] = useState<string | null>(null)
+  const limits = useUploadLimits()?.data
   const latest = useRef(0)
   // A preview address for the embedded cover, released when it changes or the dialog closes.
   const [coverUrl, setCoverUrl] = useState<string | null>(null)
@@ -83,9 +88,20 @@ function TrackDialog(props: {
 
   const choose = async (f: File) => {
     const turn = ++latest.current
-    setFile(f)
+    setFile(null)
+    setRefused(null)
     setReading(true)
     setFilled(null)
+    // Refuse a file over the artist's limits here, before the track is created for it.
+    const problem = limits ? await checkAudioFile(f, limits, readAudioDuration) : null
+    if (turn !== latest.current) return
+    if (problem) {
+      setReading(false)
+      setCover(null)
+      setCoverUse('none')
+      return setRefused(problem)
+    }
+    setFile(f)
     const d = await readFileDetails(f)
     if (turn !== latest.current) return // a newer file was chosen meanwhile
     setReading(false)
@@ -141,8 +157,9 @@ function TrackDialog(props: {
             <label htmlFor="new-track-file">Audio file</label>
             <input id="new-track-file" className="file-input" type="file" accept={AUDIO_ACCEPT} onChange={(e) => { const f = e.target.files?.[0]; if (f) void choose(f) }} />
             <span className="muted" style={{ fontSize: 14 }} role="status">
-              {reading ? 'Reading the file’s details…' : (filled ?? 'Optional. Upload the best quality you have: WAV, FLAC or AIFF. Its title and credits are filled in for you.')}
+              {reading ? 'Reading the file’s details…' : (filled ?? `Optional. Upload the best quality you have: WAV, FLAC or AIFF${limits ? `, up to ${formatBytes(limits.maxFileBytes)} and ${minutesText(limits.maxMinutes)}` : ''}. Its title and credits are filled in for you.`)}
             </span>
+            {refused ? <div role="alert"><Notice tone="error" title="This file can’t be uploaded">{refused}</Notice></div> : null}
             {cover && coverUrl ? (
               <div className="row" style={{ alignItems: 'center', gap: 12, flexWrap: 'nowrap' }}>
                 <img src={coverUrl} alt="Cover art found in the file" width={56} height={56} style={{ borderRadius: 6, objectFit: 'cover' }} />
@@ -287,14 +304,22 @@ function TrackRow({ track, onChange, onRemoved, initialFile }: { track: Track; o
     onChange(t)
     toast(t.status === 'live' ? `“${t.title}” is live` : `“${t.title}” could not be converted`, { tone: t.status === 'live' ? 'info' : 'error' })
   })
+  const limitsQuery = useUploadLimits()
+  const limits = limitsQuery?.data
   const up = useUpload(
     (file) => api.trackUpload(track.id, { contentType: contentTypeOf(file, 'application/octet-stream'), sizeBytes: file.size }),
-    async () => onChange(await api.trackUploadComplete(track.id)),
+    async () => {
+      onChange(await api.trackUploadComplete(track.id))
+      limitsQuery?.reload()
+    },
+    // Without the limits (still loading or failed) the server decides alone.
+    limits ? (file) => checkAudioFile(file, limits, readAudioDuration) : undefined,
   )
   const remove = useAction(async () => {
     setDeleting(false)
     // Deleting a live track is a "fresh" route; the API client handles the confirmation.
     await api.deleteTrack(track.id)
+    limitsQuery?.reload()
     onRemoved(track.id)
     toast('Track withdrawn')
   })
@@ -306,7 +331,7 @@ function TrackRow({ track, onChange, onRemoved, initialFile }: { track: Track; o
       void up.start(initialFile)
     }
   })
-  const busy = up.state.phase === 'uploading' || up.state.phase === 'finishing'
+  const busy = up.state.phase === 'checking' || up.state.phase === 'uploading' || up.state.phase === 'finishing'
   const canUpload = track.status === 'pending_upload' || track.status === 'failed'
   const inputId = `audio-${track.id}`
 
@@ -335,7 +360,11 @@ function TrackRow({ track, onChange, onRemoved, initialFile }: { track: Track; o
           <span className="muted" style={{ fontSize: 14 }}>This usually takes a minute or two. You can leave this page.</span>
         </div>
       ) : null}
-      {track.status === 'failed' && up.state.phase === 'idle' ? <Notice tone="error" title="This file could not be converted">Check that it is a normal audio file (WAV, FLAC, AIFF or a high-quality MP3) and upload it again.</Notice> : null}
+      {track.status === 'failed' && up.state.phase === 'idle' ? (
+        <Notice tone="error" title="This file could not be converted">
+          Check that it is a normal audio file (WAV, FLAC, AIFF or a high-quality MP3) and no longer than your length limit{limits ? ` of ${minutesText(limits.maxMinutes)}` : ''}, then upload it again.
+        </Notice>
+      ) : null}
       {track.status === 'taken_down' ? <Notice tone="warning" title="This track was taken down after a copyright notice" action={<Button label="See takedowns" size="sm" href="/artist/takedowns" />} /> : null}
 
       {canUpload ? (
@@ -344,7 +373,9 @@ function TrackRow({ track, onChange, onRemoved, initialFile }: { track: Track; o
             <>
               <label htmlFor={inputId}>{track.status === 'failed' ? 'Choose a replacement audio file' : 'Choose the audio file'} for “{track.title}”</label>
               <input id={inputId} className="file-input" type="file" accept={AUDIO_ACCEPT} onChange={(e) => { const f = e.target.files?.[0]; if (f) void up.start(f); e.target.value = '' }} />
-              <span className="muted" style={{ fontSize: 14 }}>Upload the best quality you have: WAV, FLAC or AIFF. The file goes straight to storage.</span>
+              <span className="muted" style={{ fontSize: 14 }}>
+                Upload the best quality you have: WAV, FLAC or AIFF{limits ? `, up to ${formatBytes(limits.maxFileBytes)} and ${minutesText(limits.maxMinutes)}` : ''}. The file goes straight to storage.
+              </span>
             </>
           )}
           {up.state.phase === 'uploading' ? (
@@ -353,8 +384,13 @@ function TrackRow({ track, onChange, onRemoved, initialFile }: { track: Track; o
               <Button label="Cancel upload" size="sm" onClick={up.cancel} />
             </div>
           ) : null}
+          {up.state.phase === 'checking' ? <Progress label="Checking the file" /> : null}
           {up.state.phase === 'finishing' ? <Progress label="Finishing upload" /> : null}
-          {up.state.phase === 'error' ? <div role="alert"><Notice tone="error" title="The upload did not finish" onDismiss={up.reset}>{up.state.message}</Notice></div> : null}
+          {up.state.phase === 'error' ? (
+            <div role="alert">
+              <Notice tone="error" title={up.state.refused ? 'This file can’t be uploaded' : 'The upload did not finish'} onDismiss={up.reset}>{up.state.message}</Notice>
+            </div>
+          ) : null}
         </div>
       ) : null}
       <ActionError error={remove.error} />

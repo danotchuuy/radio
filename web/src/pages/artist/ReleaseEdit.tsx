@@ -13,6 +13,7 @@ import { GenrePicker } from './GenrePicker'
 import { PictureEditor, type PreviewSpec } from './PictureEditor'
 import { ReleaseFields, validDate } from './Releases'
 import { ReleaseSchedule } from './ReleaseSchedule'
+import { StorageMeter, UploadLimitsProvider } from './limits'
 import { TrackManager } from './Tracks'
 
 /** The release's Twitch subscriber access as a Select value: the artist's default, a tier, or members only. */
@@ -206,26 +207,29 @@ export function ReleaseEdit() {
   }
   const replace = (next: Release) => q.setData((d) => (d ? { ...d, items: d.items.map((r) => (r.id === next.id ? next : r)) } : d))
   return (
-    <Page title={release.title} intro={release.publishAt ? <span className="muted">Public from {formatScheduleShort(release.publishAt)}</span> : <Link to={`/releases/${release.id}`}>View public page</Link>}>
-      <ArtistNav />
-      <Section title="Tracks">
-        <TrackManager
-          tracks={release.tracks}
-          releaseId={release.id}
-          artwork={{ has: !!release.artworkUrl, onChanged: (artworkUrl) => q.setData((d) => (d ? { ...d, items: d.items.map((r) => (r.id === release.id ? { ...r, artworkUrl } : r)) } : d)) }}
-          onTracks={(update) => q.setData((d) => (d ? { ...d, items: d.items.map((r) => (r.id === release.id ? { ...r, tracks: update(r.tracks) } : r)) } : d))}
+    <UploadLimitsProvider>
+      <Page title={release.title} intro={release.publishAt ? <span className="muted">Public from {formatScheduleShort(release.publishAt)}</span> : <Link to={`/releases/${release.id}`}>View public page</Link>}>
+        <ArtistNav />
+        <Section title="Tracks">
+          <StorageMeter compact />
+          <TrackManager
+            tracks={release.tracks}
+            releaseId={release.id}
+            artwork={{ has: !!release.artworkUrl, onChanged: (artworkUrl) => q.setData((d) => (d ? { ...d, items: d.items.map((r) => (r.id === release.id ? { ...r, artworkUrl } : r)) } : d)) }}
+            onTracks={(update) => q.setData((d) => (d ? { ...d, items: d.items.map((r) => (r.id === release.id ? { ...r, tracks: update(r.tracks) } : r)) } : d))}
+          />
+        </Section>
+        <ReleaseSchedule key={`${release.id}:${release.publishAt ?? ''}`} release={release} onSaved={(r) => replace({ ...r, tracks: r.tracks ?? release.tracks })} />
+        <Details
+          key={release.id}
+          release={release}
+          artistTier={profile.data?.twitchTier ?? null}
+          patreon={{ minCents: profile.data?.patreonMinCents ?? null, tiers: tiers.data?.items ?? [] }}
+          onSaved={(r) => replace({ ...r, tracks: r.tracks ?? release.tracks })}
         />
-      </Section>
-      <ReleaseSchedule key={`${release.id}:${release.publishAt ?? ''}`} release={release} onSaved={(r) => replace({ ...r, tracks: r.tracks ?? release.tracks })} />
-      <Details
-        key={release.id}
-        release={release}
-        artistTier={profile.data?.twitchTier ?? null}
-        patreon={{ minCents: profile.data?.patreonMinCents ?? null, tiers: tiers.data?.items ?? [] }}
-        onSaved={(r) => replace({ ...r, tracks: r.tracks ?? release.tracks })}
-      />
-      <Artwork release={release} onChanged={(artworkUrl) => replace({ ...release, artworkUrl })} />
-      <Danger release={release} />
-    </Page>
+        <Artwork release={release} onChanged={(artworkUrl) => replace({ ...release, artworkUrl })} />
+        <Danger release={release} />
+      </Page>
+    </UploadLimitsProvider>
   )
 }

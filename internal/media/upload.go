@@ -21,7 +21,7 @@ import (
 
 const (
 	maxAudioBytes = 2000 << 20 // the largest UPLOAD_MAX_MB allows; each artist's limit is lower
-	maxImageBytes = 10 << 20  // 10 MB artwork or artist image
+	maxImageBytes = 10 << 20   // 10 MB artwork or artist image
 	uploadLinkTTL = 15 * time.Minute
 
 	metaOwner  = "owner"  // artist id, signed into the upload link

@@ -26,6 +26,7 @@ const AdminFlags = lazy(() => import('../pages/admin/Admin').then((m) => ({ defa
 const AdminMonths = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminMonths })))
 const AdminPayouts = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminPayouts })))
 const AdminAudit = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminAudit })))
+const AdminUploadLimits = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminUploadLimits })))
 const Library = lazy(() => import('../pages/Library').then((m) => ({ default: m.Library })))
 const PlaylistPage = lazy(() => import('../pages/Library').then((m) => ({ default: m.PlaylistPage })))
 const Legal = lazy(() => import('../legal/Legal').then((m) => ({ default: m.Legal })))
@@ -71,6 +72,7 @@ export function AppRoutes() {
           <Route path="/admin/flags" element={<RequireAdmin><AdminFlags /></RequireAdmin>} />
           <Route path="/admin/months" element={<RequireAdmin><AdminMonths /></RequireAdmin>} />
           <Route path="/admin/payouts" element={<RequireAdmin><AdminPayouts /></RequireAdmin>} />
+          <Route path="/admin/limits" element={<RequireAdmin><AdminUploadLimits /></RequireAdmin>} />
           <Route path="/admin/audit" element={<RequireAdmin><AdminAudit /></RequireAdmin>} />
           <Route path="/legal/:doc" element={<Legal />} />
           <Route path="*" element={<NotFound />} />
