@@ -26,6 +26,12 @@ export const QueueIcon = () => (
 export const LyricsIcon = () => (
   <svg {...line}><path d="M4 6h11M4 10h11M4 14h6" /><circle cx="15.5" cy="18" r="2" /><path d="M17.5 18V10.5l3-1" /></svg>
 )
+export const ExpandIcon = () => (
+  <svg {...line}><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg>
+)
+export const CollapseIcon = () => (
+  <svg {...line}><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" /></svg>
+)
 export const CloseIcon = () => (
   <svg {...line}><path d="m6 6 12 12M18 6 6 18" /></svg>
 )

@@ -1,8 +1,8 @@
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import type { Track } from '../api/types'
 import { useGenreNames } from '../app/genres'
-import { CloseIcon, LyricsIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, QueueIcon, RepeatIcon, ShuffleIcon, ThumbDownIcon, ThumbUpIcon, VolumeIcon } from '../app/icons'
+import { CloseIcon, CollapseIcon, ExpandIcon, LyricsIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, QueueIcon, RepeatIcon, ShuffleIcon, ThumbDownIcon, ThumbUpIcon, VolumeIcon } from '../app/icons'
 import { useRating } from '../app/ratings'
 import { ShareButton } from '../app/share'
 import { useSite } from '../app/site'
@@ -11,7 +11,7 @@ import { trackPath } from '../lib/share'
 import { reasonHint, stationName } from '../lib/stations'
 import { Button } from '../ui'
 import { LyricsPanel, useHasLyrics } from './Lyrics'
-import { activeRepeat, activeShuffle } from './controller'
+import { activeShuffle } from './controller'
 import { connectMediaSession } from './mediaSession'
 import { usePlayer, usePlayerState } from './PlayerContext'
 
@@ -63,6 +63,9 @@ export function PlayerBar() {
   // One panel at a time above the bar: the queue or the lyrics.
   const [panel, setPanel] = useState<'queue' | 'lyrics' | null>(null)
   const queueOpen = panel === 'queue'
+  // The queue can fill the screen above the bar; closing it goes back to the small panel next time.
+  const [queueFull, setQueueFull] = useState(false)
+  const queueRef = useRef<HTMLDivElement>(null)
   const queueId = useId()
   const lyricsId = useId()
   const { current } = s
@@ -92,6 +95,24 @@ export function PlayerBar() {
     return () => window.removeEventListener('keydown', onKey)
   }, [player])
 
+  // Escape leaves the full-screen queue for the small panel.
+  useEffect(() => {
+    if (!queueOpen || !queueFull) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      e.preventDefault()
+      setQueueFull(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [queueOpen, queueFull])
+
+  // Opening or resizing the queue brings the current track into view.
+  useEffect(() => {
+    if (!queueOpen) return
+    queueRef.current?.querySelector('.is-current')?.scrollIntoView({ block: 'nearest' })
+  }, [queueOpen, queueFull])
+
   // Media Session: OS media controls, lock screens, media keys and headphone buttons.
   useEffect(() => connectMediaSession(player, { album: site.name }), [player, site.name])
 
@@ -102,7 +123,7 @@ export function PlayerBar() {
   const notice = s.notice
   const { station } = s
   const shuffle = activeShuffle(s)
-  const repeat = activeRepeat(s)
+  const repeat = s.repeat
   const repeatLabel = repeat === 'one' ? 'Repeat one' : repeat === 'all' ? 'Repeat: all' : 'Repeat: off'
   const shuffleTitle = station ? 'Shuffle is off during a station' : 'Shuffle'
 
@@ -205,7 +226,10 @@ export function PlayerBar() {
               <LyricsIcon />
             </button>
           ) : null}
-          <button type="button" className="icon-button" aria-label="Queue" aria-expanded={queueOpen} aria-controls={queueId} onClick={() => setPanel((p) => (p === 'queue' ? null : 'queue'))}>
+          <button type="button" className="icon-button" aria-label="Queue" aria-expanded={queueOpen} aria-controls={queueId} onClick={() => {
+              if (queueOpen) setQueueFull(false)
+              setPanel((p) => (p === 'queue' ? null : 'queue'))
+            }}>
             <QueueIcon />
           </button>
         </div>
@@ -213,7 +237,7 @@ export function PlayerBar() {
 
       {panel === 'lyrics' && hasLyrics ? <LyricsPanel track={current} id={lyricsId} onClose={() => setPanel(null)} /> : null}
       {queueOpen ? (
-        <div id={queueId} className="queue t-pop" role="region" aria-label="Queue">
+        <div id={queueId} ref={queueRef} className={queueFull ? 'queue is-full' : 'queue t-pop'} role="region" aria-label="Queue">
           <div className="queue-head">
             {station ? (
               <span className="queue-station">
@@ -225,24 +249,50 @@ export function PlayerBar() {
             ) : (
               <strong>Queue</strong>
             )}
-            <button type="button" className="icon-button" aria-label="Close queue" onClick={() => setPanel(null)}>
-              <CloseIcon />
-            </button>
+            <span className="row">
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={queueFull ? 'Exit full screen' : 'Full screen'}
+                title={queueFull ? 'Exit full screen' : 'Full screen'}
+                aria-keyshortcuts={queueFull ? 'Escape' : undefined}
+                onClick={() => setQueueFull((f) => !f)}
+              >
+                {queueFull ? <CollapseIcon /> : <ExpandIcon />}
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Close queue"
+                onClick={() => {
+                  setPanel(null)
+                  setQueueFull(false)
+                }}
+              >
+                <CloseIcon />
+              </button>
+            </span>
           </div>
           {/* In play order, so what follows the current track is what plays next, shuffled or not. */}
           <ol className="queue-list">
             {s.order.map((i) => ({ i, t: s.queue[i]! })).map(({ i, t }) => (
               <li key={`${t.id}-${i}`} className={i === s.index ? 'is-current' : undefined}>
                 <button type="button" className="queue-item" aria-current={i === s.index ? 'true' : undefined} onClick={() => void player.playAt(i)}>
-                  <span className="queue-title">{t.title}</span>
-                  <span className="muted">{t.artist.name}</span>
-                  {station?.reasons[t.id] ? <span className="queue-reason">{reasonHint(station.reasons[t.id], genreNames)}</span> : null}
+                  {queueFull ? t.artworkUrl ? <img className="queue-art" src={t.artworkUrl} alt="" loading="lazy" /> : <span className="queue-art art-fallback" aria-hidden="true" /> : null}
+                  <span className="queue-text">
+                    <span className="queue-title">{t.title}</span>
+                    <span className="muted">{t.artist.name}</span>
+                    {station?.reasons[t.id] ? <span className="queue-reason">{reasonHint(station.reasons[t.id], genreNames)}</span> : null}
+                  </span>
+                  {queueFull && t.durationMs ? <span className="queue-time muted">{formatDuration(t.durationMs)}</span> : null}
                 </button>
                 {i !== s.index ? (
                   <button type="button" className="icon-button" aria-label={`Remove ${t.title} from the queue`} onClick={() => player.removeFromQueue(i)}>
                     <CloseIcon />
                   </button>
-                ) : null}
+                ) : (
+                  <span className="queue-remove-space" aria-hidden="true" />
+                )}
               </li>
             ))}
           </ol>

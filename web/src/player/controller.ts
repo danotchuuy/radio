@@ -44,15 +44,13 @@ export type PlayerState = {
   notice: PlayerNotice | null
   /** The listener's shuffle setting; a station plays in its own order whatever it is (see `activeShuffle`). */
   shuffle: boolean
-  /** The listener's repeat setting; repeat all does not apply to a station (see `activeRepeat`). */
+  /** The listener's repeat setting. During a station, repeat all loops the tracks queued so far and stops fetching more. */
   repeat: Repeat
   station: StationInfo | null
 }
 
 /** Whether the play order is shuffled now: never during a station, which is varied already. */
 export const activeShuffle = (s: Pick<PlayerState, 'shuffle' | 'station'>): boolean => s.shuffle && !s.station
-/** The repeat mode in force: a station never ends, so repeat all counts as off. */
-export const activeRepeat = (s: Pick<PlayerState, 'repeat' | 'station'>): Repeat => (s.station && s.repeat === 'all' ? 'off' : s.repeat)
 
 /** Fetch the next batch when this many station tracks or fewer are left after the current one. */
 export const STATION_REFILL_AT = 3
@@ -233,10 +231,10 @@ export class PlayerController {
     return !!this.state.station?.reasons[trackId]
   }
 
-  /** Fetches the next batch when few station tracks are left after the current one. */
+  /** Fetches the next batch when few station tracks are left after the current one; not under repeat all, which loops what is queued. */
   private maybeRefill(): void {
-    const { station, order, index, queue } = this.state
-    if (!station || station.exhausted) return
+    const { station, order, index, queue, repeat } = this.state
+    if (!station || station.exhausted || repeat === 'all') return
     const at = order.indexOf(index)
     const ahead = order.slice(at + 1).filter((i) => station.reasons[queue[i]?.id ?? '']).length
     if (ahead <= STATION_REFILL_AT) void this.refill()
@@ -312,18 +310,19 @@ export class PlayerController {
     remember(SHUFFLE_KEY, shuffle ? '1' : '0')
   }
 
-  /** Cycles repeat: off, all, one; during a station, where repeat all does not apply, off and one. */
+  /** Cycles repeat: off, all, one. Leaving repeat all during a station lets it refill again. */
   cycleRepeat(): void {
-    const now = activeRepeat(this.state)
-    const repeat: Repeat = this.state.station ? (now === 'one' ? 'off' : 'one') : now === 'off' ? 'all' : now === 'all' ? 'one' : 'off'
+    const now = this.state.repeat
+    const repeat: Repeat = now === 'off' ? 'all' : now === 'all' ? 'one' : 'off'
     this.set({ repeat })
     remember(REPEAT_KEY, repeat)
+    this.maybeRefill()
   }
 
   /** Whether Next has somewhere to go. */
   hasNext(): boolean {
     const { order, index, station } = this.state
-    if (activeRepeat(this.state) === 'all') return order.length > 0
+    if (this.state.repeat === 'all') return order.length > 0
     const at = order.indexOf(index)
     // A station that can still refill always has somewhere to go.
     return (at >= 0 && at + 1 < order.length) || (!!station && !station.exhausted)
@@ -335,7 +334,7 @@ export class PlayerController {
    */
   private following(): number | null {
     const { order, index } = this.state
-    const step = advance(order, index, activeShuffle(this.state), activeRepeat(this.state), this.random)
+    const step = advance(order, index, activeShuffle(this.state), this.state.repeat, this.random)
     if (!step) return null
     this.set({ order: step.order })
     return step.index
@@ -505,7 +504,7 @@ export class PlayerController {
 
   private async onEnded(): Promise<void> {
     // Repeat one: play it again, as a new play session, like any replay.
-    if (activeRepeat(this.state) === 'one') return this.playAt(this.state.index)
+    if (this.state.repeat === 'one') return this.playAt(this.state.index)
     const gen = this.generation
     const next = await this.followingOrRefill()
     if (gen !== this.generation) return
