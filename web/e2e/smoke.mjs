@@ -685,6 +685,50 @@ try {
     await dialog.getByRole('button', { name: 'Cancel' }).click()
     await dialog.waitFor({ state: 'detached' })
   })
+  await step('artist: with long lyrics in a short window, Save stays in view; choosing “Check” accepts the time', async () => {
+    const size = ap.viewportSize()
+    await ap.setViewportSize({ width: 1280, height: 640 })
+    await ap.getByRole('button', { name: 'Edit lyrics for Harbour Lights' }).click()
+    const dialog = ap.getByRole('dialog', { name: 'Lyrics for “Harbour Lights”' })
+    const long = Array.from({ length: 30 }, (_, k) => `Line number ${k + 1} of a long song`).join('\n')
+    await dialog.getByLabel('Lyrics', { exact: true }).fill(long)
+    await dialog.getByRole('button', { name: 'Sync to the music', exact: true }).click()
+    await dialog.getByRole('button', { name: /^Sync automatically/ }).click()
+    await dialog.getByRole('button', { name: 'Use the suggested times' }).click({ timeout: 15_000 })
+    await dialog.getByText('Check 1 line marked “Check”').waitFor()
+    // The title and the whole footer are on screen; only the list of lines scrolls.
+    // In the window and not clipped or covered: what is at its centre is the element itself.
+    const inView = async (what, loc) => {
+      const box = await loc.boundingBox()
+      assert(box && box.y >= 0 && box.y + box.height <= 640, `${what} is outside the window: ${JSON.stringify(box)}`)
+      const hit = await loc.evaluate((el) => {
+        const r = el.getBoundingClientRect()
+        const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+        return !!top && (el === top || el.contains(top))
+      })
+      assert(hit, `${what} is clipped or covered`)
+    }
+    await inView('the title', dialog.getByText('Lyrics for “Harbour Lights”').first())
+    for (const name of ['Save lyrics', 'Cancel']) await inView(name, dialog.getByRole('button', { name }))
+    await ap.setViewportSize({ width: 1280, height: 800 })
+    await dialog.screenshot({ path: join(out, 'lyrics-long-800.png') })
+    await ap.setViewportSize({ width: 1280, height: 640 })
+    await dialog.screenshot({ path: join(out, 'lyrics-long.png') })
+    // Scrolled to the last line, the tap controls are still in view.
+    await dialog.getByLabel('Time of line 30').scrollIntoViewIfNeeded()
+    await inView('Play', dialog.getByRole('button', { name: 'Play', exact: true }))
+    for (const name of ['Save lyrics', 'Cancel']) await inView(name, dialog.getByRole('button', { name }))
+    await ap.screenshot({ path: join(out, 'lyrics-long-scrolled.png') })
+    // Line 30 is the doubtful one in the mock; accepting keeps its time and clears the mark.
+    const time = await dialog.getByLabel('Time of line 30').inputValue()
+    await dialog.getByRole('button', { name: 'Accept the suggested time for line 30' }).click()
+    await dialog.getByRole('button', { name: 'Accept the suggested time for line 30' }).waitFor({ state: 'detached' })
+    assert((await dialog.getByLabel('Time of line 30').inputValue()) === time && time !== '', 'accepting changed the time')
+    assert((await dialog.getByText('Check 1 line marked “Check”').count()) === 0, 'the notice stayed after accepting')
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await dialog.waitFor({ state: 'detached' })
+    if (size) await ap.setViewportSize(size)
+  })
   await artistCtx.close()
 
   // ---- Admin ----

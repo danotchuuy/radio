@@ -84,7 +84,8 @@ export function LyricsEditor({ track, onClose, onChange }: { track: Track; onClo
       {lines === null ? (
         loadError ? <ActionError error={loadError} /> : <Loading label="Getting the lyrics" />
       ) : (
-        <div className="stack">
+        // Tall lyrics scroll inside the editor, so the controls, notices and Save stay in view.
+        <div className="lyrics-editor">
           <Tabs<Step>
             label="Lyrics steps"
             value={step}
@@ -94,17 +95,19 @@ export function LyricsEditor({ track, onClose, onChange }: { track: Track; onClo
               { value: 'sync', label: 'Sync to the music' },
             ]}
           />
-          {step === 'write' ? (
-            <WriteStep
-              lines={lines}
-              setLines={(l) => {
-                setLines(l)
-                setUnsure(new Set()) // the lines may have moved
-              }}
-            />
-          ) : (
-            <SyncStep track={track} lines={lines} setLines={setLines} unsure={unsure} setUnsure={setUnsure} />
-          )}
+          <div className="lyrics-editor-step">
+            {step === 'write' ? (
+              <WriteStep
+                lines={lines}
+                setLines={(l) => {
+                  setLines(l)
+                  setUnsure(new Set()) // the lines may have moved
+                }}
+              />
+            ) : (
+              <SyncStep track={track} lines={lines} setLines={setLines} unsure={unsure} setUnsure={setUnsure} />
+            )}
+          </div>
 
           <div className="row between" style={{ alignItems: 'center' }}>
             <span className="muted" style={{ fontSize: 14 }} role="status">
@@ -114,7 +117,7 @@ export function LyricsEditor({ track, onClose, onChange }: { track: Track; onClo
           </div>
           {unsure.size > 0 ? (
             <Notice tone="warning" title={`Check ${unsure.size === 1 ? '1 line' : `${unsure.size} lines`} marked “Check”`}>
-              The automatic sync was not sure of {unsure.size === 1 ? 'its time' : 'their times'}. Play from just before each one and fix it, or press Now as it starts.
+              The automatic sync was not sure of {unsure.size === 1 ? 'its time' : 'their times'}. Play from just before each one and fix it, or press Now as it starts. If a time is right, choose its “Check” mark to accept it.
             </Notice>
           ) : null}
           {badOrder >= 0 ? (
@@ -282,6 +285,8 @@ function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
   const removeButton = (i: number) => (
     <Button label={`Remove line ${i + 1}`} size="sm" variant="ghost" icon={<CloseIcon />} iconOnly onClick={() => removeLine(i)} />
   )
+  /** Keeps a doubtful line's suggested time as it is. */
+  const accept = (i: number) => setUnsure(new Set([...unsure].filter((x) => x !== i)))
   const stamp = () => {
     if (cursor < 0 || !mine) return
     setTime(cursor, positionMs)
@@ -301,12 +306,12 @@ function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
   }
 
   return (
-    <div className="stack">
+    <div className="lyrics-sync-step">
       <p className="muted" style={{ margin: 0, fontSize: 14 }}>
         Press Play, then press <strong>Next line</strong> (or Space or Enter while it is focused) as each line starts. Choose a line to sync again from
         there. You can also type a time, like 1:05.25, or remove a line with ×.
       </p>
-      <div className="row" style={{ alignItems: 'center' }}>
+      <div className="row lyrics-sync-controls" style={{ alignItems: 'center' }}>
         <Button label={playing ? 'Pause' : mine ? 'Play' : 'Play the track'} onClick={playPause} />
         <Button label="Back 5 seconds" size="sm" variant="ghost" disabled={!mine} onClick={() => player.seekBy(-5000)} />
         <span className="num" aria-label="Position" style={{ minWidth: 72 }}>{formatLyricTime(positionMs)}</span>
@@ -341,15 +346,16 @@ function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
               aria-current={i === active ? 'true' : undefined}
             >
               <TimeInput label={`Time of line ${i + 1}`} value={l.timeMs} onChange={(t) => setTime(i, t)} />
-              <button type="button" className="lyrics-sync-text" onClick={() => setCursor(i)} aria-label={`Sync from “${l.text}”${unsure.has(i) ? ', time needs checking' : ''}`}>
-                <LyricText text={l.text} />
+              <span className="lyrics-sync-cell">
+                <button type="button" className="lyrics-sync-text" onClick={() => setCursor(i)} aria-label={`Sync from “${l.text}”${unsure.has(i) ? ', time needs checking' : ''}`}>
+                  <LyricText text={l.text} />
+                </button>
                 {unsure.has(i) ? (
-                  <>
-                    {' '}
+                  <button type="button" className="lyrics-check" onClick={() => accept(i)} aria-label={`Accept the suggested time for line ${i + 1}`} title="The time is right: accept it">
                     <Badge tone="warning">Check</Badge>
-                  </>
+                  </button>
                 ) : null}
-              </button>
+              </span>
               <Button label="Now" size="sm" variant="ghost" disabled={!mine} onClick={() => setTime(i, positionMs)} />
               {removeButton(i)}
             </li>
