@@ -160,6 +160,23 @@ export type Track = {
   hasLyrics?: boolean
 }
 
+/** A member's playlist as lists show it. `trackCount` and `durationMs` count only the tracks shown. */
+export type PlaylistSummary = {
+  id: string
+  name: string
+  trackCount: number
+  durationMs: number
+  /** Up to 4 different covers, from the first tracks. */
+  artworkUrls: string[]
+  createdAt: string
+  updatedAt: string
+}
+
+/** A playlist with its items in order. An item has its own id: a track may appear more than once. */
+export type Playlist = PlaylistSummary & { items: PlaylistItem[] }
+
+export type PlaylistItem = { id: string; track: Track }
+
 /** One line of lyrics; an empty `text` is a gap between verses. `timeMs` is when it starts. */
 export type LyricLine = { text: string; timeMs: number | null }
 /** `synced`: every line with words has a time, so the player can highlight along. */

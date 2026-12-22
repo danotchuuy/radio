@@ -29,3 +29,15 @@ export const LyricsIcon = () => (
 export const CloseIcon = () => (
   <svg {...line}><path d="m6 6 12 12M18 6 6 18" /></svg>
 )
+export const HeartIcon = ({ filled }: { filled: boolean }) => (
+  <svg {...line}><path d="M12 20s-7-4.35-7-10a4 4 0 0 1 7-2.65A4 4 0 0 1 19 10c0 5.65-7 10-7 10Z" fill={filled ? 'currentColor' : 'none'} /></svg>
+)
+export const PlaylistAddIcon = () => (
+  <svg {...line}><path d="M4 6h12M4 11h12M4 16h7M18 14v6m-3-3h6" /></svg>
+)
+export const UpIcon = () => (
+  <svg {...line}><path d="m6 15 6-6 6 6" /></svg>
+)
+export const DownIcon = () => (
+  <svg {...line}><path d="m6 9 6 6 6-6" /></svg>
+)
