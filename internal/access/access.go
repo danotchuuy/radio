@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/mail"
 	"strings"
@@ -140,7 +141,7 @@ func (m *Module) createCode(w http.ResponseWriter, r *http.Request) error {
 	if err := web.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	label, err := cleanLabel(in.Label)
+	label, err := cleanLabel(in.Label, "label")
 	if err != nil {
 		return err
 	}
@@ -273,7 +274,7 @@ func (m *Module) grant(w http.ResponseWriter, r *http.Request) error {
 			emails = append(emails, e)
 		}
 	}
-	note, err := cleanLabel(in.Note)
+	note, err := cleanLabel(in.Note, "note")
 	if err != nil {
 		return err
 	}
@@ -504,10 +505,10 @@ func cleanEmail(raw string) (string, bool) {
 	return s, true
 }
 
-func cleanLabel(s string) (string, error) {
+func cleanLabel(s, what string) (string, error) {
 	s = strings.TrimSpace(s)
 	if utf8.RuneCountInString(s) > maxLabelLen {
-		return "", invalid("Keep the label to 60 characters.")
+		return "", invalid(fmt.Sprintf("Keep the %s to %d characters.", what, maxLabelLen))
 	}
 	return s, nil
 }

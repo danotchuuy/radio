@@ -171,6 +171,23 @@ export function createApi(options: ApiOptions = {}) {
     patreonTiers: (signal?: AbortSignal) => get<{ items: T.PatreonTier[] }>('/api/artist/patreon/tiers', undefined, signal),
     /** The artist's own Twitch channel, asked of Twitch each time; 409 when Twitch is not linked with permission to ask, 502 when Twitch cannot be reached. */
     twitchChannel: (signal?: AbortSignal) => get<T.TwitchChannel>('/api/artist/twitch/channel', undefined, signal),
+    // Access grants and codes
+    accessCodes: (signal?: AbortSignal) => get<{ items: T.AccessCode[] }>('/api/artist/access/codes', undefined, signal),
+    /** 409 with 20 open codes. */
+    createAccessCode: (body: { label?: string; maxUses: number; accessDays: number; expiresAt: string }) =>
+      post<T.AccessCode>('/api/artist/access/codes', body),
+    /** Also ends the access the code gave. */
+    revokeAccessCode: (codeId: string) => del<T.AccessCode>(`/api/artist/access/codes/${id(codeId)}`),
+    /** Live grants, or with `ended` all of them, newest first. */
+    accessGrants: (ended: boolean, signal?: AbortSignal) =>
+      get<{ items: T.AccessGrant[] }>('/api/artist/access/grants', { ended: ended ? 1 : undefined }, signal),
+    /** 409 past 1,000 live addresses. */
+    grantAccess: (body: { emails: string[]; note?: string; expiresAt: string }) =>
+      post<{ added: number; updated: number }>('/api/artist/access/grants', body),
+    revokeAccessGrant: (grantId: string) => del(`/api/artist/access/grants/${id(grantId)}`),
+    /** 404 for a code that does not work, 429 after 10 wrong codes in an hour, 409 for the artist's own code. */
+    redeemCode: (code: string) => post<T.MyAccess>('/api/me/access/redeem', { code }),
+    myAccess: (signal?: AbortSignal) => get<{ items: T.MyAccess[] }>('/api/me/access', undefined, signal),
     audit: (page?: Page, signal?: AbortSignal) => list<T.AuditEntry>('/api/admin/audit', page, signal),
 
     // Catalog

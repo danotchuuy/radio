@@ -4,6 +4,7 @@ import { api } from '../api/client'
 import type { Me, Site, User } from '../api/types'
 import { PlayerController } from '../player/controller'
 import { PlayerContext } from '../player/PlayerContext'
+import { hasGrantedAccess, useMyAccess } from './access'
 import { UiProvider } from '../ui'
 import { ConfirmGate } from './ConfirmGate'
 import { NamePrompt } from './NamePrompt'
@@ -41,7 +42,7 @@ export function Root() {
     return () => ctrl.abort()
   }, [attempt, store])
 
-  const player = useMemo(() => new PlayerController({ api, getUser: () => userRef.current }), [])
+  const player = useMemo(() => new PlayerController({ api, getUser: () => userRef.current, hasGrant: (artistId) => hasGrantedAccess(userRef.current, artistId) }), [])
   useEffect(() => {
     const onHide = () => player.handlePageHide()
     window.addEventListener('pagehide', onHide)
@@ -55,6 +56,8 @@ export function Root() {
     return me.user
   }, [store])
   const session = useMemo<SessionValue>(() => ({ user, setMe, refresh }), [user, setMe, refresh])
+  // Load the artists who gave a non-member access, so the player knows wherever playback starts.
+  useMyAccess(user, { onlyNonMembers: true })
 
   if (boot.status !== 'ready') {
     return (

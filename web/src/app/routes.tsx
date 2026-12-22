@@ -18,6 +18,8 @@ const ArtistProfile = lazy(() => import('../pages/artist/Profile').then((m) => (
 const ArtistReleases = lazy(() => import('../pages/artist/Releases').then((m) => ({ default: m.ArtistReleases })))
 const ArtistRelease = lazy(() => import('../pages/artist/ReleaseEdit').then((m) => ({ default: m.ReleaseEdit })))
 const ArtistPayouts = lazy(() => import('../pages/artist/Payouts').then((m) => ({ default: m.ArtistPayouts })))
+const ArtistAccess = lazy(() => import('../pages/artist/Access').then((m) => ({ default: m.ArtistAccess })))
+const Redeem = lazy(() => import('../pages/Redeem').then((m) => ({ default: m.Redeem })))
 const ArtistTakedowns = lazy(() => import('../pages/artist/Takedowns').then((m) => ({ default: m.ArtistTakedowns })))
 const AdminTakedowns = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminTakedowns })))
 const AdminFlags = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminFlags })))
@@ -61,6 +63,8 @@ export function AppRoutes() {
           <Route path="/artist/releases" element={<RequireArtist><ArtistReleases /></RequireArtist>} />
           <Route path="/artist/releases/:id" element={<RequireArtist><ArtistRelease /></RequireArtist>} />
           <Route path="/artist/payouts" element={<RequireArtist><ArtistPayouts /></RequireArtist>} />
+          <Route path="/artist/access" element={<RequireArtist><ArtistAccess /></RequireArtist>} />
+          <Route path="/redeem" element={<Redeem />} />
           <Route path="/artist/takedowns" element={<RequireArtist><ArtistTakedowns /></RequireArtist>} />
           <Route path="/admin" element={<Navigate to="/admin/takedowns" replace />} />
           <Route path="/admin/takedowns" element={<RequireAdmin><AdminTakedowns /></RequireAdmin>} />

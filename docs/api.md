@@ -332,7 +332,7 @@ type MyAccess = { artist: ArtistCard; expiresAt: string }
 | `DELETE /api/artist/tracks/{id}/artwork` | artist | → `Track`, showing its release's artwork again |
 | `POST /api/artist/image` | artist | `{contentType,sizeBytes}` → upload link as above, plus `key` |
 | `POST /api/artist/image/complete` | artist | `{key}` → `{imageUrl}` |
-| `POST /api/play/{trackId}` | member, the track's artist, a Twitch subscriber at the release's tier, or a patron pledging enough | `{device?}` → `PlayGrant` (402 for anyone else) |
+| `POST /api/play/{trackId}` | member, the track's artist, a Twitch subscriber at the release's tier, a patron pledging enough, or a listener the artist gave access (never credited) | `{device?}` → `PlayGrant` (402 for anyone else) |
 | `POST /api/play/sessions/{id}/heartbeat` | as for play | `{positionMs,segment}` → `{token?,expiresAt?}` (new token when near expiry) |
 | `POST /api/play/sessions/{id}/end` | as for play | → 204 |
 

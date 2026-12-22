@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { api, isApiError } from '../api/client'
 import type { ArtistCard, GenreCount, Release, SearchResults } from '../api/types'
+import { useMyAccess } from '../app/access'
 import { useGenreNames } from '../app/genres'
 import { canUsePatreon, usePatreonMemberships } from '../app/patreon'
 import { useSession } from '../app/session'
@@ -118,6 +119,23 @@ function PatreonArtists() {
       <ul className="grid t-stagger">
         {data.items.map((m, i) => (
           <ArtistTile key={m.artist.id} artist={m.artist} index={i} />
+        ))}
+      </ul>
+    </Section>
+  )
+}
+
+/** Artists who gave the listener access, by address or with a code. Shown only when there are some. */
+function GrantedArtists() {
+  const { user } = useSession()
+  const q = useMyAccess(user)
+  const items = q.data?.items ?? []
+  if (!items.length) return null
+  return (
+    <Section title="Artists who gave you access" actions={<Button label="Redeem a code" size="sm" href="/redeem" />}>
+      <ul className="grid t-stagger">
+        {items.map((a, i) => (
+          <ArtistTile key={a.artist.id} artist={a.artist} index={i} />
         ))}
       </ul>
     </Section>
@@ -316,6 +334,7 @@ export function Browse() {
         <>
           {canUseTwitch(user) ? <TwitchArtists /> : null}
           {canUsePatreon(user) ? <PatreonArtists /> : null}
+          {user ? <GrantedArtists /> : null}
           <RecentReleases genre={genre} params={params} />
           <Section title="Artists">
             <QueryView query={artists} label="Loading artists">
