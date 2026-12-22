@@ -1,12 +1,17 @@
 import { useEffect, useId, useState } from 'react'
 import { Link } from 'react-router'
-import { CloseIcon, LyricsIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, QueueIcon, RepeatIcon, ShuffleIcon, VolumeIcon } from '../app/icons'
+import type { Track } from '../api/types'
+import { useGenreNames } from '../app/genres'
+import { CloseIcon, LyricsIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, QueueIcon, RepeatIcon, ShuffleIcon, ThumbDownIcon, ThumbUpIcon, VolumeIcon } from '../app/icons'
+import { useRating } from '../app/ratings'
 import { ShareButton } from '../app/share'
 import { useSite } from '../app/site'
 import { formatDuration } from '../lib/format'
 import { trackPath } from '../lib/share'
+import { reasonHint, stationName } from '../lib/stations'
 import { Button } from '../ui'
 import { LyricsPanel, useHasLyrics } from './Lyrics'
+import { activeRepeat, activeShuffle } from './controller'
 import { connectMediaSession } from './mediaSession'
 import { usePlayer, usePlayerState } from './PlayerContext'
 
@@ -20,6 +25,36 @@ const isTyping = (t: EventTarget | null): boolean => {
 /** Space already activates a focused button, link or control, so it must not also toggle playback. */
 const spaceIsTaken = (t: EventTarget | null): boolean => t instanceof HTMLElement && !!t.closest('button,a,input,summary,[role="button"],[role="tab"],[role="checkbox"]')
 
+/** Thumbs up and down for the track playing, for signed-in people. Thumbs down on a station track also skips it. */
+function Thumbs({ track }: { track: Track }) {
+  const player = usePlayer()
+  const { enabled, rating, set } = useRating(track.id)
+  if (!enabled) return null
+  const up = rating === 1
+  const down = rating === -1
+  const onStation = player.isStationTrack(track.id)
+  return (
+    <span className="player-thumbs">
+      <button type="button" className="icon-button thumb" aria-label="Thumbs up" aria-pressed={up} title={up ? 'Take back the thumbs up' : 'Thumbs up: more like this on stations'} onClick={() => set(up ? 0 : 1)}>
+        <ThumbUpIcon filled={up} />
+      </button>
+      <button
+        type="button"
+        className="icon-button thumb"
+        aria-label="Thumbs down"
+        aria-pressed={down}
+        title={down ? 'Take back the thumbs down' : onStation ? 'Thumbs down: skip it, and stations leave it out' : 'Thumbs down: stations leave it out'}
+        onClick={() => {
+          set(down ? 0 : -1)
+          if (!down && onStation) player.next()
+        }}
+      >
+        <ThumbDownIcon filled={down} />
+      </button>
+    </span>
+  )
+}
+
 /** The now-playing strip. It sits outside the routed page, so it survives navigation. */
 export function PlayerBar() {
   const player = usePlayer()
@@ -32,6 +67,7 @@ export function PlayerBar() {
   const lyricsId = useId()
   const { current } = s
   const hasLyrics = useHasLyrics(current)
+  const genreNames = useGenreNames()
 
   // Keyboard: space or K play/pause, J and L seek 10 s, Shift+N / Shift+P next and previous, M mute,
   // Shift+S shuffle, Shift+R repeat.
@@ -64,7 +100,11 @@ export function PlayerBar() {
   const playing = s.status === 'playing' || s.status === 'loading'
   const duration = s.durationMs
   const notice = s.notice
-  const repeatLabel = s.repeat === 'one' ? 'Repeat one' : s.repeat === 'all' ? 'Repeat: all' : 'Repeat: off'
+  const { station } = s
+  const shuffle = activeShuffle(s)
+  const repeat = activeRepeat(s)
+  const repeatLabel = repeat === 'one' ? 'Repeat one' : repeat === 'all' ? 'Repeat: all' : 'Repeat: off'
+  const shuffleTitle = station ? 'Shuffle is off during a station' : 'Shuffle'
 
   return (
     <aside className="player t-rise" aria-label="Player">
@@ -96,13 +136,14 @@ export function PlayerBar() {
             </div>
             <div className="player-artist">
               <Link to={`/artists/${current.artist.slug}`}>{current.artist.name}</Link>
+              {station ? <span className="player-station"> · {stationName(station.title)}</span> : null}
             </div>
           </div>
         </div>
 
         <div className="player-controls">
           <div className="player-buttons">
-            <button type="button" className="icon-button mode-button" aria-label="Shuffle" aria-pressed={s.shuffle} aria-keyshortcuts="Shift+S" title="Shuffle" onClick={() => player.toggleShuffle()}>
+            <button type="button" className="icon-button mode-button" aria-label="Shuffle" aria-pressed={shuffle} aria-keyshortcuts="Shift+S" title={shuffleTitle} disabled={!!station} onClick={() => player.toggleShuffle()}>
               <ShuffleIcon />
             </button>
             <button type="button" className="icon-button" aria-label="Previous track" onClick={() => player.previous()}>
@@ -114,9 +155,9 @@ export function PlayerBar() {
             <button type="button" className="icon-button" aria-label="Next track" disabled={!player.hasNext()} onClick={() => player.next()}>
               <NextIcon />
             </button>
-            <button type="button" className="icon-button mode-button" aria-label={repeatLabel} aria-pressed={s.repeat !== 'off'} aria-keyshortcuts="Shift+R" title={repeatLabel} onClick={() => player.cycleRepeat()}>
+            <button type="button" className="icon-button mode-button" aria-label={repeatLabel} aria-pressed={repeat !== 'off'} aria-keyshortcuts="Shift+R" title={repeatLabel} onClick={() => player.cycleRepeat()}>
               <RepeatIcon />
-              {s.repeat === 'one' ? <span className="mode-badge" aria-hidden="true">1</span> : null}
+              {repeat === 'one' ? <span className="mode-badge" aria-hidden="true">1</span> : null}
             </button>
           </div>
           <div className="player-progress">
@@ -139,7 +180,8 @@ export function PlayerBar() {
         </div>
 
         <div className="player-side">
-          <button type="button" className="icon-button" aria-label={s.muted ? 'Unmute' : 'Mute'} aria-pressed={s.muted} onClick={() => player.toggleMute()}>
+          <Thumbs track={current} />
+          <button type="button" className="icon-button player-mute" aria-label={s.muted ? 'Unmute' : 'Mute'} aria-pressed={s.muted} onClick={() => player.toggleMute()}>
             <VolumeIcon muted={s.muted || s.volume === 0} />
           </button>
           <input
@@ -173,7 +215,16 @@ export function PlayerBar() {
       {queueOpen ? (
         <div id={queueId} className="queue t-pop" role="region" aria-label="Queue">
           <div className="queue-head">
-            <strong>Queue</strong>
+            {station ? (
+              <span className="queue-station">
+                <strong>{stationName(station.title)}</strong>
+                <span className="muted" role="status">
+                  {station.loading ? 'Finding more…' : station.exhausted ? 'No more to add for now' : 'Keeps going as you listen'}
+                </span>
+              </span>
+            ) : (
+              <strong>Queue</strong>
+            )}
             <button type="button" className="icon-button" aria-label="Close queue" onClick={() => setPanel(null)}>
               <CloseIcon />
             </button>
@@ -185,6 +236,7 @@ export function PlayerBar() {
                 <button type="button" className="queue-item" aria-current={i === s.index ? 'true' : undefined} onClick={() => void player.playAt(i)}>
                   <span className="queue-title">{t.title}</span>
                   <span className="muted">{t.artist.name}</span>
+                  {station?.reasons[t.id] ? <span className="queue-reason">{reasonHint(station.reasons[t.id], genreNames)}</span> : null}
                 </button>
                 {i !== s.index ? (
                   <button type="button" className="icon-button" aria-label={`Remove ${t.title} from the queue`} onClick={() => player.removeFromQueue(i)}>

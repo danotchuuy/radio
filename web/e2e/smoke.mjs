@@ -116,6 +116,19 @@ try {
     await page.waitForURL((u) => u.pathname === next.split('?')[0])
   }
 
+  // Stations: what the queue panel and the player bar show.
+  const queueTitles = (p) => p.locator('.queue-list .queue-title').allInnerTexts()
+  const queueReasons = (p) => p.locator('.queue-list .queue-item').evaluateAll((els) => els.map((e) => e.querySelector('.queue-reason')?.textContent ?? ''))
+  const nowTitle = (p) => p.locator('.player-title').evaluate((el) => el.firstChild?.textContent?.trim() ?? '')
+  const isPressed = async (b) => (await b.getAttribute('aria-pressed')) === 'true'
+  /** Seeks to 1.5 s before the end, once the sound has started (a seek made while loading is lost). */
+  const seekNearEnd = async (p) => {
+    const position = p.getByRole('slider', { name: 'Position in track' })
+    await until(async () => Number(await position.getAttribute('max')) > 1, 'the track duration')
+    await until(async () => Number(await position.inputValue()) > 0, 'the position to move')
+    await position.fill(String(Number(await position.getAttribute('max')) - 1500))
+  }
+
   // ---- Landing page (its own document) ----
   const visitorCtx = await newContext()
   const page = await visitorCtx.newPage()
@@ -251,6 +264,47 @@ try {
     await until(async () => (await sectionTitles(page, 'Recent releases')).length === 5, 'every release under All')
     await page.goto('/browse?genre=nope')
     await page.getByRole('heading', { name: 'Unknown genre' }).waitFor()
+  })
+  await step('stations: a visitor starts radio from a track row and from a genre on Browse, and hears previews', async () => {
+    const grants = (await state()).grants
+    await page.goto('/releases/r1000000-0000-4000-8000-000000000001')
+    await page.getByRole('heading', { level: 1, name: 'Low Tide Radio' }).waitFor()
+    await page.getByRole('button', { name: 'Start radio from Night Ferry' }).click()
+    await until(async () => (await nowTitle(page)) === 'Night Ferry', 'the station to start with Night Ferry')
+    await page.locator('.player .chip', { hasText: 'Preview' }).waitFor()
+    await page.locator('.player-artist', { hasText: 'Night Ferry radio' }).waitFor()
+    await until(() => page.evaluate(() => document.querySelector('.play-button')?.getAttribute('aria-label') === 'Pause'), 'the preview to play')
+    await page.getByRole('button', { name: 'Queue', exact: true }).click()
+    const queue = page.getByRole('region', { name: 'Queue' })
+    await queue.getByText('Night Ferry radio', { exact: true }).waitFor()
+    const titles = await queueTitles(page)
+    assert(titles[0] === 'Night Ferry' && titles.length === 8, `station queue: ${titles}`)
+    const reasons = await queueReasons(page)
+    assert(reasons[0] === 'Where the station started', `first reason: ${reasons[0]}`)
+    assert(reasons.slice(1).every((r) => /^Shares |^Something different$/.test(r)), `reasons: ${reasons}`)
+    assert(new Set(titles).size === titles.length, 'the station queued a track twice')
+    // Shuffle has nothing to do during a station; a visitor has no thumbs.
+    assert(await page.getByRole('button', { name: 'Shuffle', exact: true }).isDisabled(), 'shuffle is enabled during a station')
+    assert((await page.getByRole('button', { name: /^Thumbs/ }).count()) === 0, 'a visitor sees thumbs')
+    await page.screenshot({ path: join(out, 'station-queue.png') })
+    await page.getByRole('button', { name: 'Close queue' }).click()
+
+    await page.goto('/browse?genre=jazz')
+    await page.getByRole('heading', { name: 'Recent releases in Jazz' }).waitFor()
+    await page.getByRole('button', { name: 'Start Jazz radio' }).click()
+    await page.locator('.player-artist', { hasText: 'Jazz radio' }).waitFor()
+    await page.locator('.player .chip', { hasText: 'Preview' }).waitFor()
+    await page.getByRole('button', { name: 'Queue', exact: true }).click()
+    await queue.getByText('Jazz radio', { exact: true }).waitFor()
+    const jazz = await queueReasons(page)
+    assert(jazz[0] === 'Shares jazz' && jazz.length === 8, `jazz station reasons: ${jazz}`)
+    assert(jazz.includes('Something different'), `the jazz station has no discovery picks: ${jazz}`)
+    // No artist twice in a row.
+    const artists = await page.locator('.queue-list .queue-item > .muted').allInnerTexts()
+    assert(artists.every((a, i) => i === 0 || a !== artists[i - 1]), `an artist plays twice in a row: ${artists}`)
+    assert((await state()).grants === grants, 'a visitor got a play grant')
+    await page.getByRole('button', { name: 'Close queue' }).click()
+    await page.getByRole('button', { name: 'Pause', exact: true }).click()
   })
   await step('visitor: guarded pages redirect to sign-in; unknown pages say so', async () => {
     await page.goto('/account')
@@ -733,6 +787,98 @@ try {
     assert((await mp.locator('.player .chip').count()) === 0, 'member playback must not be a preview')
     await hero.getByRole('button', { name: 'Pause' }).click()
     await mp.goto('/legal/terms')
+  })
+  await step('stations: thumbs up and down toggle and persist after a reload; thumbs down skips a station track', async () => {
+    const up = mp.getByRole('button', { name: 'Thumbs up' })
+    const down = mp.getByRole('button', { name: 'Thumbs down' })
+    const ratingOf = (id) => mp.evaluate(async (id) => (await (await fetch(`/api/me/ratings?ids=${id}`)).json()).ratings[id] ?? 0, id)
+    const playSlipway = async () => {
+      await mp.goto(`/tracks/${SLIPWAY}`)
+      await mp.getByRole('heading', { level: 1, name: 'Slipway' }).waitFor()
+      await mp.locator('.track-hero').getByRole('button', { name: 'Play', exact: true }).click()
+      await until(async () => (await nowTitle(mp)) === 'Slipway', 'Slipway to play')
+      await up.waitFor()
+    }
+    await playSlipway()
+    assert(!(await isPressed(up)) && !(await isPressed(down)), 'a thumb starts pressed')
+    await up.click()
+    await until(() => isPressed(up), 'thumbs up to be pressed')
+    await until(async () => (await ratingOf(SLIPWAY)) === 1, 'the thumbs up to be saved')
+    await mp.reload()
+    await playSlipway()
+    await until(() => isPressed(up), 'thumbs up to be pressed after a reload')
+    assert(!(await isPressed(down)), 'thumbs down is pressed with thumbs up')
+    // From the keyboard: down replaces up, and pressing it again clears it.
+    await down.focus()
+    await mp.keyboard.press('Enter')
+    await until(async () => (await isPressed(down)) && !(await isPressed(up)), 'thumbs down to replace thumbs up')
+    assert((await nowTitle(mp)) === 'Slipway', 'thumbs down skipped a track that is not on a station')
+    await mp.keyboard.press('Space')
+    await until(async () => !(await isPressed(down)), 'thumbs down to clear')
+    await until(async () => (await ratingOf(SLIPWAY)) === 0, 'the thumb to be cleared')
+    await mp.reload()
+    await playSlipway()
+    await sleep(500)
+    assert(!(await isPressed(up)) && !(await isPressed(down)), 'a cleared thumb is pressed after a reload')
+
+    // On a station, thumbs down moves on to the next track.
+    await mp.locator('.track-hero').getByRole('button', { name: 'Start radio' }).click()
+    await mp.locator('.player-artist', { hasText: 'Slipway radio' }).waitFor()
+    await mp.getByRole('button', { name: 'Queue', exact: true }).click()
+    const titles = await queueTitles(mp)
+    assert(titles[0] === 'Slipway', `the station does not start with Slipway: ${titles}`)
+    await down.click()
+    await until(async () => (await nowTitle(mp)) === titles[1], 'thumbs down to skip to the next station track')
+    await until(async () => (await ratingOf(SLIPWAY)) === -1, 'the thumbs down to be saved')
+    // Leave it unrated for the steps that follow.
+    await mp.evaluate((id) => fetch(`/api/me/ratings/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'radio' }, body: JSON.stringify({ rating: 0 }) }), SLIPWAY)
+    await mp.getByRole('button', { name: 'Close queue' }).click()
+
+    // A phone: the bar keeps the thumbs and fits.
+    await mp.setViewportSize({ width: 390, height: 800 })
+    await sleep(300)
+    const overflow = await mp.evaluate(() => {
+      const bar = document.querySelector('.player')
+      const out = [...bar.querySelectorAll('.player-row button, .player-row input')].filter((el) => el.offsetParent).filter((el) => { const r = el.getBoundingClientRect(); return r.left < 0 || r.right > window.innerWidth })
+      return { scroll: document.documentElement.scrollWidth > window.innerWidth, bar: bar.scrollWidth > bar.clientWidth, out: out.map((el) => el.getAttribute('aria-label')) }
+    })
+    assert(!overflow.scroll && !overflow.bar && !overflow.out.length, `the player overflows at 390 px: ${JSON.stringify(overflow)}`)
+    assert((await up.isVisible()) && (await down.isVisible()), 'the thumbs are hidden on a phone')
+    await mp.screenshot({ path: join(out, 'player-thumbs-mobile.png') })
+    await mp.getByRole('button', { name: 'Queue', exact: true }).click()
+    await mp.screenshot({ path: join(out, 'station-queue-mobile.png') })
+    await mp.getByRole('button', { name: 'Close queue' }).click()
+    await mp.setViewportSize({ width: 1280, height: 860 })
+    await mp.screenshot({ path: join(out, 'player-thumbs.png') })
+  })
+  await step('stations: the queue refills near its end and plays on into the new tracks', async () => {
+    await mp.goto(`/releases/${LOW_TIDE}`)
+    await mp.getByRole('button', { name: 'Start radio', exact: true }).click()
+    await mp.locator('.player-artist', { hasText: 'Low Tide Radio radio' }).waitFor()
+    await mp.getByRole('button', { name: 'Queue', exact: true }).click()
+    await mp.getByRole('region', { name: 'Queue' }).getByText('Low Tide Radio radio', { exact: true }).waitFor()
+    const first = await queueTitles(mp)
+    assert(first.length === 8, `first batch: ${first}`)
+    // Three left after the current track: the next batch is fetched and appended.
+    await mp.locator('.queue-item').nth(first.length - 4).click()
+    await until(async () => (await queueTitles(mp)).length === 16, 'the queue to refill')
+    const all = await queueTitles(mp)
+    assert(all.slice(0, 8).join('|') === first.join('|'), 'the refill changed what was queued')
+    assert(new Set(all).size === all.length, `the refill repeated tracks: ${all}`)
+    assert((await queueReasons(mp)).slice(8).every(Boolean), 'refilled tracks have no reason')
+    // The last queued track: another refill comes, and when the track ends the next one plays.
+    await mp.locator('.queue-item').nth(15).click()
+    await until(async () => (await nowTitle(mp)) === all[15], 'the last track to play')
+    await until(async () => (await queueTitles(mp)).length > 16, 'a second refill')
+    const after = (await queueTitles(mp))[16]
+    await seekNearEnd(mp)
+    await until(async () => (await nowTitle(mp)) === after, 'the station to play on into the refilled track', 15_000)
+    await mp.getByRole('button', { name: 'Close queue' }).click()
+    // Playing something else ends the station.
+    await mp.getByRole('button', { name: 'Play', exact: true }).click()
+    await until(async () => !(await mp.locator('.player-station').count()), 'the station to end')
+    assert(await mp.getByRole('button', { name: 'Shuffle', exact: true }).isEnabled(), 'shuffle stays disabled after the station')
+    await mp.getByRole('button', { name: 'Pause', exact: true }).click()
   })
   await memberCtx.close()
 
@@ -2243,6 +2389,15 @@ try {
     await dp.getByRole('link', { name: 'Audit log' }).click()
     await dp.getByText('track.duplicate.rejected').first().waitFor()
     await dp.getByText('track.duplicate.released').first().waitFor()
+  })
+  await step('admin: the stations data page shows the numbers and says matching is off', async () => {
+    await dp.goto('/admin/takedowns')
+    await dp.getByRole('link', { name: 'Stations data' }).click()
+    await dp.getByRole('heading', { level: 1, name: 'Stations data' }).waitFor()
+    await dp.getByText(/Listener-behaviour matching .* is off/).waitFor()
+    await dp.getByText('37 tracks have at least 20 different listeners', { exact: false }).waitFor()
+    await dp.locator('.stat', { hasText: 'Tracks with enough listeners' }).getByText('37').waitFor()
+    await dp.screenshot({ path: join(out, 'admin-stations.png'), fullPage: true })
   })
   await adminCtx.close()
 

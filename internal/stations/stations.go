@@ -27,6 +27,7 @@ const (
 	batchSize       = 20
 	maxExclude      = 500
 	maxPerArtist    = 3             // in one batch
+	keepApart       = 20            // a station that runs out may replay tracks, but none of the last 20 queued
 	discoverySlots  = 3             // "something different" picks per batch, when the seed has genres
 	recentlyPlayed  = 6 * time.Hour // left out of the listener's stations
 	dataWindow      = 90 * 24 * time.Hour
@@ -163,13 +164,29 @@ func (m *Module) next(w http.ResponseWriter, r *http.Request) error {
 	if exclude == nil {
 		exclude = []uuid.UUID{}
 	}
-	rows, err := m.q.Candidates(ctx, store.CandidatesParams{
-		SeedGenres: s.json.Genres, UserID: user, Exclude: exclude, RecentSince: m.now().Add(-recentlyPlayed),
-	})
+	first := len(in.Exclude) == 0
+	p := store.CandidatesParams{SeedGenres: s.json.Genres, UserID: user, Exclude: exclude, RecentSince: m.now().Add(-recentlyPlayed)}
+	if first {
+		p.SeedTrack = s.trackID
+	}
+	rows, err := m.q.Candidates(ctx, p)
 	if err != nil {
 		return err
 	}
-	first := len(in.Exclude) == 0
+	// A small catalogue runs out: rather than stop, let recent plays back in,
+	// then anything but the last few tracks queued.
+	if len(rows) < batchSize {
+		p.RecentSince = m.now()
+		if rows, err = m.widen(ctx, rows, p); err != nil {
+			return err
+		}
+	}
+	if len(rows) < batchSize && len(exclude) > keepApart {
+		p.Exclude = exclude[len(exclude)-keepApart:]
+		if rows, err = m.widen(ctx, rows, p); err != nil {
+			return err
+		}
+	}
 	picks := pick(rows, s, first, len(s.json.Genres) > 0)
 	out := make([]itemJSON, 0, len(picks))
 	for _, p := range picks {
@@ -180,6 +197,24 @@ func (m *Module) next(w http.ResponseWriter, r *http.Request) error {
 	}
 	web.WriteJSON(w, http.StatusOK, map[string]any{"seed": s.json, "items": out})
 	return nil
+}
+
+// widen adds the candidates p finds to rows, after them and without repeats.
+func (m *Module) widen(ctx context.Context, rows []store.CandidatesRow, p store.CandidatesParams) ([]store.CandidatesRow, error) {
+	more, err := m.q.Candidates(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	have := make(map[uuid.UUID]bool, len(rows))
+	for _, r := range rows {
+		have[r.ID] = true
+	}
+	for _, r := range more {
+		if !have[r.ID] {
+			rows = append(rows, r)
+		}
+	}
+	return rows, nil
 }
 
 type picked struct {

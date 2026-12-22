@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api/client'
-import type { HeartbeatResult, PlayGrant, Track, User } from '../api/types'
-import { PlayerController, type PlayerDeps } from './controller'
+import type { HeartbeatResult, PlayGrant, StationBatch, StationReason, Track, User } from '../api/types'
+import { activeRepeat, activeShuffle, PlayerController, type PlayerDeps } from './controller'
 import { PlaybackUnsupportedError, type HlsCallbacks } from './hls'
 
 const artist = { id: 'a1', slug: 'a', name: 'A', imageUrl: null }
@@ -62,6 +62,9 @@ function setup(user: User | null, playResults: (PlayGrant | Error)[] = [], rando
     }),
     heartbeat: vi.fn(async (): Promise<HeartbeatResult | undefined> => ({})),
     endSession: vi.fn(async () => undefined),
+    stationNext: vi.fn(async (_seed: string, _exclude?: string[]): Promise<StationBatch> => {
+      throw new Error('no station in this test')
+    }),
   }
   const attach = vi.fn(async (_a: unknown, _url: string, getToken: () => string, cb: HlsCallbacks, _startAt?: number) => {
     callbacks.push(cb)
@@ -547,6 +550,249 @@ describe('PlayerController', () => {
       again.toggleShuffle()
       again.cycleRepeat()
       expect(setup(member).player.getState()).toMatchObject({ shuffle: false, repeat: 'one' })
+    })
+  })
+
+  describe('stations', () => {
+    const other = { id: 'a2', slug: 'b', name: 'B', imageUrl: null }
+    /** Tracks t<from>..t<from+n-1>, alternating artists as a station would. */
+    const stationTracks = (from: number, n: number): Track[] => Array.from({ length: n }, (_, i) => ({ ...track(from + i), artist: i % 2 ? other : artist }))
+    const batch = (items: Track[], reason: StationReason = { kind: 'shared_genres', genres: ['folk'] }): StationBatch => ({
+      seed: { kind: 'genre', id: 'folk', title: 'Folk', genres: ['folk'] },
+      items: items.map((t) => ({ track: t, reason })),
+    })
+    function deferred<T>() {
+      let resolve!: (v: T) => void
+      let reject!: (e: unknown) => void
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+    const ids = (ts: Track[]) => ts.map((t) => t.id)
+
+    it('starts a track station with that track, in the station order even with shuffle on, and names it', async () => {
+      const { player, api } = setup(member)
+      player.toggleShuffle()
+      const items = stationTracks(1, 8)
+      api.stationNext.mockResolvedValueOnce({ seed: { kind: 'track', id: 't1', title: 'Track 1', genres: ['folk'] }, items: items.map((t, i) => ({ track: t, reason: i ? { kind: 'shared_genres', genres: ['folk'] } : { kind: 'seed' } })) })
+      await player.startStation('track:t1', { track: items[0] })
+      const s = player.getState()
+      expect(api.stationNext).toHaveBeenCalledWith('track:t1', [])
+      expect(s).toMatchObject({ index: 0, status: 'playing', order: [0, 1, 2, 3, 4, 5, 6, 7], shuffle: true })
+      expect(s.current?.id).toBe('t1')
+      expect(s.station).toMatchObject({ seed: 'track:t1', kind: 'track', title: 'Track 1', exhausted: false, loading: false })
+      expect(s.station?.reasons['t1']).toEqual({ kind: 'seed' })
+      expect(s.station?.reasons['t2']).toEqual({ kind: 'shared_genres', genres: ['folk'] })
+      expect(player.isStationTrack('t2')).toBe(true)
+      // Shuffle is kept as a setting but cannot be changed during a station.
+      player.toggleShuffle()
+      expect(player.getState()).toMatchObject({ shuffle: true, order: [0, 1, 2, 3, 4, 5, 6, 7] })
+      expect(localStorage.getItem('radio.shuffle')).toBe('1')
+    })
+
+    it('puts the seed track first when the server left it out (played lately)', async () => {
+      const { player, api } = setup(member)
+      const seed = track(9)
+      api.stationNext.mockResolvedValueOnce(batch([...stationTracks(1, 3), seed]))
+      await player.startStation('track:t9', { track: seed })
+      expect(ids(player.getState().queue)).toEqual(['t9', 't1', 't2', 't3'])
+      expect(player.getState().station?.reasons['t9']).toEqual({ kind: 'seed' })
+      expect(player.getState().current?.id).toBe('t9')
+    })
+
+    it('keeps playing the current track when its own station starts', async () => {
+      const { player, api } = setup(member)
+      await player.playQueue([track(1), track(2)], 0)
+      expect(api.play).toHaveBeenCalledTimes(1)
+      api.stationNext.mockResolvedValueOnce(batch(stationTracks(1, 8)))
+      await player.startStation('track:t1', { track: track(1) })
+      expect(api.play).toHaveBeenCalledTimes(1)
+      expect(player.getState()).toMatchObject({ index: 0, status: 'playing' })
+      expect(player.getState().queue).toHaveLength(8)
+    })
+
+    it('refills when three station tracks or fewer are left, sending everything queued as exclude', async () => {
+      const { player, api, audio } = setup(member)
+      const first = stationTracks(1, 5)
+      api.stationNext.mockResolvedValueOnce(batch(first))
+      await player.startStation('genre:folk')
+      // Four left after the first: not yet.
+      expect(api.stationNext).toHaveBeenCalledTimes(1)
+      const more = stationTracks(6, 4)
+      api.stationNext.mockResolvedValueOnce(batch(more, { kind: 'discovery' }))
+      audio.fire('ended')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(player.getState().index).toBe(1)
+      expect(api.stationNext).toHaveBeenCalledTimes(2)
+      expect(api.stationNext).toHaveBeenLastCalledWith('genre:folk', ids(first))
+      const s = player.getState()
+      expect(ids(s.queue)).toEqual([...ids(first), ...ids(more)])
+      expect(s.order).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8])
+      expect(s.station).toMatchObject({ ids: [...ids(first), ...ids(more)], loading: false, exhausted: false })
+      expect(s.station?.reasons['t7']).toEqual({ kind: 'discovery' })
+      // Seven left: no request on the next track.
+      player.next()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(api.stationNext).toHaveBeenCalledTimes(2)
+    })
+
+    it('asks once at a time, drops tracks already queued, and stops asking when the server has nothing more', async () => {
+      const { player, api } = setup(member)
+      api.stationNext.mockResolvedValueOnce(batch(stationTracks(1, 3)))
+      const pending = deferred<StationBatch>()
+      api.stationNext.mockReturnValueOnce(pending.promise)
+      await player.startStation('genre:folk')
+      // Two left: the refill starts at once; moving on does not send a second one.
+      expect(player.getState().station?.loading).toBe(true)
+      player.next()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(api.stationNext).toHaveBeenCalledTimes(2)
+      pending.resolve(batch([track(2), track(4)]))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(ids(player.getState().queue)).toEqual(['t1', 't2', 't3', 't4'])
+      api.stationNext.mockResolvedValue(batch([]))
+      player.next()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(player.getState().station?.exhausted).toBe(true)
+      const calls = api.stationNext.mock.calls.length
+      player.next()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(player.getState().current?.id).toBe('t4')
+      expect(player.hasNext()).toBe(false)
+      player.next()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(api.stationNext).toHaveBeenCalledTimes(calls)
+    })
+
+    it('tries again at the next track after a failed refill', async () => {
+      const { player, api } = setup(member)
+      api.stationNext.mockResolvedValueOnce(batch(stationTracks(1, 4)))
+      api.stationNext.mockRejectedValueOnce(new ApiError(0, 'network', 'offline'))
+      await player.startStation('genre:folk')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(player.getState().station).toMatchObject({ loading: false, exhausted: false })
+      api.stationNext.mockResolvedValueOnce(batch(stationTracks(5, 2)))
+      player.next()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(player.getState().queue).toHaveLength(6)
+    })
+
+    it('Next at the very end of a station waits for the next batch', async () => {
+      const { player, api } = setup(member)
+      api.stationNext.mockResolvedValueOnce(batch([track(1)]))
+      const pending = deferred<StationBatch>()
+      api.stationNext.mockReturnValueOnce(pending.promise)
+      await player.startStation('genre:folk')
+      expect(player.hasNext()).toBe(true)
+      player.next()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(player.getState().current?.id).toBe('t1')
+      pending.resolve(batch([track(2), track(3)]))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(player.getState().current?.id).toBe('t2')
+    })
+
+    it('a track that ends at the very end of a station plays the next batch', async () => {
+      const { player, api, audio } = setup(member)
+      api.stationNext.mockResolvedValueOnce(batch([track(1)]))
+      const pending = deferred<StationBatch>()
+      api.stationNext.mockReturnValueOnce(pending.promise)
+      await player.startStation('genre:folk')
+      audio.fire('ended')
+      await vi.advanceTimersByTimeAsync(0)
+      pending.resolve(batch([track(2)]))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(player.getState()).toMatchObject({ index: 1, status: 'playing' })
+    })
+
+    it('playing anything else ends the station, and a late batch is dropped', async () => {
+      const { player, api } = setup(member)
+      player.toggleShuffle()
+      api.stationNext.mockResolvedValueOnce(batch(stationTracks(1, 2)))
+      const pending = deferred<StationBatch>()
+      api.stationNext.mockReturnValueOnce(pending.promise)
+      await player.startStation('genre:folk')
+      await player.playQueue(tracks(4), 0)
+      pending.resolve(batch(stationTracks(10, 3)))
+      await vi.advanceTimersByTimeAsync(0)
+      const s = player.getState()
+      expect(s.station).toBeNull()
+      expect(s.queue).toHaveLength(4)
+      // The listener's shuffle applies again.
+      expect(s.order).not.toEqual([0, 1, 2, 3])
+      expect(sorted(s.order)).toEqual([0, 1, 2, 3])
+    })
+
+    it('a station that answers after something else started playing is dropped', async () => {
+      const { player, api } = setup(member)
+      const pending = deferred<StationBatch>()
+      api.stationNext.mockReturnValueOnce(pending.promise)
+      const started = player.startStation('genre:folk')
+      await player.playQueue(tracks(2), 0)
+      pending.resolve(batch(stationTracks(5, 5)))
+      await started
+      expect(player.getState().station).toBeNull()
+      expect(player.getState().current?.id).toBe('t1')
+    })
+
+    it('fails without touching the queue when the station has nothing or cannot be reached', async () => {
+      const { player, api } = setup(member)
+      await player.playQueue(tracks(2), 0)
+      api.stationNext.mockResolvedValueOnce(batch([]))
+      await expect(player.startStation('genre:folk')).rejects.toThrow(/nothing to play/)
+      api.stationNext.mockRejectedValueOnce(new ApiError(404, 'not_found', 'Not found.'))
+      await expect(player.startStation('genre:nope')).rejects.toThrow('Not found.')
+      expect(player.getState()).toMatchObject({ station: null, index: 0 })
+      expect(player.getState().queue).toHaveLength(2)
+    })
+
+    it('repeat all does not apply; repeat one replays; the cycle is off and one', async () => {
+      const { player, api, audio } = setup(member)
+      player.cycleRepeat()
+      expect(player.getState().repeat).toBe('all')
+      api.stationNext.mockResolvedValueOnce(batch(stationTracks(1, 8)))
+      await player.startStation('genre:folk')
+      expect(activeRepeat(player.getState())).toBe('off')
+      player.cycleRepeat()
+      expect(activeRepeat(player.getState())).toBe('one')
+      audio.fire('ended')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(player.getState().index).toBe(0)
+      expect(api.play).toHaveBeenCalledTimes(2)
+      player.cycleRepeat()
+      expect(activeRepeat(player.getState())).toBe('off')
+      audio.fire('ended')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(player.getState().index).toBe(1)
+      expect(activeShuffle({ shuffle: true, station: player.getState().station })).toBe(false)
+    })
+
+    it('tracks added by hand go after the station tracks and get no reason; removing tracks can bring the refill forward', async () => {
+      const { player, api } = setup(member)
+      api.stationNext.mockResolvedValueOnce(batch(stationTracks(1, 6)))
+      await player.startStation('genre:folk')
+      player.enqueue([track(20)])
+      expect(ids(player.getState().queue).at(-1)).toBe('t20')
+      expect(player.isStationTrack('t20')).toBe(false)
+      expect(api.stationNext).toHaveBeenCalledTimes(1)
+      api.stationNext.mockResolvedValueOnce(batch(stationTracks(7, 2)))
+      // Five station tracks after the current one; removing two leaves three.
+      player.removeFromQueue(5)
+      player.removeFromQueue(4)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(api.stationNext).toHaveBeenCalledTimes(2)
+      expect(api.stationNext).toHaveBeenLastCalledWith('genre:folk', ['t1', 't2', 't3', 't4', 't5', 't6'])
+      expect(ids(player.getState().queue)).toEqual(['t1', 't2', 't3', 't4', 't20', 't7', 't8'])
+    })
+
+    it('stop ends the station', async () => {
+      const { player, api } = setup(member)
+      api.stationNext.mockResolvedValueOnce(batch(stationTracks(1, 8)))
+      await player.startStation('genre:folk')
+      player.stop()
+      expect(player.getState().station).toBeNull()
     })
   })
 })

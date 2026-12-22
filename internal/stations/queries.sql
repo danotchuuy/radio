@@ -49,9 +49,11 @@ JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
 WHERE t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL AND radio_release_out(t.release_id)
   AND NOT (t.id = ANY(sqlc.arg(exclude)::uuid[]))
-  AND NOT EXISTS (SELECT 1 FROM track_ratings tr WHERE tr.user_id = sqlc.narg(user_id)::uuid AND tr.track_id = t.id AND tr.rating = -1)
-  AND NOT EXISTS (SELECT 1 FROM play_sessions p WHERE p.user_id = sqlc.narg(user_id)::uuid AND p.track_id = t.id
-                  AND p.started_at > sqlc.arg(recent_since)::timestamptz)
+  -- The seed track of a track station's first batch is always a candidate.
+  AND (t.id = sqlc.narg(seed_track)::uuid OR (
+      NOT EXISTS (SELECT 1 FROM track_ratings tr WHERE tr.user_id = sqlc.narg(user_id)::uuid AND tr.track_id = t.id AND tr.rating = -1)
+      AND NOT EXISTS (SELECT 1 FROM play_sessions p WHERE p.user_id = sqlc.narg(user_id)::uuid AND p.track_id = t.id
+                      AND p.started_at > sqlc.arg(recent_since)::timestamptz)))
 ORDER BY (cardinality(ARRAY(SELECT unnest(COALESCE(r.genres, '{}')) INTERSECT SELECT unnest(sqlc.arg(seed_genres)::text[]))) * 10
           + CASE WHEN EXISTS (SELECT 1 FROM track_ratings tr WHERE tr.user_id = sqlc.narg(user_id)::uuid AND tr.track_id = t.id AND tr.rating = 1) THEN 5 ELSE 0 END
           + random() * 6) DESC

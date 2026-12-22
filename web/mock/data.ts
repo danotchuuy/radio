@@ -395,6 +395,10 @@ export const lyrics = new Map<string, T.LyricLine[]>()
 
 /** Favorites by user id, newest first. */
 export const favorites = new Map<string, { trackId: string; at: string }[]>()
+/** Thumbs up (1) and down (-1) by user id, then track id. */
+export const ratings = new Map<string, Map<string, 1 | -1>>()
+/** What the stations data page adds to the mock's own plays and thumbs, so it looks like a site in use. */
+export const stationsDataBase = { members: 412, plays: 18_236, skips: 4_121, ratings: 963, tracksWithListeners: 37 }
 /** Playlists, any owner. Items keep their rows when a track is hidden; lists leave those out. */
 export type MockPlaylist = { id: string; userId: string; name: string; items: { id: string; trackId: string }[]; createdAt: string; updatedAt: string }
 export const playlists: MockPlaylist[] = []

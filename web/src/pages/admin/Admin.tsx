@@ -7,8 +7,10 @@ import { ActionError, Loading, Page, QueryView } from '../../app/states'
 import { useAction, useQuery, type Query } from '../../app/useQuery'
 import { currentMonth, formatDateTime, formatMonth } from '../../lib/format'
 import { formatBytes, minutesText } from '../../lib/limits'
+import { stationsDataSummary } from '../../lib/stations'
 import { Badge, Button, ConfirmDialog, DataTable, Dialog, EmptyState, Link, Notice, Select, Tabs, TextArea, TextField, useToast, type Tone } from '../../ui'
 import { TrackStatusBadge } from '../artist/common'
+import { Stat } from '../../ui/charts'
 import { TAKEDOWN } from '../artist/Takedowns'
 
 // What waits for a person, loaded once for every admin screen: the nav shows it as counts and the
@@ -48,6 +50,7 @@ const ADMIN_TABS: { to: string; label: string; count?: keyof ReviewCounts }[] = 
   { to: '/admin/new-artists', label: 'New artists', count: 'newArtists' },
   { to: '/admin/limits', label: 'Upload limits' },
   { to: '/admin/audit', label: 'Audit log' },
+  { to: '/admin/stations', label: 'Stations data' },
 ]
 
 export function AdminPage({ title, intro, children, actions }: { title: string; intro?: string; children: ReactNode; actions?: ReactNode }) {
@@ -756,6 +759,30 @@ export function AdminUploadLimits() {
         ) : null}
       </form>
       {slug ? <LimitsEditor key={slug} slug={slug} /> : <EmptyState compact title="Choose an artist" description="Search by name, or type the artist’s address name to open someone without public music." />}
+    </AdminPage>
+  )
+}
+
+// Stations data
+
+export function AdminStations() {
+  const q = useQuery('adm-stations', (signal) => api.adminStationsData(signal))
+  return (
+    <AdminPage title="Stations data" intro="How much listening there is to learn from, for matching stations to what listeners play.">
+      <QueryView query={q}>
+        {(d) => (
+          <div className="stack">
+            <p style={{ margin: 0, maxWidth: '44em' }}>{stationsDataSummary(d)}</p>
+            <div className="stats">
+              <Stat label="Members listening" value={d.members.toLocaleString()} note={`Last ${d.days} days`} />
+              <Stat label="Plays" value={d.plays.toLocaleString()} />
+              <Stat label="Skips" value={d.skips.toLocaleString()} />
+              <Stat label="Thumbs up and down" value={d.ratings.toLocaleString()} />
+              <Stat label="Tracks with enough listeners" value={d.tracksWithListeners.toLocaleString()} note={`At least ${d.minListeners} each`} />
+            </div>
+          </div>
+        )}
+      </QueryView>
     </AdminPage>
   )
 }

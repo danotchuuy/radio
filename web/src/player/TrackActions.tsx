@@ -9,6 +9,7 @@ import { useAction, useQuery } from '../app/useQuery'
 import { nameError, playlistMeta } from '../lib/library'
 import { trackPath } from '../lib/share'
 import { Button, Dialog, TextField, useToast } from '../ui'
+import { StartRadioIconButton } from './Station'
 
 /** The heart that marks a track as a favorite. Renders nothing for visitors. */
 export function FavoriteButton({ track }: { track: Track }) {
@@ -121,13 +122,14 @@ export function AddToPlaylistDialog({ track, onClose }: { track: Track; onClose:
   )
 }
 
-/** A row's Share button, and for signed-in people its heart and "Add to playlist" button. */
-export function TrackActions({ track, share = true }: { track: Track; share?: boolean }) {
+/** A row's "Start radio" and Share buttons, and for signed-in people its heart and "Add to playlist" button. */
+export function TrackActions({ track, share = true, radio = true }: { track: Track; share?: boolean; radio?: boolean }) {
   const fav = useFavorites()
   const [adding, setAdding] = useState(false)
-  if (!fav.enabled && !share) return null
+  if (!fav.enabled && !share && !radio) return null
   return (
     <span className="track-actions">
+      {radio ? <StartRadioIconButton track={track} /> : null}
       {fav.enabled ? (
         <>
           <FavoriteButton track={track} />
@@ -136,7 +138,12 @@ export function TrackActions({ track, share = true }: { track: Track; share?: bo
           </button>
         </>
       ) : null}
-      {share ? <ShareButton icon title={`${track.title} — ${track.artist.name}`} name={track.title} path={trackPath(track.id)} /> : null}
+      {/* Phones have little room on a row; the track's page, which the title links to, has Share too. */}
+      {share ? (
+        <span className="track-share">
+          <ShareButton icon title={`${track.title} — ${track.artist.name}`} name={track.title} path={trackPath(track.id)} />
+        </span>
+      ) : null}
       {adding ? <AddToPlaylistDialog track={track} onClose={() => setAdding(false)} /> : null}
     </span>
   )

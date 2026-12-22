@@ -40,6 +40,22 @@ func (e *env) exec(sql string, args ...any) {
 	}
 }
 
+func (e *env) scanIDs(out *[]uuid.UUID) {
+	e.t.Helper()
+	rows, err := e.pool.Query(context.Background(), `SELECT id FROM tracks ORDER BY created_at, id`)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			e.t.Fatal(err)
+		}
+		*out = append(*out, id)
+	}
+}
+
 func (e *env) user() web.Identity {
 	id := uuid.New()
 	e.exec(`INSERT INTO users (id, email) VALUES ($1, $2)`, id, id.String()+"@example.test")
@@ -189,6 +205,29 @@ func TestStation(t *testing.T) {
 	for _, it := range b.Items {
 		if it.Track.ID == seedTracks[2] {
 			t.Fatal("recently played track queued")
+		}
+	}
+
+	// A track station started from a recently played track still starts with it.
+	e.do(me, "POST", "/api/stations/next", map[string]any{"seed": "track:" + seedTracks[2].String()}, &b)
+	if b.Items[0].Track.ID != seedTracks[2] {
+		t.Fatalf("seed track left out: %+v", b.Items[0])
+	}
+	// When everything has been queued the station keeps going, but not with the last 20.
+	var all []uuid.UUID
+	e.scanIDs(&all)
+	var more batch
+	e.do(me, "POST", "/api/stations/next", map[string]any{"seed": "genre:folk", "exclude": all}, &more)
+	if len(more.Items) == 0 {
+		t.Fatal("station stopped")
+	}
+	lastTwenty := map[uuid.UUID]bool{}
+	for _, id := range all[len(all)-20:] {
+		lastTwenty[id] = true
+	}
+	for _, it := range more.Items {
+		if lastTwenty[it.Track.ID] {
+			t.Fatalf("replayed a track from the last 20: %s", it.Track.Title)
 		}
 	}
 

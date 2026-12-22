@@ -304,6 +304,14 @@ export function createApi(options: ApiOptions = {}) {
     resolveFlag: (flagId: string, outcome: 'cleared' | 'confirmed') =>
       post<T.FraudFlag>(`/api/admin/flags/${id(flagId)}/resolve`, { outcome }),
 
+    // Stations
+    /** The next batch of a station (up to 20); send every track id already queued in `exclude`. 404 for a seed the public cannot see. */
+    stationNext: (seed: T.StationSeed, exclude: string[] = []) => post<T.StationBatch>('/api/stations/next', { seed, exclude }),
+    /** 0 clears it; 404 when the public cannot see the track. */
+    rate: (trackId: string, rating: T.Rating) => put<void>(`/api/me/ratings/${id(trackId)}`, { rating }),
+    /** Up to 100 ids; unrated tracks are absent. */
+    ratings: (ids: string[], signal?: AbortSignal) => get<{ ratings: Record<string, 1 | -1> }>('/api/me/ratings', { ids: ids.join(',') }, signal),
+    adminStationsData: (signal?: AbortSignal) => get<T.StationsData>('/api/admin/stations/data', undefined, signal),
     // Moderation
     reviewCounts: (signal?: AbortSignal) => get<T.ReviewCounts>('/api/admin/review', undefined, signal),
     newArtists: (signal?: AbortSignal) => get<{ items: T.NewArtist[] }>('/api/admin/new-artists', undefined, signal),

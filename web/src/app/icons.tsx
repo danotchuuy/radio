@@ -50,3 +50,13 @@ export const RepeatIcon = () => (
 export const ShareIcon = () => (
   <svg {...line}><path d="M12 15V4m0 0L8 8m4-4 4 4" /><path d="M8 11H6a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7a1 1 0 0 0-1-1h-2" /></svg>
 )
+/** A station: a point sending out waves. */
+export const RadioIcon = () => (
+  <svg {...line}><circle cx="12" cy="12" r="2" fill="currentColor" /><path d="M8.5 8.5a5 5 0 0 0 0 7m7 0a5 5 0 0 0 0-7M5.6 5.6a9 9 0 0 0 0 12.8m12.8 0a9 9 0 0 0 0-12.8" /></svg>
+)
+export const ThumbUpIcon = ({ filled }: { filled: boolean }) => (
+  <svg {...line}><path d="M7 11v9H4a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3Zm0 0 4-8a2.5 2.5 0 0 1 2.5 2.5V9h5.2a2 2 0 0 1 2 2.3l-1.2 7A2 2 0 0 1 17.5 20H7" fill={filled ? 'currentColor' : 'none'} /></svg>
+)
+export const ThumbDownIcon = ({ filled }: { filled: boolean }) => (
+  <svg {...line}><path d="M17 13V4h3a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-3Zm0 0-4 8a2.5 2.5 0 0 1-2.5-2.5V15H5.3a2 2 0 0 1-2-2.3l1.2-7A2 2 0 0 1 6.5 4H17" fill={filled ? 'currentColor' : 'none'} /></svg>
+)

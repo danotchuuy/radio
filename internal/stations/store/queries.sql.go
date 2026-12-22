@@ -66,9 +66,11 @@ JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
 WHERE t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL AND radio_release_out(t.release_id)
   AND NOT (t.id = ANY($3::uuid[]))
-  AND NOT EXISTS (SELECT 1 FROM track_ratings tr WHERE tr.user_id = $2::uuid AND tr.track_id = t.id AND tr.rating = -1)
-  AND NOT EXISTS (SELECT 1 FROM play_sessions p WHERE p.user_id = $2::uuid AND p.track_id = t.id
-                  AND p.started_at > $4::timestamptz)
+  -- The seed track of a track station's first batch is always a candidate.
+  AND (t.id = $4::uuid OR (
+      NOT EXISTS (SELECT 1 FROM track_ratings tr WHERE tr.user_id = $2::uuid AND tr.track_id = t.id AND tr.rating = -1)
+      AND NOT EXISTS (SELECT 1 FROM play_sessions p WHERE p.user_id = $2::uuid AND p.track_id = t.id
+                      AND p.started_at > $5::timestamptz)))
 ORDER BY (cardinality(ARRAY(SELECT unnest(COALESCE(r.genres, '{}')) INTERSECT SELECT unnest($1::text[]))) * 10
           + CASE WHEN EXISTS (SELECT 1 FROM track_ratings tr WHERE tr.user_id = $2::uuid AND tr.track_id = t.id AND tr.rating = 1) THEN 5 ELSE 0 END
           + random() * 6) DESC
@@ -79,6 +81,7 @@ type CandidatesParams struct {
 	SeedGenres  []string
 	UserID      *uuid.UUID
 	Exclude     []uuid.UUID
+	SeedTrack   *uuid.UUID
 	RecentSince time.Time
 }
 
@@ -114,6 +117,7 @@ func (q *Queries) Candidates(ctx context.Context, arg CandidatesParams) ([]Candi
 		arg.SeedGenres,
 		arg.UserID,
 		arg.Exclude,
+		arg.SeedTrack,
 		arg.RecentSince,
 	)
 	if err != nil {

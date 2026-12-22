@@ -31,6 +31,7 @@ const AdminMonths = lazy(() => import('../pages/admin/Admin').then((m) => ({ def
 const AdminPayouts = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminPayouts })))
 const AdminAudit = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminAudit })))
 const AdminUploadLimits = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminUploadLimits })))
+const AdminStations = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminStations })))
 const Library = lazy(() => import('../pages/Library').then((m) => ({ default: m.Library })))
 const PlaylistPage = lazy(() => import('../pages/Library').then((m) => ({ default: m.PlaylistPage })))
 const Legal = lazy(() => import('../legal/Legal').then((m) => ({ default: m.Legal })))
@@ -81,6 +82,7 @@ export function AppRoutes() {
             <Route path="new-artists" element={<AdminNewArtists />} />
             <Route path="limits" element={<AdminUploadLimits />} />
             <Route path="audit" element={<AdminAudit />} />
+            <Route path="stations" element={<AdminStations />} />
           </Route>
           <Route path="/legal/:doc" element={<Legal />} />
           <Route path="*" element={<NotFound />} />

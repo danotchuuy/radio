@@ -295,6 +295,7 @@ on('DELETE', '/api/me', (c) => {
   const u = need(c.req)
   db.users.splice(db.users.indexOf(u), 1)
   db.favorites.delete(u.id)
+  db.ratings.delete(u.id)
   for (let i = db.playlists.length - 1; i >= 0; i--) if (db.playlists[i]!.userId === u.id) db.playlists.splice(i, 1)
   for (const [k, s] of sessions) if (s.userId === u.id) sessions.delete(k)
   return send(204)
@@ -1095,6 +1096,124 @@ on('POST', '/api/play/sessions/{id}/end', (c, id) => {
   p.ended = true
   stats.ended.push(id)
   return send(204)
+})
+
+// Stations. The same rules as internal/stations, in a smaller batch so the small catalogue shows
+// refills. What the listener played lately is not left out here.
+const STATION = { batch: 8, maxExclude: 500, maxPerArtist: 3, discovery: 3, minListeners: 20 }
+type StationSeed = { kind: string; id: string; title: string; genres: string[]; trackId?: string }
+const genresOfTrack = (t: T.Track) => db.releases.find((r) => r.id === t.releaseId)?.genres ?? []
+const stationSeed = (raw: string): StationSeed => {
+  const at = raw.indexOf(':')
+  const kind = at < 0 ? raw : raw.slice(0, at)
+  const id = at < 0 ? '' : raw.slice(at + 1)
+  const missing = () => fail(404, 'not_found', 'Not found.')
+  switch (kind) {
+    case 'track': {
+      const t = visibleTrack(id) ?? missing()
+      return { kind, id, title: t.title, genres: genresOfTrack(t), trackId: t.id }
+    }
+    case 'release': {
+      const r = publicReleases().find((x) => x.id === id) ?? missing()
+      return { kind, id, title: r.title, genres: r.genres }
+    }
+    case 'artist': {
+      const a = db.artists.find((x) => x.slug === id) ?? missing()
+      return { kind, id, title: a.name, genres: artistGenres(publicReleases().filter((r) => r.artist.id === a.id)).slice(0, 3) }
+    }
+    case 'genre': {
+      const g = db.genres.find((x) => x.id === id) ?? missing()
+      return { kind, id, title: g.name, genres: [g.id] }
+    }
+  }
+  return fail(422, 'invalid', 'seed must be track:, artist:, release: or genre: followed by an id.')
+}
+on('POST', '/api/stations/next', (c) => {
+  const u = userOf(c.req)
+  const seed = stationSeed(String(c.body.seed ?? ''))
+  const raw = c.body.exclude ?? []
+  if (!Array.isArray(raw)) fail(422, 'invalid', 'exclude must be a list of track ids.')
+  const exclude = new Set((raw as string[]).slice(-STATION.maxExclude))
+  const mine = u ? db.ratings.get(u.id) : undefined
+  const rows = db.tracks
+    .filter((t) => db.publicTrack(t) && !exclude.has(t.id) && mine?.get(t.id) !== -1)
+    .map((t) => {
+      const shared = genresOfTrack(t).filter((g) => seed.genres.includes(g))
+      const liked = mine?.get(t.id) === 1
+      return { t, shared, liked, score: shared.length * 10 + (liked ? 5 : 0) + Math.random() * 6 }
+    })
+    .sort((a, b) => b.score - a.score)
+  type Row = (typeof rows)[number]
+  const out: { track: T.Track; reason: T.StationReason }[] = []
+  const used = new Set<string>()
+  const perArtist = new Map<string, number>()
+  let last = ''
+  const add = (r: Row, reason: T.StationReason) => {
+    out.push({ track: r.t, reason })
+    used.add(r.t.id)
+    perArtist.set(r.t.artist.id, (perArtist.get(r.t.artist.id) ?? 0) + 1)
+    last = r.t.artist.id
+  }
+  if (!exclude.size && seed.trackId) {
+    const r = rows.find((x) => x.t.id === seed.trackId)
+    if (r) add(r, { kind: 'seed' })
+  }
+  const fits = (r: Row, strict: boolean) => !used.has(r.t.id) && !(out.length && r.t.artist.id === last) && (!strict || (perArtist.get(r.t.artist.id) ?? 0) < STATION.maxPerArtist)
+  const reasonOf = (r: Row): T.StationReason => (r.shared.length ? { kind: 'shared_genres', genres: r.shared } : r.liked ? { kind: 'liked' } : { kind: 'discovery' })
+  const hasGenres = seed.genres.length > 0
+  const closeSlots = hasGenres ? STATION.batch - STATION.discovery : STATION.batch
+  for (const r of rows) {
+    if (out.length >= closeSlots) break
+    if ((r.shared.length || !hasGenres || r.liked) && fits(r, true)) add(r, reasonOf(r))
+  }
+  for (const strict of [true, false]) {
+    for (let progress = true; progress && out.length < STATION.batch; ) {
+      progress = false
+      for (const r of rows) {
+        if (out.length >= STATION.batch) break
+        if (fits(r, strict)) {
+          add(r, reasonOf(r))
+          progress = true
+        }
+      }
+    }
+  }
+  const { trackId: _, ...seedJson } = seed
+  return { seed: seedJson, items: out } as T.StationBatch
+})
+on('PUT', '/api/me/ratings/{id}', (c, id) => {
+  const u = need(c.req)
+  const rating = c.body.rating
+  const mine = db.ratings.get(u.id) ?? new Map<string, 1 | -1>()
+  db.ratings.set(u.id, mine)
+  if (rating === 0) mine.delete(id)
+  else if (rating === 1 || rating === -1) {
+    if (!visibleTrack(id)) fail(404, 'not_found', 'Track not found.')
+    mine.set(id, rating)
+  } else fail(422, 'invalid', 'rating must be 1, -1 or 0.')
+  return send(204)
+})
+on('GET', '/api/me/ratings', (c) => {
+  const u = need(c.req)
+  const ids = (c.url.searchParams.get('ids') ?? '').split(',').filter(Boolean)
+  if (ids.length > 100) fail(422, 'invalid', 'Ask for at most 100 tracks at once.')
+  const mine = db.ratings.get(u.id)
+  return { ratings: Object.fromEntries(ids.flatMap((id) => (mine?.has(id) ? [[id, mine.get(id)!]] : []))) }
+})
+on('GET', '/api/admin/stations/data', (c) => {
+  needAdmin(c.req)
+  const all = [...plays.values()]
+  const base = db.stationsDataBase
+  return {
+    days: 90,
+    members: base.members + new Set(all.map((p) => p.userId)).size,
+    plays: base.plays + all.length,
+    skips: base.skips + all.filter((p) => p.ended && p.beats < 2).length,
+    ratings: base.ratings + [...db.ratings.values()].reduce((n, m) => n + m.size, 0),
+    tracksWithListeners: base.tracksWithListeners,
+    minListeners: STATION.minListeners,
+    behaviourMatching: false,
+  } satisfies T.StationsData
 })
 
 // Billing

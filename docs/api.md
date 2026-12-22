@@ -327,6 +327,9 @@ tracks the listener gave a thumbs up are favoured, and their thumbs-down tracks,
 in the last 6 hours and what the station already queued are left out. No artist plays twice in a
 row and at most 3 per batch while there is a choice; each batch keeps 3 places for tracks sharing no
 genre with the seed, and when close matches run out the station widens to any public track.
+A track station's first batch always starts with that track, even one the listener just played.
+When a small catalogue has nothing left, recent plays come back in, then anything but the last 20
+tracks the station queued, so a station only ends when the site has 20 tracks or fewer.
 Plays from a station count like any other. Listener-behaviour matching is not built: the thumbs
 are collected for it, and the admin data page shows how much listening there is to work with.
 
@@ -335,7 +338,7 @@ are collected for it, and the admin data page shows how much listening there is 
 | `POST /api/stations/next` | anyone | `{seed: 'track:<id>'|'artist:<slug>'|'release:<id>'|'genre:<id>', exclude?: string[]}` → `StationBatch` of up to 20. Send everything already queued in `exclude` (the last 500 count). A track station's first batch starts with that track. 404 for a seed the public can't see |
 | `PUT /api/me/ratings/{trackId}` | user | `{rating: 1 | -1 | 0}` → 204; 0 clears it |
 | `GET /api/me/ratings?ids=a,b` | user | → `{ratings: {[trackId]: 1 | -1}}` for up to 100 tracks; unrated tracks are absent |
-| `GET /api/admin/stations/data` | admin | → `{days: 90, members, plays, skips, ratings, tracksWithListeners, minListeners: 20, behaviourMatching: false}` |
+| `GET /api/admin/stations/data` | admin | → `{days: 90, members, plays, skips, ratings, tracksWithListeners, minListeners: 20, behaviourMatching: false}`, over the last `days`: members with a counted play, counted plays, plays ended within 30 seconds (skips), thumbs given, and tracks that at least `minListeners` different members played |
 
 ```ts
 type StationBatch = { seed: { kind: 'track'|'artist'|'release'|'genre'; id: string; title: string;
