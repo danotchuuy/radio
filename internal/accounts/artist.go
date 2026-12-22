@@ -47,6 +47,8 @@ type artistJSON struct {
 	PayoutsPaused   bool       `json:"payoutsPaused"`
 	TwitchLinked    bool       `json:"twitchLinked"`
 	TwitchTier      *int16     `json:"twitchTier"` // nil: subscriber access off
+	PatreonLinked   bool       `json:"patreonLinked"`
+	PatreonMinCents *int32     `json:"patreonMinCents"` // nil: patron access off; 1: any paying patron
 }
 
 func (m *Module) artistJSON(a store.Artist) artistJSON {
@@ -61,6 +63,7 @@ func (m *Module) artistJSON(a store.Artist) artistJSON {
 		PayoutsEnabled:  a.PayoutsEnabled,
 		PayoutsPaused:   a.PayoutsPaused,
 		TwitchTier:      a.TwitchDefaultTier,
+		PatreonMinCents: a.PatreonMinCents,
 	}
 	var links []linkJSON
 	if json.Unmarshal(a.Links, &links) == nil && links != nil {
@@ -191,6 +194,13 @@ func (m *Module) writeArtist(w http.ResponseWriter, r *http.Request, a store.Art
 	case !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}
+	_, err = m.q.GetProviderIdentity(r.Context(), store.GetProviderIdentityParams{UserID: a.UserID, Provider: "patreon"})
+	switch {
+	case err == nil:
+		out.PatreonLinked = true
+	case !errors.Is(err, pgx.ErrNoRows):
+		return err
+	}
 	web.WriteJSON(w, http.StatusOK, out)
 	return nil
 }
@@ -204,6 +214,9 @@ func (m *Module) patchArtist(w http.ResponseWriter, r *http.Request) error {
 		// Lowest Twitch tier that unlocks the music, or null to turn
 		// subscriber access off.
 		TwitchTier json.RawMessage `json:"twitchTier"`
+		// Lowest Patreon pledge in cents that unlocks the music (1: any
+		// paying patron), or null to turn patron access off.
+		PatreonMinCents json.RawMessage `json:"patreonMinCents"`
 	}
 	if err := web.DecodeJSON(w, r, &in); err != nil {
 		return err
@@ -243,7 +256,25 @@ func (m *Module) patchArtist(w http.ResponseWriter, r *http.Request) error {
 		}
 		tier = &t
 	}
+	setPatreon := len(in.PatreonMinCents) > 0
+	var minCents *int32
+	if setPatreon && string(in.PatreonMinCents) != "null" {
+		var c int32
+		if json.Unmarshal(in.PatreonMinCents, &c) != nil || c < 1 || c > maxPledgeCents {
+			return invalid("The Patreon amount must be a whole number of cents from 1 to 1000000.")
+		}
+		minCents = &c
+	}
 	ctx := r.Context()
+	var campaignID *string
+	if minCents != nil {
+		// Asked before the transaction: it waits on Patreon.
+		cid, _, err := m.patreonCampaignFor(ctx, id.UserID)
+		if err != nil {
+			return err
+		}
+		campaignID = &cid
+	}
 	tx, err := m.d.Pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -281,8 +312,30 @@ func (m *Module) patchArtist(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 	}
+	if setPatreon {
+		before := a.PatreonMinCents
+		if a, err = q.SetArtistPatreonAccess(ctx, store.SetArtistPatreonAccessParams{ID: a.ID, CampaignID: campaignID, MinCents: minCents}); err != nil {
+			if _, dup := uniqueViolation(err); dup {
+				return conflict("That Patreon page is already used by another artist.")
+			}
+			return err
+		}
+		if (before == nil) != (minCents == nil) || (before != nil && *before != *minCents) {
+			err = audit.Write(ctx, tx, audit.Entry{
+				ActorUserID: id.UserID, Actor: "user", Action: "artist.patreon_access",
+				SubjectType: "artist", SubjectID: a.ID.String(),
+				Details: map[string]any{"minCents": minCents},
+			})
+			if err != nil {
+				return err
+			}
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	return m.writeArtist(w, r, a)
 }
+
+// maxPledgeCents bounds a minimum pledge: $10,000.
+const maxPledgeCents = 1_000_000

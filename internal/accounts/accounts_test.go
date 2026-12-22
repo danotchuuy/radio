@@ -533,6 +533,12 @@ type fakeProvider struct {
 	twitchSubs   map[string]string
 	twitchFollow []string
 	refreshHits  int
+	// Patreon: the access and (single-use) refresh tokens it accepts now, the
+	// person's memberships, and their own page and its tiers ("" for none).
+	patreonAccess, patreonRefresh string
+	patreonMembers                []M
+	patreonCampaign               string
+	patreonTiers                  []M
 }
 
 func newFakeProvider(t *testing.T, e *env) *fakeProvider {
@@ -543,6 +549,17 @@ func newFakeProvider(t *testing.T, e *env) *fakeProvider {
 		defer f.mu.Unlock()
 		f.tokenHits++
 		r.ParseForm()
+		if r.Form.Get("grant_type") == "refresh_token" && r.Form.Get("client_id") == "p-client" {
+			if r.Form.Get("client_secret") != "p-secret" || r.Form.Get("refresh_token") != f.patreonRefresh {
+				http.Error(w, `{"error":"invalid_grant"}`, 400)
+				return
+			}
+			f.refreshHits++
+			f.patreonAccess, f.patreonRefresh = fmt.Sprintf("pat-r%d", f.refreshHits), fmt.Sprintf("prt-r%d", f.refreshHits)
+			json.NewEncoder(w).Encode(M{"access_token": f.patreonAccess, "refresh_token": f.patreonRefresh, "expires_in": 3600,
+				"scope": "identity identity.memberships campaigns", "token_type": "Bearer"})
+			return
+		}
 		if r.Form.Get("grant_type") == "refresh_token" {
 			if r.Form.Get("client_id") != "t-client" || r.Form.Get("client_secret") != "t-secret" || r.Form.Get("refresh_token") != "rt-1" {
 				http.Error(w, `{"status":400,"message":"Invalid refresh token"}`, 400)
@@ -557,7 +574,7 @@ func newFakeProvider(t *testing.T, e *env) *fakeProvider {
 		sum := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
 		id, secret := r.Form.Get("client_id"), r.Form.Get("client_secret")
 		if r.Form.Get("grant_type") != "authorization_code" || r.Form.Get("code") != "good-code" ||
-			!((id == "g-client" && secret == "g-secret") || (id == "d-client" && secret == "d-secret") || (id == "t-client" && secret == "t-secret")) ||
+			!((id == "g-client" && secret == "g-secret") || (id == "d-client" && secret == "d-secret") || (id == "t-client" && secret == "t-secret") || (id == "p-client" && secret == "p-secret")) ||
 			!strings.HasSuffix(r.Form.Get("redirect_uri"), "/callback") ||
 			base64.RawURLEncoding.EncodeToString(sum[:]) != f.challenge {
 			http.Error(w, `{"error":"invalid_grant"}`, 400)
@@ -582,6 +599,10 @@ func newFakeProvider(t *testing.T, e *env) *fakeProvider {
 			body["scope"] = []string{"user:read:subscriptions", "user:read:follows"}
 		case "d-client": // Discord gives them as one string
 			body["scope"] = "identify email"
+		case "p-client": // so does Patreon, whose refresh tokens work once
+			f.patreonAccess, f.patreonRefresh = "pat-1", "prt-1"
+			body["access_token"], body["refresh_token"], body["expires_in"] = "pat-1", "prt-1", 3600
+			body["scope"] = "identity identity.memberships campaigns"
 		}
 		json.NewEncoder(w).Encode(body)
 	})
@@ -610,6 +631,46 @@ func newFakeProvider(t *testing.T, e *env) *fakeProvider {
 		}
 		return true
 	}
+	patreonAuth := func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") != "Bearer "+f.patreonAccess || r.Header.Get("User-Agent") == "" {
+			http.Error(w, `{"errors":[{"status":"401"}]}`, 401)
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("GET /patreon/v2/identity", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if !patreonAuth(w, r) {
+			return
+		}
+		body := M{"data": M{"id": f.sub, "type": "user"}}
+		if q := r.URL.Query(); q.Get("include") == "memberships,memberships.campaign" &&
+			q.Get("fields[member]") == "patron_status,currently_entitled_amount_cents,is_free_trial" {
+			included := []M{}
+			for i, mem := range f.patreonMembers {
+				included = append(included,
+					M{"type": "member", "id": fmt.Sprint("mem-", i), "attributes": M{"patron_status": mem["status"],
+						"currently_entitled_amount_cents": mem["cents"], "is_free_trial": mem["trial"]},
+						"relationships": M{"campaign": M{"data": M{"id": mem["campaign"], "type": "campaign"}}}},
+					M{"type": "campaign", "id": mem["campaign"]})
+			}
+			body["included"] = included
+		}
+		json.NewEncoder(w).Encode(body)
+	})
+	mux.HandleFunc("GET /patreon/v2/campaigns", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if !patreonAuth(w, r) {
+			return
+		}
+		if f.patreonCampaign == "" {
+			json.NewEncoder(w).Encode(M{"data": []M{}})
+			return
+		}
+		json.NewEncoder(w).Encode(M{"data": []M{{"id": f.patreonCampaign, "type": "campaign"}}, "included": f.patreonTiers})
+	})
 	mux.HandleFunc("GET /helix/subscriptions/user", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -650,11 +711,13 @@ func newFakeProvider(t *testing.T, e *env) *fakeProvider {
 		UserURL: f.srv.URL + "/users/@me", Issuers: []string{f.srv.URL}}
 	e.m.google, e.m.discord = ep, ep
 	e.m.twitch = providerEndpoints{AuthURL: ep.AuthURL, TokenURL: ep.TokenURL, UserURL: f.srv.URL + "/helix/users", APIURL: f.srv.URL + "/helix"}
+	e.m.patreon = providerEndpoints{AuthURL: ep.AuthURL, TokenURL: ep.TokenURL, UserURL: f.srv.URL + "/patreon/v2/identity", APIURL: f.srv.URL + "/patreon/v2"}
 	// Nothing may leave the machine: every provider call goes to the fake.
 	e.m.httpClient = f.srv.Client()
 	e.cfg.GoogleClientID, e.cfg.GoogleClientSecret = "g-client", "g-secret"
 	e.cfg.DiscordClientID, e.cfg.DiscordClientSecret = "d-client", "d-secret"
 	e.cfg.TwitchClientID, e.cfg.TwitchClientSecret = "t-client", "t-secret"
+	e.cfg.PatreonClientID, e.cfg.PatreonClientSecret = "p-client", "p-secret"
 	return f
 }
 
@@ -674,6 +737,8 @@ func (f *fakeProvider) begin(c *client, provider, query string) string {
 		wantScope, wantClient = "identify email", "d-client"
 	case "twitch":
 		wantScope, wantClient = "user:read:subscriptions user:read:follows", "t-client"
+	case "patreon":
+		wantScope, wantClient = "identity identity.memberships campaigns", "p-client"
 	}
 	if q.Get("response_type") != "code" || q.Get("client_id") != wantClient || q.Get("scope") != wantScope ||
 		q.Get("code_challenge_method") != "S256" || len(q.Get("code_challenge")) != 43 || len(q.Get("state")) < 40 ||
@@ -1900,7 +1965,7 @@ func TestTwitchSubscriberAccess(t *testing.T) {
 		t.Fatalf("twitch after linking: %+v", u.Twitch)
 	}
 	var sealed []byte
-	if err := e.pool.QueryRow(ctx, `SELECT access_token || refresh_token FROM twitch_tokens WHERE user_id = $1`, fanID).Scan(&sealed); err != nil {
+	if err := e.pool.QueryRow(ctx, `SELECT access_token || refresh_token FROM provider_tokens WHERE provider = 'twitch' AND user_id = $1`, fanID).Scan(&sealed); err != nil {
 		t.Fatal(err)
 	}
 	if bytes.Contains(sealed, []byte("at-1")) || bytes.Contains(sealed, []byte("rt-1")) {
@@ -1970,11 +2035,11 @@ func TestTwitchSubscriberAccess(t *testing.T) {
 	}
 
 	// Revoked at Twitch: the refresh fails, the tokens are dropped.
-	e.exec(`UPDATE twitch_tokens SET expires_at = now() - interval '1 day'`)
+	e.exec(`UPDATE provider_tokens SET expires_at = now() - interval '1 day'`)
 	f.mu.Lock()
 	f.twitchAccess = "revoked"
 	f.mu.Unlock()
-	e.exec(`UPDATE twitch_tokens SET refresh_token = $1 WHERE user_id = $2`, mustSeal(t, e.m, fanID, "refresh", "rt-revoked"), fanID)
+	e.exec(`UPDATE provider_tokens SET refresh_token = $1 WHERE user_id = $2`, mustSeal(t, e.m, fanID, "refresh", "rt-revoked"), fanID)
 	now = now.Add(2 * time.Hour)
 	if tier, err := e.m.TwitchTier(ctx, fanID, a.ID, "tw-artist"); err != nil || tier != 0 {
 		t.Fatalf("revoked tier %d, %v", tier, err)
@@ -2014,7 +2079,7 @@ func TestTwitchSubscriberAccess(t *testing.T) {
 		t.Fatal("expected a stored answer before unlinking")
 	}
 	fan.want(204, "DELETE", "/api/me/identities/twitch", nil, nil)
-	if e.count(`SELECT count(*) FROM twitch_tokens WHERE user_id = $1`, fanID)+e.count(`SELECT count(*) FROM twitch_subscriptions WHERE user_id = $1`, fanID) != 0 {
+	if e.count(`SELECT count(*) FROM provider_tokens WHERE provider = 'twitch' AND user_id = $1`, fanID)+e.count(`SELECT count(*) FROM twitch_subscriptions WHERE user_id = $1`, fanID) != 0 {
 		t.Fatal("twitch data kept after unlinking")
 	}
 	art.want(204, "DELETE", "/api/me/identities/twitch", nil, nil)
@@ -2041,11 +2106,140 @@ func TestTwitchTokensDeletedWithAccount(t *testing.T) {
 	me := c.signIn("fan@example.test")
 	f.sub = "tw-fan"
 	f.finish(c, "twitch", f.begin(c, "twitch", "?link=1"))
-	if e.count(`SELECT count(*) FROM twitch_tokens WHERE user_id = $1`, me.User.ID) != 1 {
+	if e.count(`SELECT count(*) FROM provider_tokens WHERE provider = 'twitch' AND user_id = $1`, me.User.ID) != 1 {
 		t.Fatal("tokens not stored")
 	}
 	c.want(204, "DELETE", "/api/me", nil, nil)
-	if e.count(`SELECT count(*) FROM twitch_tokens WHERE user_id = $1`, me.User.ID) != 0 {
+	if e.count(`SELECT count(*) FROM provider_tokens WHERE provider = 'twitch' AND user_id = $1`, me.User.ID) != 0 {
 		t.Fatal("tokens kept after deleting the account")
+	}
+}
+
+func TestPatreonAccess(t *testing.T) {
+	e := newEnv(t)
+	f := newFakeProvider(t, e)
+	ctx := context.Background()
+	now := time.Now()
+	e.m.now = func() time.Time { return now }
+
+	// Never a way to sign in.
+	var site map[string]any
+	e.client().want(200, "GET", "/api/site", nil, &site)
+	if site["patreon"] != true || strings.Contains(fmt.Sprint(site["signInMethods"]), "patreon") {
+		t.Fatalf("site: patreon %v, methods %v", site["patreon"], site["signInMethods"])
+	}
+	e.client().want(404, "GET", "/api/auth/oauth/patreon/start", nil, nil)
+
+	// The artist links the account that owns their Patreon page.
+	art := e.client()
+	art.signIn("artist@example.test")
+	var a artistJSON
+	art.want(200, "POST", "/api/artist", M{"name": "The Band", "slug": "the-band", "acceptTerms": true}, &a)
+	if a.PatreonLinked || a.PatreonMinCents != nil {
+		t.Fatalf("new artist: %+v", a)
+	}
+	art.want(409, "PATCH", "/api/artist", M{"patreonMinCents": 500}, nil)
+	art.want(409, "GET", "/api/artist/patreon/tiers", nil, nil)
+	f.sub, f.patreonCampaign = "pa-artist", "camp-1"
+	f.patreonTiers = []M{
+		{"type": "tier", "id": "t-free", "attributes": M{"title": "Free", "amount_cents": 0, "published": true}},
+		{"type": "tier", "id": "t-10", "attributes": M{"title": "Fan", "amount_cents": 1000, "published": true}},
+		{"type": "tier", "id": "t-3", "attributes": M{"title": "Supporter", "amount_cents": 300, "published": true}},
+		{"type": "tier", "id": "t-old", "attributes": M{"title": "Old", "amount_cents": 2000, "published": false}},
+	}
+	if loc := f.finish(art, "patreon", f.begin(art, "patreon", "?link=1&next=/artist")); loc != "/artist" {
+		t.Fatalf("artist link: %q", loc)
+	}
+	var tiers struct{ Items []patreonTier }
+	art.want(200, "GET", "/api/artist/patreon/tiers", nil, &tiers)
+	if len(tiers.Items) != 2 || tiers.Items[0].Title != "Supporter" || tiers.Items[0].AmountCents != 300 || tiers.Items[1].ID != "t-10" {
+		t.Fatalf("tiers: %+v", tiers.Items)
+	}
+	for _, bad := range []any{0, -5, 2000000, "500", 2.5} {
+		art.want(422, "PATCH", "/api/artist", M{"patreonMinCents": bad}, nil)
+	}
+	art.want(200, "PATCH", "/api/artist", M{"patreonMinCents": 500}, &a)
+	if !a.PatreonLinked || a.PatreonMinCents == nil || *a.PatreonMinCents != 500 {
+		t.Fatalf("access on: %+v", a)
+	}
+	if e.count(`SELECT count(*) FROM artists WHERE id = $1 AND patreon_campaign_id = 'camp-1'`, a.ID) != 1 {
+		t.Fatal("page not recorded")
+	}
+
+	// Another artist whose Patreon account has no page.
+	art2 := e.client()
+	art2.signIn("other@example.test")
+	art2.want(200, "POST", "/api/artist", M{"name": "Other", "slug": "other-band", "acceptTerms": true}, nil)
+	f.sub, f.patreonCampaign = "pa-other", ""
+	f.finish(art2, "patreon", f.begin(art2, "patreon", "?link=1"))
+	art2.want(409, "GET", "/api/artist/patreon/tiers", nil, nil)
+	art2.want(409, "PATCH", "/api/artist", M{"patreonMinCents": 1}, nil)
+
+	// A patron links their account.
+	fan := e.client()
+	fanID := fan.signIn("fan@example.test").User.ID
+	f.sub = "pa-fan"
+	f.patreonMembers = []M{
+		{"campaign": "camp-1", "status": "active_patron", "cents": 500, "trial": false},
+		{"campaign": "camp-elsewhere", "status": "active_patron", "cents": 300, "trial": false},
+	}
+	if loc := f.finish(fan, "patreon", f.begin(fan, "patreon", "?link=1&next=/account")); loc != "/account" {
+		t.Fatalf("fan link: %q", loc)
+	}
+	if u := fan.me(); u.Patreon == nil || !u.Patreon.CanCheckMemberships || u.Twitch != nil {
+		t.Fatalf("me after linking: %+v %+v", u.Patreon, u.Twitch)
+	}
+	if cents, err := e.m.PatronCents(ctx, fanID, a.ID, "camp-1"); err != nil || cents != 500 {
+		t.Fatalf("cents %d, %v", cents, err)
+	}
+	var ms patreonMembershipsJSON
+	fan.want(200, "POST", "/api/me/patreon/memberships/refresh", nil, &ms)
+	if len(ms.Items) != 1 || ms.Items[0].Artist.Slug != "the-band" || ms.Items[0].AmountCents != 500 || ms.CheckedAt == nil {
+		t.Fatalf("memberships: %+v", ms)
+	}
+
+	// Declined payments and free trials do not count; "none" is asked again after five minutes.
+	for _, c := range []struct {
+		status string
+		trial  bool
+		want   int
+	}{{"declined_patron", false, 0}, {"active_patron", true, 0}, {"former_patron", false, 0}, {"active_patron", false, 500}} {
+		f.mu.Lock()
+		f.patreonMembers[0]["status"], f.patreonMembers[0]["trial"] = c.status, c.trial
+		f.mu.Unlock()
+		now = now.Add(2 * time.Hour) // past every stored answer; the token also needs a refresh
+		if cents, err := e.m.PatronCents(ctx, fanID, a.ID, "camp-1"); err != nil || cents != c.want {
+			t.Fatalf("%s trial %v: %d, %v", c.status, c.trial, cents, err)
+		}
+	}
+	// Each refresh used the newest single-use refresh token.
+	if f.refreshHits < 4 {
+		t.Fatalf("refreshes: %d", f.refreshHits)
+	}
+
+	// Removing Patreon is always allowed, but it never counts as a way in.
+	solo := e.client()
+	soloMe := solo.signIn("solo@example.test")
+	f.sub = "pa-solo"
+	f.finish(solo, "patreon", f.begin(solo, "patreon", "?link=1"))
+	solo.want(409, "DELETE", "/api/me/identities/email", nil, nil)
+	solo.want(204, "DELETE", "/api/me/identities/patreon", nil, nil)
+	if e.count(`SELECT count(*) FROM provider_tokens WHERE user_id = $1`, soloMe.User.ID) != 0 {
+		t.Fatal("patreon tokens kept after unlinking")
+	}
+
+	// Unlinking forgets the fan's answers; for the artist it turns access off.
+	if e.count(`SELECT count(*) FROM patreon_memberships WHERE user_id = $1`, fanID) == 0 {
+		t.Fatal("expected stored answers before unlinking")
+	}
+	fan.want(204, "DELETE", "/api/me/identities/patreon", nil, nil)
+	if e.count(`SELECT count(*) FROM patreon_memberships WHERE user_id = $1`, fanID)+
+		e.count(`SELECT count(*) FROM provider_tokens WHERE user_id = $1`, fanID) != 0 {
+		t.Fatal("patreon data kept after unlinking")
+	}
+	art.want(204, "DELETE", "/api/me/identities/patreon", nil, nil)
+	art.want(200, "GET", "/api/artist", nil, &a)
+	if a.PatreonLinked || a.PatreonMinCents != nil {
+		t.Fatalf("artist after unlinking: %+v", a)
 	}
 }

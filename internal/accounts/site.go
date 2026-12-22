@@ -27,6 +27,7 @@ type siteJSON struct {
 	TermsVersion         string   `json:"termsVersion"`
 	SignInMethods        []string `json:"signInMethods"`
 	LyricsAutoSync       bool     `json:"lyricsAutoSync"`
+	Patreon              bool     `json:"patreon"` // accounts may link Patreon for patron access
 	MinimumAge           int      `json:"minimumAge"`
 	MembershipPriceCents *int64   `json:"membershipPriceCents"`
 	Currency             string   `json:"currency"`
@@ -56,6 +57,7 @@ func (m *Module) getSite(w http.ResponseWriter, r *http.Request) error {
 		MediaBaseURL:    c.MediaBaseURL,
 		TermsVersion:    c.TermsVersion,
 		SignInMethods:   c.SignInMethods(),
+		Patreon:         c.PatreonEnabled(),
 		LyricsAutoSync:  c.LyricsAutoSyncEnabled(),
 		MinimumAge:      MinimumAge,
 	}

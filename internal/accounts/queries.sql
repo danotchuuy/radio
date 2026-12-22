@@ -26,9 +26,14 @@ SELECT u.id, u.email, u.display_name, u.is_admin,
        m.cancel_at_period_end,
        EXISTS (SELECT 1 FROM sign_in_identities i
                WHERE i.user_id = u.id AND i.provider = 'twitch')::boolean AS twitch_linked,
-       EXISTS (SELECT 1 FROM twitch_tokens tt
-               WHERE tt.user_id = u.id
-                 AND tt.scopes @> ARRAY['user:read:subscriptions']::text[])::boolean AS twitch_can_check
+       EXISTS (SELECT 1 FROM provider_tokens tt
+               WHERE tt.user_id = u.id AND tt.provider = 'twitch'
+                 AND tt.scopes @> ARRAY['user:read:subscriptions']::text[])::boolean AS twitch_can_check,
+       EXISTS (SELECT 1 FROM sign_in_identities i
+               WHERE i.user_id = u.id AND i.provider = 'patreon')::boolean AS patreon_linked,
+       EXISTS (SELECT 1 FROM provider_tokens pt
+               WHERE pt.user_id = u.id AND pt.provider = 'patreon'
+                 AND pt.scopes @> ARRAY['identity.memberships']::text[])::boolean AS patreon_can_check
 FROM users u
 LEFT JOIN artists a ON a.user_id = u.id
 LEFT JOIN memberships m ON m.user_id = u.id
@@ -195,6 +200,9 @@ LIMIT sqlc.arg('max_rows');
 -- name: GetTwitchIdentity :one
 SELECT provider_user_id FROM sign_in_identities WHERE user_id = $1 AND provider = 'twitch';
 
+-- name: GetProviderIdentity :one
+SELECT provider_user_id FROM sign_in_identities WHERE user_id = $1 AND provider = $2;
+
 -- name: SetArtistTwitchAccess :one
 UPDATE artists
 SET twitch_broadcaster_id = sqlc.narg('broadcaster_id'),
@@ -206,21 +214,21 @@ RETURNING *;
 UPDATE artists SET twitch_broadcaster_id = NULL, twitch_default_tier = NULL
 WHERE user_id = $1 AND twitch_broadcaster_id IS NOT NULL;
 
--- name: UpsertTwitchTokens :exec
-INSERT INTO twitch_tokens (user_id, access_token, refresh_token, scopes, expires_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, now())
-ON CONFLICT (user_id) DO UPDATE
+-- name: UpsertProviderTokens :exec
+INSERT INTO provider_tokens (user_id, provider, access_token, refresh_token, scopes, expires_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, now())
+ON CONFLICT (user_id, provider) DO UPDATE
 SET access_token = EXCLUDED.access_token, refresh_token = EXCLUDED.refresh_token,
     scopes = EXCLUDED.scopes, expires_at = EXCLUDED.expires_at, updated_at = now();
 
--- name: GetTwitchTokens :one
-SELECT * FROM twitch_tokens WHERE user_id = $1;
+-- name: GetProviderTokens :one
+SELECT * FROM provider_tokens WHERE user_id = $1 AND provider = $2;
 
--- name: LockTwitchTokens :one
-SELECT * FROM twitch_tokens WHERE user_id = $1 FOR UPDATE;
+-- name: LockProviderTokens :one
+SELECT * FROM provider_tokens WHERE user_id = $1 AND provider = $2 FOR UPDATE;
 
--- name: DeleteTwitchTokens :exec
-DELETE FROM twitch_tokens WHERE user_id = $1;
+-- name: DeleteProviderTokens :exec
+DELETE FROM provider_tokens WHERE user_id = $1 AND provider = $2;
 
 -- name: DeleteTwitchSubscriptions :exec
 DELETE FROM twitch_subscriptions WHERE user_id = $1;
@@ -268,3 +276,59 @@ UPDATE users SET twitch_checked_at = sqlc.arg('checked_at')::timestamptz WHERE i
 UPDATE users SET twitch_checked_at = sqlc.arg('now')::timestamptz
 WHERE id = sqlc.arg('id')
   AND (twitch_checked_at IS NULL OR twitch_checked_at < sqlc.arg('not_before')::timestamptz);
+
+-- Patreon supporter access ---------------------------------------------------
+
+-- name: SetArtistPatreonAccess :one
+UPDATE artists
+SET patreon_campaign_id = sqlc.narg('campaign_id'),
+    patreon_min_cents   = sqlc.narg('min_cents')
+WHERE id = sqlc.arg('id')
+RETURNING *;
+
+-- name: ClearArtistPatreonAccess :exec
+UPDATE artists SET patreon_campaign_id = NULL, patreon_min_cents = NULL
+WHERE user_id = $1 AND patreon_campaign_id IS NOT NULL;
+
+-- name: DeletePatreonMemberships :exec
+DELETE FROM patreon_memberships WHERE user_id = $1;
+
+-- name: GetPatreonMembership :one
+SELECT campaign_id, amount_cents, checked_at FROM patreon_memberships
+WHERE user_id = $1 AND artist_id = $2;
+
+-- name: UpsertPatreonMembership :exec
+INSERT INTO patreon_memberships (user_id, artist_id, campaign_id, amount_cents, checked_at)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (user_id, artist_id) DO UPDATE
+SET campaign_id = EXCLUDED.campaign_id, amount_cents = EXCLUDED.amount_cents, checked_at = EXCLUDED.checked_at;
+
+-- Artists with patron access whose Patreon page is one of ids.
+-- name: ListPatreonArtistsByCampaign :many
+SELECT id, patreon_campaign_id::text AS campaign_id FROM artists
+WHERE patreon_campaign_id = ANY(sqlc.arg('ids')::text[]) AND suspended_at IS NULL;
+
+-- After a whole check: the listener supports none of the other artists.
+-- name: ZeroOtherPatreonMemberships :exec
+UPDATE patreon_memberships
+SET amount_cents = 0, checked_at = sqlc.arg('checked_at')::timestamptz
+WHERE user_id = sqlc.arg('user_id') AND NOT (artist_id = ANY(sqlc.arg('keep')::uuid[]));
+
+-- name: ListPatreonSupportedArtists :many
+SELECT a.id, a.slug, a.name, a.image_key, s.amount_cents
+FROM patreon_memberships s
+JOIN artists a ON a.id = s.artist_id
+WHERE s.user_id = $1 AND s.amount_cents > 0
+  AND a.patreon_campaign_id = s.campaign_id AND a.suspended_at IS NULL
+ORDER BY lower(a.name), a.id;
+
+-- name: GetPatreonCheckedAt :one
+SELECT patreon_checked_at FROM users WHERE id = $1;
+
+-- name: SetPatreonCheckedAt :exec
+UPDATE users SET patreon_checked_at = sqlc.arg('checked_at')::timestamptz WHERE id = sqlc.arg('id');
+
+-- name: ClaimPatreonCheck :execrows
+UPDATE users SET patreon_checked_at = sqlc.arg('now')::timestamptz
+WHERE id = sqlc.arg('id')
+  AND (patreon_checked_at IS NULL OR patreon_checked_at < sqlc.arg('not_before')::timestamptz);

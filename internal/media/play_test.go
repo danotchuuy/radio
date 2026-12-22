@@ -519,11 +519,19 @@ func TestLapsedMemberHeartbeatOnOthersMusicIsRefused(t *testing.T) {
 	}
 }
 
-// fakeSubscribers answers Twitch tier checks from a map of user -> tier.
+// fakeSubscribers answers Twitch tier checks from a map of user -> tier, and
+// Patreon checks from a map of user -> cents.
 type fakeSubscribers struct {
-	tiers map[uuid.UUID]int
-	err   error
-	calls []string // broadcaster ids asked about
+	tiers  map[uuid.UUID]int
+	cents  map[uuid.UUID]int
+	err    error
+	calls  []string // broadcaster ids asked about
+	patron []string // campaign ids asked about
+}
+
+func (f *fakeSubscribers) PatronCents(_ context.Context, userID, _ uuid.UUID, campaignID string) (int, error) {
+	f.patron = append(f.patron, campaignID)
+	return f.cents[userID], f.err
 }
 
 func (f *fakeSubscribers) TwitchTier(_ context.Context, userID, _ uuid.UUID, broadcasterID string) (int, error) {
@@ -604,4 +612,63 @@ func TestTwitchSubscriberPlaysWithoutMembershipAndUncredited(t *testing.T) {
 	// With no checker wired, subscriber access is off.
 	e.m.SetSubscriberChecker(nil)
 	refused(single, "no checker")
+}
+
+func TestPatronPlaysWithoutMembershipAndUncredited(t *testing.T) {
+	e := newEnv(t)
+	subs := &fakeSubscribers{tiers: map[uuid.UUID]int{}, cents: map[uuid.UUID]int{}}
+	e.m.SetSubscriberChecker(subs)
+	artist := e.artist()
+	single := e.liveTrack(artist, 5*time.Minute)
+	rel := e.release(artist)
+	inRelease := e.liveTrack(artist, 5*time.Minute)
+	e.exec(`UPDATE tracks SET release_id = $2 WHERE id = $1`, inRelease, rel)
+	fan := web.Identity{UserID: e.user()}
+	refused := func(track uuid.UUID, why string) {
+		t.Helper()
+		if code, body := e.do(fan, "POST", "/api/play/"+track.String(), nil); code != http.StatusPaymentRequired || errCode(body) != "membership_required" {
+			t.Fatalf("%s: %d %v", why, code, body)
+		}
+	}
+
+	subs.cents[fan.UserID] = 1000
+	refused(single, "patron access off")
+	if len(subs.patron) != 0 {
+		t.Fatalf("asked Patreon with access off: %v", subs.patron)
+	}
+
+	// $5 and above.
+	e.exec(`UPDATE artists SET patreon_campaign_id = 'camp-1', patreon_min_cents = 500 WHERE id = $1`, artist.ArtistID)
+	subs.cents[fan.UserID] = 300
+	refused(single, "$3 against $5")
+	subs.cents[fan.UserID] = 500
+	sid := e.play(fan, single)
+	if subs.patron[len(subs.patron)-1] != "camp-1" {
+		t.Fatalf("asked about %v", subs.patron)
+	}
+	e.listen(fan, sid, 2*time.Minute, 10*time.Second)
+	var viaPatreon, viaTwitch bool
+	e.scan(`SELECT via_patreon, via_twitch FROM play_sessions WHERE id = $1`, []any{sid}, &viaPatreon, &viaTwitch)
+	if s := e.session(sid); s.Listened != 120 || s.Credited != 0 || !viaPatreon || viaTwitch {
+		t.Fatalf("patron play: %+v patreon %v twitch %v", s, viaPatreon, viaTwitch)
+	}
+	e.do(fan, "POST", "/api/play/sessions/"+sid+"/end", nil)
+
+	// A release's own rule: higher, members only, then the artist's again.
+	e.exec(`UPDATE releases SET patreon_min_cents = 1000 WHERE id = $1`, rel)
+	refused(inRelease, "$5 against a $10 release")
+	e.exec(`UPDATE releases SET patreon_min_cents = 0 WHERE id = $1`, rel)
+	subs.cents[fan.UserID] = 5000
+	refused(inRelease, "members-only release")
+	e.exec(`UPDATE releases SET patreon_min_cents = NULL WHERE id = $1`, rel)
+	e.do(fan, "POST", "/api/play/sessions/"+e.play(fan, inRelease)+"/end", nil)
+
+	// Twitch is tried first; either one is enough.
+	e.exec(`UPDATE artists SET twitch_broadcaster_id = 'chan-1', twitch_default_tier = 1 WHERE id = $1`, artist.ArtistID)
+	subs.tiers[fan.UserID] = 1
+	tsid := e.play(fan, single)
+	e.scan(`SELECT via_patreon, via_twitch FROM play_sessions WHERE id = $1`, []any{tsid}, &viaPatreon, &viaTwitch)
+	if !viaTwitch || viaPatreon {
+		t.Fatalf("both: patreon %v twitch %v", viaPatreon, viaTwitch)
+	}
 }

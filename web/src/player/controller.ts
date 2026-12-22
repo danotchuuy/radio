@@ -152,7 +152,9 @@ export class PlayerController {
     const ownMusic = !!user?.artistId && track.artist.id === user.artistId
     // A Twitch subscriber may play an artist's music in full; the server decides, and a 402 falls back to the preview.
     const twitch = !!user?.twitch?.canCheckSubscriptions
-    if (user?.membership?.active || ownMusic || twitch) {
+    // Likewise a patron who pledges enough on Patreon.
+    const patreon = !!user?.patreon?.canCheckMemberships
+    if (user?.membership?.active || ownMusic || twitch || patreon) {
       try {
         const grant = await this.deps.api.play(track.id, { device: 'web' })
         if (gen !== this.generation) {

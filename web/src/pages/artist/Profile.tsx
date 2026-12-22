@@ -1,8 +1,10 @@
 import { useState, type FormEvent } from 'react'
-import { api, isApiError } from '../../api/client'
+import { api, ApiError, isApiError } from '../../api/client'
 import type { ArtistLink, ArtistProfile } from '../../api/types'
+import { useMoney } from '../../app/site'
 import { ActionError, Page, QueryView, Section } from '../../app/states'
 import { useAction, useQuery } from '../../app/useQuery'
+import { ANY_PATRON, dollarsOf, parseDollars, pledgeTiers, tierAt, tierLabel } from '../../lib/patreon'
 import { Button, Checkbox, Dialog, Link, Notice, Progress, Select, TextArea, TextField, useToast } from '../../ui'
 import { ArtistNav, contentTypeOf, IMAGE_ACCEPT, TWITCH_TIERS, tierOf, type TierValue, useUpload } from './common'
 import { PictureEditor } from './PictureEditor'
@@ -135,6 +137,104 @@ function TwitchAccess({ profile, onSaved }: { profile: ArtistProfile; onSaved: (
   )
 }
 
+/** The patron rule as a Select value: any paying patron, a tier by id, or a typed minimum. */
+type PatronChoice = 'any' | 'amount' | `tier:${string}`
+
+function PatreonAccess({ profile, onSaved }: { profile: ArtistProfile; onSaved: (p: ArtistProfile) => void }) {
+  const toast = useToast()
+  const money = useMoney()
+  const tiersQ = useQuery(`patreon-tiers:${profile.patreonLinked ? profile.id : ''}`, (signal) =>
+    profile.patreonLinked ? api.patreonTiers(signal) : Promise.resolve({ items: [] }),
+  )
+  const tiers = pledgeTiers(tiersQ.data?.items ?? [])
+  const saved = profile.patreonMinCents
+  const [on, setOn] = useState(saved !== null)
+  // Until the artist picks, the choice follows the saved rule: a tier at exactly that amount, else the amount itself.
+  const [picked, setPicked] = useState<PatronChoice | null>(null)
+  const [amount, setAmount] = useState(saved !== null && saved > ANY_PATRON ? dollarsOf(saved) : '')
+  const [tried, setTried] = useState(false)
+  const savedTier = saved !== null && saved > ANY_PATRON ? tierAt(tiers, saved) : undefined
+  const choice: PatronChoice = picked ?? (saved === null || saved <= ANY_PATRON ? 'any' : savedTier ? `tier:${savedTier.id}` : 'amount')
+  const chosenTier = choice.startsWith('tier:') ? tiers.find((t) => `tier:${t.id}` === choice) : undefined
+  const typed = parseDollars(amount)
+  const target = !on ? null : choice === 'any' ? ANY_PATRON : chosenTier ? chosenTier.amountCents : typed
+  const invalid = on && target === null
+  const changed = invalid || target !== saved
+  const save = useAction(async () => {
+    const p = await api.updateArtist({ patreonMinCents: target })
+    onSaved(p)
+    toast(p.patreonMinCents === null ? 'Patron access is off' : 'Patron access is on')
+  })
+  const options: { value: PatronChoice; label: string }[] = [
+    { value: 'any', label: 'Any paying patron' },
+    ...tiers.map((t) => ({ value: `tier:${t.id}` as PatronChoice, label: tierLabel(t, money) })),
+    { value: 'amount', label: 'A minimum pledge' },
+  ]
+  const retry = <Button label="Try again" size="sm" loading={tiersQ.loading} onClick={tiersQ.reload} />
+  const tiersProblem = !tiersQ.error ? null : isApiError(tiersQ.error, 'conflict') ? (
+    <Notice tone="warning" title="No Patreon creator page found" action={retry}>
+      The Patreon account linked to your account has no creator page we can read, so there are no tiers to choose from. Patron access needs a creator page: check
+      that you linked the Patreon account that owns yours.
+    </Notice>
+  ) : (
+    <Notice tone="warning" title={tiersQ.error instanceof ApiError && tiersQ.error.status === 502 ? 'Patreon cannot be reached right now' : 'Your Patreon tiers could not be loaded'} action={retry}>
+      You can still let in any paying patron, or type a minimum pledge.
+    </Notice>
+  )
+  return (
+    <Section title="Patreon supporters">
+      <p className="muted" style={{ margin: 0 }}>
+        People who support you on Patreon can play your music in full without a membership. These plays are not paid from memberships: Patreon pays you for the
+        pledge.
+      </p>
+      {!profile.patreonLinked ? (
+        <Notice tone="info" title="Link your Patreon account first">
+          Link Patreon on your <Link to="/account">Account page</Link>. The creator page of the Patreon account linked there is the one we check.
+        </Notice>
+      ) : (
+        <form
+          className="form"
+          noValidate
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault()
+            setTried(true)
+            if (!invalid) void save.run()
+          }}
+        >
+          <Checkbox label="Let my patrons play my music" checked={on} onChange={setOn} />
+          {on ? (
+            <>
+              {tiersProblem}
+              <Select<PatronChoice> label="Which patrons" value={choice} onChange={setPicked} options={options} width={320} />
+              {choice === 'amount' ? (
+                <TextField
+                  label="Minimum pledge in dollars"
+                  name="patreonMin"
+                  value={amount}
+                  onChange={setAmount}
+                  placeholder="5.00"
+                  error={tried && invalid ? 'Enter an amount such as 5 or 4.50.' : null}
+                  description="Patrons who pay at least this much a month can play."
+                />
+              ) : null}
+              <p className="muted" style={{ margin: 0 }}>
+                A tier is saved as its amount, so the rule keeps working if you rename or delete the tier on Patreon. You can choose another amount for a release, or
+                keep it for members only, on the release’s page.
+              </p>
+            </>
+          ) : null}
+          <ActionError
+            error={isApiError(save.error, 'conflict') ? new Error('Patron access needs a linked Patreon account with a creator page. Check the account linked on your Account page.') : save.error}
+          />
+          <div className="row">
+            <Button label="Save Patreon settings" variant="primary" type="submit" loading={save.pending} disabled={!changed} />
+          </div>
+        </form>
+      )}
+    </Section>
+  )
+}
+
 export function ArtistProfilePage() {
   const q = useQuery('artist-profile', (signal) => api.artistProfile(signal))
   return (
@@ -147,6 +247,7 @@ export function ArtistProfilePage() {
             <ProfileForm key={profile.id} profile={profile} onSaved={(p) => q.setData(p)} />
             <ImageUpload profile={profile} onChanged={(imageUrl) => q.setData({ ...profile, imageUrl })} />
             <TwitchAccess key={`twitch:${profile.id}`} profile={profile} onSaved={(p) => q.setData(p)} />
+            <PatreonAccess key={`patreon:${profile.id}`} profile={profile} onSaved={(p) => q.setData(p)} />
           </>
         )}
       </QueryView>

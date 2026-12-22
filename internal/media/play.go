@@ -84,13 +84,17 @@ func (m *Module) handlePlay(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	viaTwitch := false
+	viaTwitch, viaPatreon := false, false
 	if !id.MemberActive && (!id.IsArtist() || track.ArtistID != id.ArtistID) {
 		// Asked before the transaction: it may wait on Twitch.
-		if !m.twitchUnlocks(r, id.UserID, track) {
+		switch {
+		case m.twitchUnlocks(r, id.UserID, track):
+			viaTwitch = true
+		case m.patreonUnlocks(r, id.UserID, track):
+			viaPatreon = true
+		default:
 			return web.ErrMembership
 		}
-		viaTwitch = true
 	}
 	now := m.now().UTC()
 
@@ -113,13 +117,14 @@ func (m *Module) handlePlay(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	sessionID, err := q.InsertPlaySession(ctx, store.InsertPlaySessionParams{
-		UserID:    id.UserID,
-		TrackID:   trackID,
-		ArtistID:  track.ArtistID,
-		Device:    req.Device,
-		IpHash:    m.ipHash(r),
-		ViaTwitch: viaTwitch,
-		Now:       now,
+		UserID:     id.UserID,
+		TrackID:    trackID,
+		ArtistID:   track.ArtistID,
+		Device:     req.Device,
+		IpHash:     m.ipHash(r),
+		ViaTwitch:  viaTwitch,
+		ViaPatreon: viaPatreon,
+		Now:        now,
 	})
 	if err != nil {
 		return err
@@ -151,6 +156,20 @@ func (m *Module) twitchUnlocks(r *http.Request, userID uuid.UUID, track store.Ge
 		return false
 	}
 	return tier >= int(track.TwitchTier)
+}
+
+// patreonUnlocks reports whether the listener's active Patreon pledge to the
+// artist meets the amount that unlocks the track. Any failure means no.
+func (m *Module) patreonUnlocks(r *http.Request, userID uuid.UUID, track store.GetPlayableTrackRow) bool {
+	if m.subscribers == nil || track.PatreonMinCents <= 0 || track.PatreonCampaignID == nil {
+		return false
+	}
+	cents, err := m.subscribers.PatronCents(r.Context(), userID, track.ArtistID, *track.PatreonCampaignID)
+	if err != nil {
+		m.d.Log.WarnContext(r.Context(), "media: patreon membership check failed", "err", err)
+		return false
+	}
+	return cents >= int(track.PatreonMinCents)
 }
 
 // POST /api/play/sessions/{id}/heartbeat
@@ -230,7 +249,7 @@ func (m *Module) recordListening(ctx context.Context, who web.Identity, sessionI
 		// Someone else's session: answer as if it does not exist.
 		return res, web.ErrNotFound
 	}
-	if !who.MemberActive && !s.OwnMusic && !s.ViaTwitch {
+	if !who.MemberActive && !s.OwnMusic && !s.ViaTwitch && !s.ViaPatreon {
 		// The membership lapsed while the track played. (A Twitch session
 		// keeps the access it was given until the track ends.)
 		return res, web.ErrMembership
@@ -330,12 +349,13 @@ func accrue(seconds int, started, last, now time.Time, durationMs int) (int, tim
 
 // credited is how much of a session's listening counts toward payouts:
 // nothing for an artist listening to their own music; nothing for a listener
-// let in by a Twitch subscription (Twitch pays the artist); nothing before 30
+// let in by a Twitch subscription or a Patreon pledge (those pay the
+// artist); nothing before 30
 // seconds; nothing for plays of the same track beyond the per-day repeat
 // limit; and no more than 24 hours per member per UTC day.
 // A session belongs to the UTC day it started on.
 func (m *Module) credited(ctx context.Context, q *store.Queries, s store.LockPlaySessionRow, seconds int) (int, error) {
-	if s.OwnMusic || s.ViaTwitch || seconds < minCreditSeconds {
+	if s.OwnMusic || s.ViaTwitch || s.ViaPatreon || seconds < minCreditSeconds {
 		return 0, nil
 	}
 	dayStart := s.StartedAt.UTC().Truncate(24 * time.Hour)

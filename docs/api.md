@@ -40,7 +40,10 @@ address creates the account.
 | `DELETE /api/me/sessions/{id}` | user | → 204 |
 | `POST /api/artist` | user | `{name,slug,acceptTerms:true}` → `ArtistProfile` (creates the artist role) |
 | `GET /api/artist` | artist | → `ArtistProfile` |
-| `PATCH /api/artist` | artist | `{name?,bio?,links?,twitchTier?}` → `ArtistProfile`; 409 when `twitchTier` is set with no Twitch account linked |
+| `PATCH /api/artist` | artist | `{name?,bio?,links?,twitchTier?,patreonMinCents?}` → `ArtistProfile`; 409 when `twitchTier` is set with no Twitch account linked, or `patreonMinCents` with no Patreon creator page linked |
+| `GET /api/me/patreon/memberships` | user | → `PatreonMemberships` (as last checked) |
+| `POST /api/me/patreon/memberships/refresh` | user | → `PatreonMemberships`, checked again now (at most once a minute); 409 without Patreon permission |
+| `GET /api/artist/patreon/tiers` | artist | → `{items: PatreonTier[]}` from the artist's Patreon page; 409 when Patreon is not linked or has no creator page; 502 when Patreon cannot be reached |
 | `GET /api/me/twitch/subscriptions` | user | → `TwitchSubscriptions` (as last checked) |
 | `POST /api/me/twitch/subscriptions/refresh` | user | → `TwitchSubscriptions`, checked again now (at most once a minute; sooner returns the last check); 409 without Twitch permission |
 | `GET /api/admin/audit` | admin | list of `AuditEntry` |
@@ -81,6 +84,19 @@ existing account.
 Twitch never creates or matches an account: it signs in only to an account it was linked to,
 otherwise the callback redirects to `/auth/error?code=not_linked`.
 
+Patrons: Patreon is linked from the account page (`start?link=1`, which asks for `identity`,
+`identity.memberships` and `campaigns`). It is never a way to sign in: `start` without `link=1`
+is 404, `Site.signInMethods` never lists it, and removing it is always allowed. Its tokens are
+kept encrypted like Twitch's. An artist whose linked Patreon account has a creator page turns
+access on with `PATCH /api/artist {patreonMinCents}`: 1 lets in any paying patron, a larger
+amount is the lowest pledge in cents (the front end offers the page's tiers, from
+`GET /api/artist/patreon/tiers`, as amounts). `null` turns it off, and so does unlinking Patreon.
+A release can override it: `patreonMinCents` 0 for members only, or an amount; `null` uses the
+artist's rule. Only active patrons count (`patron_status` `active_patron`, not a free trial), at
+the amount their current payment covers: a declined payment loses access. One call to Patreon
+returns all of a listener's memberships; it is made after linking, on refresh, and at play time
+when the last answer is over an hour old (five minutes when it was "no").
+
 Twitch subscriber access: linking or signing in with Twitch asks for `user:read:subscriptions` and
 `user:read:follows`, and keeps the Twitch tokens (encrypted) so the site can ask Twitch whether the
 listener subscribes to an artist's channel. `Me.user.twitch.canCheckSubscriptions` is false for an
@@ -98,20 +114,27 @@ type Site = { name: string; tagline: string; baseUrl: string; supportEmail: stri
   copyrightEmail: string; legalEntityName: string; accentColor: string;
   logoUrl: string; iconUrl: string; mediaBaseUrl: string; termsVersion: string;
   signInMethods: ('email'|'google'|'discord'|'twitch')[]; minimumAge: number;
+  patreon: boolean;           // Patreon is configured: accounts may link it for patron access
   lyricsAutoSync: boolean;    // LYRICS_SYNC_MODEL is set: artists may sync lyrics automatically
   membershipPriceCents: number | null; currency: string }
 type Me = { user: null | { id: string; email: string; displayName: string; isAdmin: boolean;
   artistId: string | null; membership: Membership | null; freshUntil: string | null;
-  twitch: null | { canCheckSubscriptions: boolean } } }  // null: no Twitch account linked
+  twitch: null | { canCheckSubscriptions: boolean };  // null: no Twitch account linked
+  patreon: null | { canCheckMemberships: boolean } } }  // null: no Patreon account linked
 type Membership = { status: 'incomplete'|'active'|'past_due'|'canceled'; active: boolean;
   currentPeriodEnd: string | null; cancelAtPeriodEnd: boolean }
-type Identity = { provider: 'email'|'google'|'discord'|'twitch'; linkedAt: string }
+type Identity = { provider: 'email'|'google'|'discord'|'twitch'|'patreon'; linkedAt: string }
 type Session = { id: string; device: string; createdAt: string; lastUsedAt: string; current: boolean }
 type ArtistProfile = { id: string; slug: string; name: string; bio: string;
   links: {label: string; url: string}[]; imageUrl: string | null; termsAcceptedAt: string | null;
   stripeConnected: boolean; payoutsEnabled: boolean; payoutsPaused: boolean;
   twitchLinked: boolean;          // the account has a Twitch account linked
-  twitchTier: 1 | 2 | 3 | null }  // lowest tier that unlocks the music; null: subscriber access off
+  twitchTier: 1 | 2 | 3 | null;   // lowest tier that unlocks the music; null: subscriber access off
+  patreonLinked: boolean;         // the account has a Patreon account linked
+  patreonMinCents: number | null } // lowest pledge that unlocks the music (1: any paying patron); null: off
+type PatreonTier = { id: string; title: string; amountCents: number }
+type PatreonMemberships = { items: { artist: ArtistCard; amountCents: number }[];
+  checkedAt: string | null }  // artists with patron access whose page the listener actively supports
 type TwitchSubscriptions = { items: { artist: ArtistCard; tier: 1 | 2 | 3 }[];
   checkedAt: string | null }  // the latest check, null before the first
 type AuditEntry = { id: number; actor: string; actorUserId: string | null; action: string;
@@ -129,8 +152,8 @@ type AuditEntry = { id: number; actor: string; actorUserId: string | null; actio
 | `GET /api/tracks/{id}/lyrics` | public | → `Lyrics`; 404 `not_found` when the track has none or the public cannot see it |
 | `GET /api/browse/recent` | public | list of `Release` |
 | `GET /api/artist/releases` | artist | list of `Release` (own, including non-live tracks) |
-| `POST /api/artist/releases` | artist | `{title,kind,releaseDate?,twitchTier?}` → `Release` |
-| `PATCH /api/artist/releases/{id}` | artist | `{title?,kind?,releaseDate?,twitchTier?}` → `Release` |
+| `POST /api/artist/releases` | artist | `{title,kind,releaseDate?,twitchTier?,patreonMinCents?}` → `Release` |
+| `PATCH /api/artist/releases/{id}` | artist | `{title?,kind?,releaseDate?,twitchTier?,patreonMinCents?}` → `Release` |
 | `DELETE /api/artist/releases/{id}` | artist, fresh | → 204 |
 | `GET /api/artist/tracks` | artist | list of `Track` (own, every status, including tracks with no release) |
 | `GET /api/artist/tracks/{id}` | artist | → `Track` (own, any status; used to poll conversion) |
@@ -144,7 +167,8 @@ type ArtistPage = ArtistCard & { bio: string; links: {label: string; url: string
   tracks: Track[] }  // tracks: live tracks that are in no release
 type Release = { id: string; artist: ArtistCard; title: string; kind: 'album'|'ep'|'single';
   artworkUrl: string | null; releaseDate: string | null; tracks: Track[];
-  twitchTier: 0 | 1 | 2 | 3 | null }  // Twitch subscriber access: 0 members only, null the artist's default
+  twitchTier: 0 | 1 | 2 | 3 | null;  // Twitch subscriber access: 0 members only, null the artist's default
+  patreonMinCents: number | null }   // patron access: 0 members only, null the artist's rule
 type Track = { id: string; artist: ArtistCard; releaseId: string | null; title: string; position: number;
   durationMs: number; credits: {role: string; name: string}[];
   status: 'pending_upload'|'processing'|'live'|'failed'|'taken_down';
@@ -201,7 +225,7 @@ is kept for the ledger and hidden from every route.
 | `DELETE /api/artist/tracks/{id}/artwork` | artist | → `Track`, showing its release's artwork again |
 | `POST /api/artist/image` | artist | `{contentType,sizeBytes}` → upload link as above, plus `key` |
 | `POST /api/artist/image/complete` | artist | `{key}` → `{imageUrl}` |
-| `POST /api/play/{trackId}` | member, the track's artist, or a Twitch subscriber at the release's tier | `{device?}` → `PlayGrant` (402 for anyone else) |
+| `POST /api/play/{trackId}` | member, the track's artist, a Twitch subscriber at the release's tier, or a patron pledging enough | `{device?}` → `PlayGrant` (402 for anyone else) |
 | `POST /api/play/sessions/{id}/heartbeat` | as for play | `{positionMs,segment}` → `{token?,expiresAt?}` (new token when near expiry) |
 | `POST /api/play/sessions/{id}/end` | as for play | → 204 |
 
@@ -215,7 +239,8 @@ or not the artist is also a member, so they never move money between artists.
 Twitch subscribers: a listener with no active membership may play an artist's track when their
 Twitch subscription to the artist's channel meets the tier for that track's release. Those
 sessions credit nothing either: the artist is paid by Twitch. A listener who is a member plays
-as a member, and is paid out as usual.
+as a member, and is paid out as usual. Patrons are the same: a listener with no membership whose
+active Patreon pledge to the artist meets the release's amount may play, and credits nothing.
 Uploads: the PUT must send every header in `headers` and a body of exactly `sizeBytes`; the link lasts
 15 minutes. Upload routes answer 503 when storage is not configured, 404 for a withdrawn track and
 409 for a taken-down one.
@@ -273,6 +298,7 @@ type ArtistDashboard = { month: string; closed: boolean; plays: number; listener
   seconds: number; earnedCents: number; heldCents: number; balanceCents: number;
   subscriberPlays: number;  // plays of 30 s or more by Twitch subscribers without a membership:
                             // not paid, and not in plays, listeners or seconds
+  patronPlays: number;      // the same for patrons let in by Patreon
   tracks: { trackId: string; title: string; plays: number; seconds: number }[];
   history: { month: string; earnedCents: number; listeners: number }[] }
 type Payout = { id: string; month: string; amountCents: number; status: 'pending'|'paid'|'failed'; paidAt: string | null }

@@ -28,6 +28,8 @@ type Artist struct {
 	CreatedAt           time.Time
 	TwitchBroadcasterID *string
 	TwitchDefaultTier   *int16
+	PatreonCampaignID   *string
+	PatreonMinCents     *int32
 }
 
 type AuditEntry struct {
@@ -41,8 +43,9 @@ type AuditEntry struct {
 	CreatedAt   time.Time
 }
 
-type TwitchToken struct {
+type ProviderToken struct {
 	UserID       uuid.UUID
+	Provider     string
 	AccessToken  []byte
 	RefreshToken []byte
 	Scopes       []string

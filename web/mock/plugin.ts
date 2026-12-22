@@ -10,6 +10,8 @@
 // Sign in as member@, artist@, admin@, pastdue@ or visitor@mock.test, or any other address
 // for a brand-new account. twitch@mock.test has no membership but subscribes to artists on Twitch;
 // oldtwitch@mock.test linked Twitch before subscriber access, so it is asked to link it again.
+// patron@mock.test has no membership but pledges to artists on Patreon; oldpatron@mock.test's Patreon
+// link has lost its permission to read memberships, so it is asked to link it again.
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
@@ -219,7 +221,9 @@ on('POST', '/api/auth/signup', (c) => {
   return send(202, { sentTo: email })
 })
 on('GET', '/api/auth/oauth/{provider}/start', (c, provider) => {
-  if (provider !== 'google' && provider !== 'discord' && provider !== 'twitch') return fail(404, 'not_found', 'Not configured.')
+  // Patreon is only ever linked, never a way to sign in.
+  if (provider === 'patreon' && !c.url.searchParams.get('link')) return fail(404, 'not_found', 'Not found.')
+  if (provider !== 'google' && provider !== 'discord' && provider !== 'twitch' && provider !== 'patreon') return fail(404, 'not_found', 'Not configured.')
   const next = c.url.searchParams.get('next') || '/browse'
   const go = (to: string) => {
     c.res.statusCode = 302
@@ -232,16 +236,22 @@ on('GET', '/api/auth/oauth/{provider}/start', (c, provider) => {
     const u = userOf(c.req)
     if (!u) return go('/auth/error?code=unauthenticated')
     const already = u.identities.some((i) => i.provider === provider)
-    // Linking Twitch again grants the subscription permissions to a link made before they existed.
-    if (already && provider !== 'twitch') return go('/auth/error?code=conflict')
+    // Linking Twitch or Patreon again grants the permissions a link lacks.
+    if (already && provider !== 'twitch' && provider !== 'patreon') return go('/auth/error?code=conflict')
     if (!already) u.identities.push({ provider, linkedAt: new Date().toISOString() })
     if (provider === 'twitch') {
       u.twitchScopes = true
       u.twitchSubs ??= []
       u.twitchCheckedAt = new Date().toISOString()
     }
+    if (provider === 'patreon') {
+      u.patreonScopes = true
+      u.patreonPledges ??= []
+      u.patreonCheckedAt = new Date().toISOString()
+    }
     return go(next)
   }
+  if (provider === 'patreon') return fail(404, 'not_found', 'Not found.')
   // The mock's provider account for each service is "<provider>.person@mock.test".
   const email = `${provider}.person@mock.test`
   // Twitch signs in to the account it was linked to most recently.
@@ -298,11 +308,17 @@ on('GET', '/api/me/identities', (c) => ({ items: need(c.req).identities }))
 on('DELETE', '/api/me/identities/{provider}', (c, provider) => {
   const u = need(c.req)
   if (!u.identities.some((i) => i.provider === provider)) fail(404, 'not_found', 'Not linked.')
-  if (u.identities.length <= 1) fail(409, 'conflict', 'The last sign-in method cannot be removed.')
+  // Patreon is not a way to sign in, so it can always be removed, and it does not count towards the last one.
+  if (provider !== 'patreon' && u.identities.filter((i) => i.provider !== 'patreon').length <= 1) fail(409, 'conflict', 'The last sign-in method cannot be removed.')
   u.identities = u.identities.filter((i) => i.provider !== provider)
   if (provider === 'twitch') {
     // Unlinking Twitch drops its permissions and turns the artist's subscriber access off.
     u.twitchScopes = false
+    if (u.artistId) db.profileOf(u.artistId)
+  }
+  if (provider === 'patreon') {
+    // Likewise for Patreon and the artist's patron access.
+    u.patreonScopes = false
     if (u.artistId) db.profileOf(u.artistId)
   }
   return send(204)
@@ -328,7 +344,7 @@ on('POST', '/api/artist', (c) => {
   if (u.artistId || db.artists.some((a) => a.slug === slug)) fail(409, 'conflict', 'That page address is taken.')
   const card: T.ArtistCard = { id: randomUUID(), slug, name, imageUrl: null }
   db.artists.push(card)
-  const p: T.ArtistProfile = { ...card, bio: '', links: [], termsAcceptedAt: new Date().toISOString(), stripeConnected: false, payoutsEnabled: false, payoutsPaused: false, twitchLinked: false, twitchTier: null }
+  const p: T.ArtistProfile = { ...card, bio: '', links: [], termsAcceptedAt: new Date().toISOString(), stripeConnected: false, payoutsEnabled: false, payoutsPaused: false, twitchLinked: false, twitchTier: null, patreonLinked: false, patreonMinCents: null }
   db.profiles.set(card.id, p)
   u.artistId = card.id
   return db.profileOf(card.id)
@@ -342,11 +358,30 @@ on('PATCH', '/api/artist', (c) => {
     if (tier !== null && tier !== 1 && tier !== 2 && tier !== 3) fail(422, 'invalid', 'twitchTier must be 1, 2, 3 or null.')
     if (tier !== null && !p.twitchLinked) fail(409, 'conflict', 'Link a Twitch account first.')
   }
+  if ('patreonMinCents' in c.body) {
+    const min = c.body.patreonMinCents
+    if (min !== null && (typeof min !== 'number' || !Number.isInteger(min) || min < 1)) fail(422, 'invalid', 'patreonMinCents must be a whole number of cents, 1 or more, or null.')
+    if (min !== null && (!p.patreonLinked || !db.patreonPages.has(artistId))) fail(409, 'conflict', 'Link a Patreon account with a creator page first.')
+  }
   if (typeof c.body.name === 'string') p.name = card.name = c.body.name
   if (typeof c.body.bio === 'string') p.bio = c.body.bio
   if (Array.isArray(c.body.links)) p.links = c.body.links as T.ArtistLink[]
   if ('twitchTier' in c.body) p.twitchTier = c.body.twitchTier as T.TwitchTier | null
+  if ('patreonMinCents' in c.body) p.patreonMinCents = c.body.patreonMinCents as number | null
   return p
+})
+on('GET', '/api/artist/patreon/tiers', (c) => {
+  const { artistId } = needArtist(c.req)
+  const page = db.profileOf(artistId)?.patreonLinked ? db.patreonPages.get(artistId) : undefined
+  if (!page) fail(409, 'conflict', 'Patreon is not linked, or the linked account has no creator page.')
+  return { items: page }
+})
+on('GET', '/api/me/patreon/memberships', (c) => db.patreonMemberships(need(c.req)))
+on('POST', '/api/me/patreon/memberships/refresh', (c) => {
+  const u = need(c.req)
+  if (!u.patreonScopes || !u.identities.some((i) => i.provider === 'patreon')) fail(409, 'conflict', 'Link Patreon again to allow membership checks.')
+  u.patreonCheckedAt = new Date().toISOString()
+  return db.patreonMemberships(u)
 })
 on('GET', '/api/me/twitch/subscriptions', (c) => db.twitchSubscriptions(need(c.req)))
 on('POST', '/api/me/twitch/subscriptions/refresh', (c) => {
@@ -392,6 +427,13 @@ const releaseTier = (body: Record<string, unknown>): T.Release['twitchTier'] | u
   if (v !== null && v !== 0 && v !== 1 && v !== 2 && v !== 3) fail(422, 'invalid', 'twitchTier must be 0, 1, 2, 3 or null.')
   return v as T.Release['twitchTier']
 }
+/** A release's `patreonMinCents` from a request body: undefined when absent, null for the artist's rule. */
+const releaseMin = (body: Record<string, unknown>): number | null | undefined => {
+  if (!('patreonMinCents' in body)) return undefined
+  const v = body.patreonMinCents
+  if (v !== null && (typeof v !== 'number' || !Number.isInteger(v) || v < 0)) fail(422, 'invalid', 'patreonMinCents must be a whole number of cents or null.')
+  return v as number | null
+}
 on('GET', '/api/artist/releases', (c) => {
   const { artistId } = needArtist(c.req)
   return list(db.releases.filter((r) => r.artist.id === artistId).map((r) => db.releaseWithTracks(r, true)), c.url)
@@ -399,7 +441,7 @@ on('GET', '/api/artist/releases', (c) => {
 on('POST', '/api/artist/releases', (c) => {
   const { card } = needArtist(c.req)
   if (!String(c.body.title ?? '').trim()) fail(422, 'invalid', 'A title is required.')
-  const r: db.MockRelease = { id: randomUUID(), artist: card, title: String(c.body.title), kind: (c.body.kind as T.ReleaseKind) ?? 'album', artworkUrl: null, releaseDate: (c.body.releaseDate as string) ?? null, twitchTier: releaseTier(c.body) ?? null }
+  const r: db.MockRelease = { id: randomUUID(), artist: card, title: String(c.body.title), kind: (c.body.kind as T.ReleaseKind) ?? 'album', artworkUrl: null, releaseDate: (c.body.releaseDate as string) ?? null, twitchTier: releaseTier(c.body) ?? null, patreonMinCents: releaseMin(c.body) ?? null }
   db.releases.unshift(r)
   return db.releaseWithTracks(r, true)
 })
@@ -410,6 +452,8 @@ on('PATCH', '/api/artist/releases/{id}', (c, id) => {
   if (typeof c.body.releaseDate === 'string') r.releaseDate = c.body.releaseDate
   const tier = releaseTier(c.body)
   if (tier !== undefined) r.twitchTier = tier
+  const min = releaseMin(c.body)
+  if (min !== undefined) r.patreonMinCents = min
   return db.releaseWithTracks(r, true)
 })
 on('DELETE', '/api/artist/releases/{id}', (c, id) => {
@@ -560,10 +604,13 @@ const issue = (p: Play, ttlMs: number) => {
 on('POST', '/api/play/{id}', (c, id) => {
   const u = need(c.req)
   const t = db.tracks.find((x) => x.id === id && x.status === 'live') ?? fail(404, 'not_found', 'Track not found.')
-  // Artists may play their own music without a membership, and Twitch subscribers at the release's tier may play it.
+  // Artists may play their own music without a membership, Twitch subscribers at the release's tier may play it,
+  // and so may patrons who pledge at least the release's amount.
   const tier = db.twitchTierFor(t)
   const subscriber = !!tier && !!u.twitchScopes && u.identities.some((i) => i.provider === 'twitch') && !!u.twitchSubs?.some((s) => s.artistId === t.artist.id && s.tier >= tier)
-  if (!u.membership?.active && !(u.artistId && t.artist.id === u.artistId) && !subscriber) fail(402, 'membership_required', 'An active membership is needed to play full tracks.')
+  const min = db.patreonMinFor(t)
+  const patron = !!min && !!u.patreonScopes && u.identities.some((i) => i.provider === 'patreon') && !!u.patreonPledges?.some((s) => s.artistId === t.artist.id && s.amountCents >= min)
+  if (!u.membership?.active && !(u.artistId && t.artist.id === u.artistId) && !subscriber && !patron) fail(402, 'membership_required', 'An active membership is needed to play full tracks.')
   const open = [...plays.values()].filter((p) => p.userId === u.id && !p.ended)
   if (open.length >= 2) fail(429, 'rate_limited', 'Too many simultaneous play sessions.')
   const p: Play = { id: randomUUID(), userId: u.id, trackId: t.id, tokens: new Map(), beats: 0, ended: false }
@@ -706,7 +753,7 @@ async function mockPages(c: Ctx, path: string): Promise<boolean> {
   }
   if (path === '/api/_mock/outbox') {
     const items = outbox.map((m) => `<li>${m.at.slice(11, 19)} to <code>${m.to}</code> (${m.purpose})${m.used ? ' <em>used</em>' : ''}<br><a href="/auth/link?token=${m.token}">/auth/link?token=${m.token}</a></li>`).join('')
-    return html(page('Mock mailbox', `<p>Every “email” the mock back end has sent, newest first.</p><ul>${items || '<li>Nothing yet.</li>'}</ul><p>Accounts: <code>member@mock.test</code>, <code>artist@mock.test</code>, <code>admin@mock.test</code>, <code>pastdue@mock.test</code>, <code>visitor@mock.test</code>, <code>twitch@mock.test</code>, <code>oldtwitch@mock.test</code>, or any new address.</p>`))
+    return html(page('Mock mailbox', `<p>Every “email” the mock back end has sent, newest first.</p><ul>${items || '<li>Nothing yet.</li>'}</ul><p>Accounts: <code>member@mock.test</code>, <code>artist@mock.test</code>, <code>admin@mock.test</code>, <code>pastdue@mock.test</code>, <code>visitor@mock.test</code>, <code>twitch@mock.test</code>, <code>oldtwitch@mock.test</code>, <code>patron@mock.test</code>, <code>oldpatron@mock.test</code>, or any new address.</p>`))
   }
   if (path === '/api/_mock/outbox.json') {
     res.setHeader('Content-Type', 'application/json')

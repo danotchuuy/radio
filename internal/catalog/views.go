@@ -42,6 +42,9 @@ type Release struct {
 	// Twitch subscriber access: 0 members only, 1-3 the lowest tier, nil
 	// the artist's default.
 	TwitchTier *int16 `json:"twitchTier"`
+	// Patron access: 0 members only, else the lowest pledge in cents; nil
+	// the artist's rule.
+	PatreonMinCents *int32 `json:"patreonMinCents"`
 }
 
 type Credit struct {

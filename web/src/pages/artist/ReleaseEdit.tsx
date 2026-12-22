@@ -1,9 +1,11 @@
 import { useState, type FormEvent } from 'react'
 import { useNavigate, useParams } from 'react-router'
 import { api } from '../../api/client'
-import type { Release, ReleaseKind, TwitchTier } from '../../api/types'
+import type { PatreonTier, Release, ReleaseKind, TwitchTier } from '../../api/types'
+import { useMoney } from '../../app/site'
 import { ActionError, ErrorView, Loading, Page, Section } from '../../app/states'
 import { useAction, useQuery } from '../../app/useQuery'
+import { ANY_PATRON, describePatreonMin, pledgeTiers, tierAt, tierLabel } from '../../lib/patreon'
 import { Button, ConfirmDialog, Dialog, EmptyState, Link, Notice, Progress, Select, useToast } from '../../ui'
 import { ArtistNav, contentTypeOf, IMAGE_ACCEPT, useUpload } from './common'
 import { PictureEditor, type PreviewSpec } from './PictureEditor'
@@ -21,17 +23,51 @@ const tierChoices = (artistTier: TwitchTier): { value: ReleaseTier; label: strin
   { value: '0', label: 'Members only' },
 ]
 
-/** `artistTier`: the artist's default Twitch tier; null when subscriber access is off, which hides the choice. */
-function Details({ release, artistTier, onSaved }: { release: Release; artistTier: TwitchTier | null; onSaved: (r: Release) => void }) {
+/** The release's patron access as a Select value: the artist's rule, members only (`0`), or an amount in cents. */
+type ReleasePatron = 'default' | `${number}`
+const releasePatronOf = (r: Release): ReleasePatron => (r.patreonMinCents === null || r.patreonMinCents === undefined ? 'default' : `${r.patreonMinCents}`)
+function patronChoices(artistMin: number, tiers: PatreonTier[], current: ReleasePatron, money: (cents: number) => string): { value: ReleasePatron; label: string }[] {
+  const choices: { value: ReleasePatron; label: string }[] = [
+    { value: 'default', label: `Artist default (${describePatreonMin(artistMin, tiers, money)})` },
+    { value: `${ANY_PATRON}`, label: 'Any paying patron' },
+    ...pledgeTiers(tiers)
+      .filter((t) => t.amountCents > ANY_PATRON)
+      .map((t) => ({ value: `${t.amountCents}` as ReleasePatron, label: tierLabel(t, money) })),
+  ]
+  // An amount that matches no tier (renamed, deleted, or tiers not loaded) stays on offer as it is.
+  const cents = Number(current)
+  if (current !== 'default' && cents > ANY_PATRON && !tierAt(tiers, cents)) choices.push({ value: current, label: describePatreonMin(cents, tiers, money) })
+  choices.push({ value: '0', label: 'Members only' })
+  return choices
+}
+
+/**
+ * `artistTier`: the artist's default Twitch tier; null when subscriber access is off, which hides the choice.
+ * `patreon`: the artist's patron rule and Patreon tiers; `minCents` null when patron access is off, which hides the choice.
+ */
+function Details({
+  release,
+  artistTier,
+  patreon,
+  onSaved,
+}: {
+  release: Release
+  artistTier: TwitchTier | null
+  patreon: { minCents: number | null; tiers: PatreonTier[] }
+  onSaved: (r: Release) => void
+}) {
   const toast = useToast()
+  const money = useMoney()
   const [title, setTitle] = useState(release.title)
   const [kind, setKind] = useState<ReleaseKind>(release.kind)
   const [date, setDate] = useState(release.releaseDate?.slice(0, 10) ?? '')
   const [tier, setTier] = useState<ReleaseTier>(releaseTierOf(release))
+  const [patron, setPatron] = useState<ReleasePatron>(releasePatronOf(release))
   const [tried, setTried] = useState(false)
   const save = useAction(async () => {
     const twitchTier = artistTier === null ? undefined : tier === 'default' ? null : (Number(tier) as Release['twitchTier'])
-    onSaved(await api.updateRelease(release.id, { title: title.trim(), kind, releaseDate: date || undefined, twitchTier }))
+    const patreonMinCents = patreon.minCents === null ? undefined : patron === 'default' ? null : Number(patron)
+    onSaved(await api.updateRelease(release.id, { title: title.trim(), kind, releaseDate: date || undefined, twitchTier, patreonMinCents }))
     toast('Release saved')
   })
   return (
@@ -50,6 +86,12 @@ function Details({ release, artistTier, onSaved }: { release: Release; artistTie
           <div className="stack tight">
             <Select<ReleaseTier> label="Twitch subscribers" value={tier} onChange={setTier} options={tierChoices(artistTier)} width={260} />
             <p className="muted" style={{ margin: 0, fontSize: 14 }}>Which of your Twitch subscribers can play this release in full without a membership.</p>
+          </div>
+        ) : null}
+        {patreon.minCents !== null ? (
+          <div className="stack tight">
+            <Select<ReleasePatron> label="Patreon supporters" value={patron} onChange={setPatron} options={patronChoices(patreon.minCents, patreon.tiers, patron, money)} width={320} />
+            <p className="muted" style={{ margin: 0, fontSize: 14 }}>Which of your patrons can play this release in full without a membership.</p>
           </div>
         ) : null}
         <ActionError error={save.error} />
@@ -149,6 +191,9 @@ export function ReleaseEdit() {
   const q = useQuery('my-releases', (signal) => api.myReleases({ limit: 100 }, signal))
   // For the artist's default Twitch tier. Until it loads, or if it fails, the Twitch choice stays hidden.
   const profile = useQuery('artist-profile', (signal) => api.artistProfile(signal))
+  // For naming tiers in the patron choice. If they cannot be loaded, the choice offers the default, any paying patron and members only.
+  const patreonOn = profile.data?.patreonMinCents !== null && profile.data?.patreonMinCents !== undefined
+  const tiers = useQuery(`patreon-tiers:${patreonOn ? profile.data!.id : ''}`, (signal) => (patreonOn ? api.patreonTiers(signal) : Promise.resolve({ items: [] })))
   if (q.data === undefined) return q.error ? <ErrorView error={q.error} retry={q.reload} /> : <Loading />
   const release = q.data.items.find((r) => r.id === id)
   if (!release) {
@@ -166,7 +211,13 @@ export function ReleaseEdit() {
           onTracks={(update) => q.setData((d) => (d ? { ...d, items: d.items.map((r) => (r.id === release.id ? { ...r, tracks: update(r.tracks) } : r)) } : d))}
         />
       </Section>
-      <Details key={release.id} release={release} artistTier={profile.data?.twitchTier ?? null} onSaved={(r) => replace({ ...r, tracks: r.tracks ?? release.tracks })} />
+      <Details
+        key={release.id}
+        release={release}
+        artistTier={profile.data?.twitchTier ?? null}
+        patreon={{ minCents: profile.data?.patreonMinCents ?? null, tiers: tiers.data?.items ?? [] }}
+        onSaved={(r) => replace({ ...r, tracks: r.tracks ?? release.tracks })}
+      />
       <Artwork release={release} onChanged={(artworkUrl) => replace({ ...release, artworkUrl })} />
       <Danger release={release} />
     </Page>

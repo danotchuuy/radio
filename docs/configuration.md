@@ -17,6 +17,7 @@ Durations use Go syntax (`20m`, `72h`). Both sites run with the same values, apa
 | Sign-in with Google | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | The button is hidden and the routes return 404 |
 | Sign-in with Discord | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | The button is hidden and the routes return 404 |
 | Linking Twitch, then signing in with it; Twitch subscriber access | `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET` | The link and log-in buttons are hidden and the routes return 404; no one gets in through a Twitch subscription |
+| Patron access (artists let their Patreon patrons play) | `PATREON_CLIENT_ID`, `PATREON_CLIENT_SECRET` | The Patreon link button is hidden, the routes return 404, and no one gets in through Patreon |
 | Bounce and complaint handling | `SES_TOPIC_ARN` | `POST /api/ses/notifications` returns 404 |
 | Memberships | `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET` | Billing routes return 503 `billing_unconfigured` |
 | Artist payouts | The Stripe settings, and `SITE_ACTIVE=true` | No transfers are made; balances carry forward |
@@ -73,6 +74,7 @@ only when configured.
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | empty | Google sign-in. Both must be set. |
 | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | empty | Discord sign-in. Both must be set. |
 | `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET` | empty | Twitch, linked from account settings and then used to sign in. It never creates an account. Both must be set. |
+| `PATREON_CLIENT_ID`, `PATREON_CLIENT_SECRET` | empty | Patreon, linked from account settings for patron access. Never used to sign in. Make an API v2 client. Both must be set. |
 | `IP_HASH_SALT` | empty | Salt for hashing visitor addresses in sign-in links and the play log. Set a long random value: `openssl rand -hex 32`. |
 
 Register these callback addresses with the providers, and update them if the domain changes:
@@ -80,6 +82,7 @@ Register these callback addresses with the providers, and update them if the dom
 - Google: `PUBLIC_BASE_URL/api/auth/oauth/google/callback`
 - Discord: `PUBLIC_BASE_URL/api/auth/oauth/discord/callback`
 - Twitch: `PUBLIC_BASE_URL/api/auth/oauth/twitch/callback`
+- Patreon: `PUBLIC_BASE_URL/api/auth/oauth/patreon/callback`
 
 The cookie that carries a Google or Discord sign-in between the redirect and the callback is
 signed with a key derived from `TOKEN_SIGNING_KEY` and `IP_HASH_SALT`. If both are empty the key
@@ -91,6 +94,10 @@ encrypted with another key derived from `TOKEN_SIGNING_KEY` and `IP_HASH_SALT`. 
 value makes the stored tokens unreadable: listeners then link Twitch again before their
 subscriptions count. If both are empty the key is random per process, and the tokens stop working
 at every restart.
+
+Patron access works the same way. Linking Patreon asks for `identity`, `identity.memberships`
+(the listener's memberships) and `campaigns` (an artist's own page and tiers), and the tokens
+are kept with the same encryption.
 
 There is no route that makes an administrator. Set the flag in the database:
 

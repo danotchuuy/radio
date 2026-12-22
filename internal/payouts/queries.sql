@@ -296,6 +296,13 @@ WHERE artist_id = sqlc.arg(artist_id)
   AND started_at < sqlc.arg(month_end)::timestamptz
   AND via_twitch AND seconds_listened >= 30;
 
+-- name: ArtistMonthPatronPlays :one
+SELECT COUNT(*)::bigint FROM play_sessions
+WHERE artist_id = sqlc.arg(artist_id)
+  AND started_at >= sqlc.arg(month_start)::timestamptz
+  AND started_at < sqlc.arg(month_end)::timestamptz
+  AND via_patreon AND seconds_listened >= 30;
+
 -- name: ArtistMonthTracks :many
 SELECT t.id, t.title, COUNT(*)::bigint AS plays, SUM(ps.credited_seconds)::bigint AS total_seconds
 FROM play_sessions ps

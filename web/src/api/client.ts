@@ -150,17 +150,25 @@ export function createApi(options: ApiOptions = {}) {
     /** Sends two links (202, no body); a development instance changes the address at once (`{me}`). */
     changeEmail: (newEmail: string) => post<{ me: T.Me } | undefined>('/api/me/email', { newEmail }),
     identities: (signal?: AbortSignal) => get<{ items: T.Identity[] }>('/api/me/identities', undefined, signal),
-    unlinkIdentity: (provider: T.SignInMethod) => del(`/api/me/identities/${id(provider)}`),
+    unlinkIdentity: (provider: T.LinkedProvider) => del(`/api/me/identities/${id(provider)}`),
     sessions: (signal?: AbortSignal) => get<{ items: T.Session[] }>('/api/me/sessions', undefined, signal),
     endLoginSession: (sessionId: string) => del(`/api/me/sessions/${id(sessionId)}`),
     createArtist: (body: { name: string; slug: string; acceptTerms: true }) => post<T.ArtistProfile>('/api/artist', body),
     artistProfile: (signal?: AbortSignal) => get<T.ArtistProfile>('/api/artist', undefined, signal),
-    /** `twitchTier` null turns subscriber access off; 409 when no Twitch account is linked. */
-    updateArtist: (body: { name?: string; bio?: string; links?: T.ArtistLink[]; twitchTier?: T.TwitchTier | null }) =>
+    /**
+     * `twitchTier` null turns subscriber access off; 409 when no Twitch account is linked.
+     * `patreonMinCents` null turns patron access off; 409 when Patreon is not linked or has no creator page.
+     */
+    updateArtist: (body: { name?: string; bio?: string; links?: T.ArtistLink[]; twitchTier?: T.TwitchTier | null; patreonMinCents?: number | null }) =>
       patch<T.ArtistProfile>('/api/artist', body),
     twitchSubscriptions: (signal?: AbortSignal) => get<T.TwitchSubscriptions>('/api/me/twitch/subscriptions', undefined, signal),
     /** Asks Twitch again (at most once a minute); 409 without the Twitch permission. */
     refreshTwitchSubscriptions: () => post<T.TwitchSubscriptions>('/api/me/twitch/subscriptions/refresh'),
+    patreonMemberships: (signal?: AbortSignal) => get<T.PatreonMemberships>('/api/me/patreon/memberships', undefined, signal),
+    /** Asks Patreon again (at most once a minute); 409 without the Patreon permission. */
+    refreshPatreonMemberships: () => post<T.PatreonMemberships>('/api/me/patreon/memberships/refresh'),
+    /** The tiers on the artist's Patreon page; 409 when Patreon is not linked or has no creator page, 502 when Patreon cannot be reached. */
+    patreonTiers: (signal?: AbortSignal) => get<{ items: T.PatreonTier[] }>('/api/artist/patreon/tiers', undefined, signal),
     audit: (page?: Page, signal?: AbortSignal) => list<T.AuditEntry>('/api/admin/audit', page, signal),
 
     // Catalog
@@ -171,10 +179,10 @@ export function createApi(options: ApiOptions = {}) {
     track: (trackId: string, signal?: AbortSignal) => get<T.Track>(`/api/tracks/${id(trackId)}`, undefined, signal),
     recent: (page?: Page, signal?: AbortSignal) => list<T.Release>('/api/browse/recent', page, signal),
     myReleases: (page?: Page, signal?: AbortSignal) => list<T.Release>('/api/artist/releases', page, signal),
-    createRelease: (body: { title: string; kind: T.ReleaseKind; releaseDate?: string; twitchTier?: T.Release['twitchTier'] }) =>
+    createRelease: (body: { title: string; kind: T.ReleaseKind; releaseDate?: string; twitchTier?: T.Release['twitchTier']; patreonMinCents?: number | null }) =>
       post<T.Release>('/api/artist/releases', body),
-    /** `twitchTier: null` goes back to the artist's default. */
-    updateRelease: (releaseId: string, body: { title?: string; kind?: T.ReleaseKind; releaseDate?: string; twitchTier?: T.Release['twitchTier'] }) =>
+    /** `twitchTier: null` and `patreonMinCents: null` go back to the artist's default. */
+    updateRelease: (releaseId: string, body: { title?: string; kind?: T.ReleaseKind; releaseDate?: string; twitchTier?: T.Release['twitchTier']; patreonMinCents?: number | null }) =>
       patch<T.Release>(`/api/artist/releases/${id(releaseId)}`, body),
     deleteRelease: (releaseId: string) => del(`/api/artist/releases/${id(releaseId)}`),
     createTrack: (body: { title: string; releaseId?: string; position?: number; credits?: T.Credit[] }) =>
@@ -267,8 +275,8 @@ export type Api = ReturnType<typeof createApi>
 
 export const api = createApi()
 
-/** Where a sign-in with Google, Discord or Twitch starts. A plain navigation, not a fetch. */
-export function oauthStartUrl(provider: T.OAuthProvider, opts: { next?: string; link?: boolean } = {}): string {
+/** Where a sign-in with Google, Discord or Twitch starts, or a Patreon link (`link` only). A plain navigation, not a fetch. */
+export function oauthStartUrl(provider: T.OAuthProvider | 'patreon', opts: { next?: string; link?: boolean } = {}): string {
   return buildUrl(`/api/auth/oauth/${provider}/start`, { next: opts.next, link: opts.link ? 1 : undefined })
 }
 

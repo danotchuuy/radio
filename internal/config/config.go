@@ -94,6 +94,10 @@ type Config struct {
 	// it never creates an account.
 	TwitchClientID     string
 	TwitchClientSecret string
+	// Patreon can be linked to an account so its patrons can play the
+	// artists they support; it is never used to sign in.
+	PatreonClientID     string
+	PatreonClientSecret string
 
 	// Email through Amazon SES. With no SES credentials, DevMode logs the
 	// message instead of sending it; outside DevMode sending fails.
@@ -107,6 +111,9 @@ type Config struct {
 func (c *Config) GoogleEnabled() bool  { return c.GoogleClientID != "" && c.GoogleClientSecret != "" }
 func (c *Config) DiscordEnabled() bool { return c.DiscordClientID != "" && c.DiscordClientSecret != "" }
 func (c *Config) TwitchEnabled() bool  { return c.TwitchClientID != "" && c.TwitchClientSecret != "" }
+func (c *Config) PatreonEnabled() bool {
+	return c.PatreonClientID != "" && c.PatreonClientSecret != ""
+}
 
 // LyricsAutoSyncEnabled: artists may ask the worker to sync lyrics for them,
 // with whisper on the worker or with the lyrics service.
@@ -220,6 +227,8 @@ func Load() (*Config, error) {
 		DiscordClientSecret: env("DISCORD_CLIENT_SECRET", ""),
 		TwitchClientID:      env("TWITCH_CLIENT_ID", ""),
 		TwitchClientSecret:  env("TWITCH_CLIENT_SECRET", ""),
+		PatreonClientID:     env("PATREON_CLIENT_ID", ""),
+		PatreonClientSecret: env("PATREON_CLIENT_SECRET", ""),
 
 		SESRegion:          env("SES_REGION", ""),
 		SESAccessKeyID:     env("SES_ACCESS_KEY_ID", ""),

@@ -148,12 +148,14 @@ type artistDashboard struct {
 	Listeners int64  `json:"listeners"`
 	Seconds   int64  `json:"seconds"`
 	// Plays by Twitch subscribers without a membership: not paid out.
-	SubscriberPlays int64            `json:"subscriberPlays"`
-	EarnedCents     int64            `json:"earnedCents"`
-	HeldCents       int64            `json:"heldCents"`
-	BalanceCents    int64            `json:"balanceCents"`
-	Tracks          []dashboardTrack `json:"tracks"`
-	History         []dashboardMonth `json:"history"`
+	SubscriberPlays int64 `json:"subscriberPlays"`
+	// The same for patrons let in by Patreon.
+	PatronPlays  int64            `json:"patronPlays"`
+	EarnedCents  int64            `json:"earnedCents"`
+	HeldCents    int64            `json:"heldCents"`
+	BalanceCents int64            `json:"balanceCents"`
+	Tracks       []dashboardTrack `json:"tracks"`
+	History      []dashboardMonth `json:"history"`
 }
 
 // handleArtistDashboard shows one month (default: the current one). Listening
@@ -182,6 +184,9 @@ func (m *Module) handleArtistDashboard(w http.ResponseWriter, r *http.Request) e
 	}
 	out.Plays, out.Listeners, out.Seconds = stats.Plays, stats.Listeners, stats.Seconds
 	if out.SubscriberPlays, err = q.ArtistMonthSubscriberPlays(ctx, store.ArtistMonthSubscriberPlaysParams{ArtistID: artist, MonthStart: month, MonthEnd: end}); err != nil {
+		return m.internal(r, err)
+	}
+	if out.PatronPlays, err = q.ArtistMonthPatronPlays(ctx, store.ArtistMonthPatronPlaysParams{ArtistID: artist, MonthStart: month, MonthEnd: end}); err != nil {
 		return m.internal(r, err)
 	}
 

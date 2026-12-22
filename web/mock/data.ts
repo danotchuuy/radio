@@ -25,6 +25,7 @@ export const site: T.Site = {
   mediaBaseUrl: '/mock-media',
   termsVersion: '0.1-draft',
   signInMethods: ['email', 'google', 'discord', 'twitch'],
+  patreon: true,
   lyricsAutoSync: true,
   minimumAge: 13,
   membershipPriceCents: 500,
@@ -34,19 +35,25 @@ export const site: T.Site = {
 /**
  * `twitchScopes`: the Twitch link allows subscription checks (false for a link made before subscriber
  * access). `twitchSubs`: the Twitch channels, by artist, the person subscribes to, as Twitch would answer.
+ * `patreonScopes`: the Patreon link may read memberships. `patreonPledges`: the person's active pledges,
+ * by artist, in cents, as Patreon would answer.
  */
-export type MockUser = Omit<T.User, 'freshUntil' | 'twitch'> & {
+export type MockUser = Omit<T.User, 'freshUntil' | 'twitch' | 'patreon'> & {
   identities: T.Identity[]
   twitchScopes?: boolean
   twitchSubs?: { artistId: string; tier: T.TwitchTier }[]
   twitchCheckedAt?: string | null
+  patreonScopes?: boolean
+  patreonPledges?: { artistId: string; amountCents: number }[]
+  patreonCheckedAt?: string | null
 }
 
 /** The user as `Me` shows it. */
 export const publicUser = (u: MockUser, freshUntil: string | null): T.User => {
-  const { identities, twitchScopes, twitchSubs: _subs, twitchCheckedAt: _checked, ...rest } = u
+  const { identities, twitchScopes, twitchSubs: _subs, twitchCheckedAt: _checked, patreonScopes, patreonPledges: _pledges, patreonCheckedAt: _pChecked, ...rest } = u
   const twitch = identities.some((i) => i.provider === 'twitch') ? { canCheckSubscriptions: !!twitchScopes } : null
-  return { ...rest, freshUntil, twitch }
+  const patreon = identities.some((i) => i.provider === 'patreon') ? { canCheckMemberships: !!patreonScopes } : null
+  return { ...rest, freshUntil, twitch, patreon }
 }
 
 export const membership = (status: T.Membership['status'], active: boolean): T.Membership => ({ status, active, currentPeriodEnd: iso(18), cancelAtPeriodEnd: false })
@@ -59,7 +66,7 @@ export const artists: T.ArtistCard[] = [
 
 export const users: MockUser[] = [
   { id: 'u1000000-0000-4000-8000-000000000001', email: 'member@mock.test', displayName: 'Morgan Member', isAdmin: false, artistId: null, membership: membership('active', true), identities: [{ provider: 'email', linkedAt: iso(-200) }, { provider: 'google', linkedAt: iso(-90) }] },
-  { id: 'u1000000-0000-4000-8000-000000000002', email: 'artist@mock.test', displayName: 'Harbour Lights', isAdmin: false, artistId: artists[0]!.id, membership: membership('active', true), identities: [{ provider: 'email', linkedAt: iso(-300) }, { provider: 'twitch', linkedAt: iso(-280) }], twitchScopes: true, twitchSubs: [], twitchCheckedAt: iso(-1) },
+  { id: 'u1000000-0000-4000-8000-000000000002', email: 'artist@mock.test', displayName: 'Harbour Lights', isAdmin: false, artistId: artists[0]!.id, membership: membership('active', true), identities: [{ provider: 'email', linkedAt: iso(-300) }, { provider: 'twitch', linkedAt: iso(-280) }, { provider: 'patreon', linkedAt: iso(-270) }], twitchScopes: true, twitchSubs: [], twitchCheckedAt: iso(-1), patreonScopes: true, patreonPledges: [], patreonCheckedAt: iso(-1) },
   { id: 'u1000000-0000-4000-8000-000000000003', email: 'admin@mock.test', displayName: 'Ada Admin', isAdmin: true, artistId: null, membership: null, identities: [{ provider: 'email', linkedAt: iso(-400) }] },
   { id: 'u1000000-0000-4000-8000-000000000004', email: 'pastdue@mock.test', displayName: 'Pat Pastdue', isAdmin: false, artistId: null, membership: membership('past_due', false), identities: [{ provider: 'email', linkedAt: iso(-100) }] },
   { id: 'u1000000-0000-4000-8000-000000000005', email: 'visitor@mock.test', displayName: 'Vic Visitor', isAdmin: false, artistId: null, membership: null, identities: [{ provider: 'email', linkedAt: iso(-10) }] },
@@ -67,6 +74,10 @@ export const users: MockUser[] = [
   { id: 'u1000000-0000-4000-8000-000000000006', email: 'twitch@mock.test', displayName: 'Tess Twitch', isAdmin: false, artistId: null, membership: null, identities: [{ provider: 'email', linkedAt: iso(-60) }, { provider: 'twitch', linkedAt: iso(-60) }], twitchScopes: true, twitchSubs: [{ artistId: artists[1]!.id, tier: 1 }, { artistId: artists[0]!.id, tier: 2 }], twitchCheckedAt: iso(-0.2) },
   // Twitch linked before subscriber access: the account page offers to link it again.
   { id: 'u1000000-0000-4000-8000-000000000007', email: 'oldtwitch@mock.test', displayName: 'Olly Oldlink', isAdmin: false, artistId: null, membership: null, identities: [{ provider: 'email', linkedAt: iso(-150) }, { provider: 'twitch', linkedAt: iso(-140) }], twitchScopes: false, twitchSubs: [{ artistId: artists[1]!.id, tier: 3 }], twitchCheckedAt: null },
+  // No membership; pledges $5 to Harbour Lights (patron access off until the artist turns it on) and $1 to Inès Moreau (any paying patron).
+  { id: 'u1000000-0000-4000-8000-000000000008', email: 'patron@mock.test', displayName: 'Pia Patron', isAdmin: false, artistId: null, membership: null, identities: [{ provider: 'email', linkedAt: iso(-45) }, { provider: 'patreon', linkedAt: iso(-44) }], patreonScopes: true, patreonPledges: [{ artistId: artists[0]!.id, amountCents: 500 }, { artistId: artists[1]!.id, amountCents: 100 }], patreonCheckedAt: iso(-0.1) },
+  // Patreon linked, but its permission to read memberships is gone: the account page offers to link it again.
+  { id: 'u1000000-0000-4000-8000-000000000009', email: 'oldpatron@mock.test', displayName: 'Otto Oldpatron', isAdmin: false, artistId: null, membership: null, identities: [{ provider: 'email', linkedAt: iso(-120) }, { provider: 'patreon', linkedAt: iso(-110) }], patreonScopes: false, patreonPledges: [{ artistId: artists[1]!.id, amountCents: 300 }], patreonCheckedAt: null },
 ]
 
 export const profiles = new Map<string, T.ArtistProfile>(
@@ -83,19 +94,56 @@ export const profiles = new Map<string, T.ArtistProfile>(
       // Inès Moreau has no mock account, so her Twitch link is set here; the others follow their account.
       twitchLinked: i === 1,
       twitchTier: i === 1 ? 1 : null,
+      // Likewise her Patreon link: any paying patron may play.
+      patreonLinked: i === 1,
+      patreonMinCents: i === 1 ? 1 : null,
     },
   ]),
 )
 
-/** The profile with `twitchLinked` taken from its owner's linked accounts. */
+/** The tiers of each artist's Patreon creator page. An artist with Patreon linked but no entry here has no creator page. */
+export const patreonPages = new Map<string, T.PatreonTier[]>([
+  [
+    artists[0]!.id,
+    [
+      { id: 'pt-1001', title: 'Deckhand', amountCents: 300 },
+      { id: 'pt-1002', title: 'Crew', amountCents: 500 },
+      { id: 'pt-1003', title: 'Captain', amountCents: 1000 },
+    ],
+  ],
+  [artists[1]!.id, [{ id: 'pt-2001', title: 'Umbrella', amountCents: 100 }]],
+])
+
+/** The profile with `twitchLinked` and `patreonLinked` taken from its owner's linked accounts. */
 export const profileOf = (artistId: string): T.ArtistProfile | undefined => {
   const p = profiles.get(artistId)
   if (!p) return undefined
   const owner = users.find((u) => u.artistId === artistId)
   if (owner) p.twitchLinked = owner.identities.some((i) => i.provider === 'twitch')
   if (!p.twitchLinked) p.twitchTier = null
+  if (owner) p.patreonLinked = owner.identities.some((i) => i.provider === 'patreon')
+  if (!p.patreonLinked) p.patreonMinCents = null
   return p
 }
+
+/** The lowest pledge in cents that unlocks a track, or null when patrons cannot play it. */
+export const patreonMinFor = (t: T.Track): number | null => {
+  const p = profileOf(t.artist.id)
+  if (p?.patreonMinCents === null || p?.patreonMinCents === undefined) return null
+  const r = t.releaseId ? releases.find((x) => x.id === t.releaseId) : undefined
+  const min = r?.patreonMinCents ?? p.patreonMinCents
+  return min === 0 ? null : min
+}
+
+/** The artists with patron access on whose page the person actively supports. */
+export const patreonMemberships = (u: MockUser): T.PatreonMemberships => ({
+  items: (u.patreonPledges ?? []).flatMap((s) => {
+    const artist = artists.find((a) => a.id === s.artistId)
+    const on = profileOf(s.artistId)?.patreonMinCents
+    return artist && on !== null && on !== undefined ? [{ artist, amountCents: s.amountCents }] : []
+  }),
+  checkedAt: u.patreonCheckedAt ?? null,
+})
 
 /** The lowest Twitch tier that unlocks a track, or null when Twitch subscribers cannot play it. */
 export const twitchTierFor = (t: T.Track): T.TwitchTier | null => {
@@ -135,16 +183,16 @@ export type MockRelease = Omit<T.Release, 'tracks'>
 export const releases: MockRelease[] = []
 export const tracks: T.Track[] = []
 
-const mkRelease = (artist: T.ArtistCard, n: number, title: string, kind: T.ReleaseKind, date: string, titles: (string | [string, T.TrackStatus])[], twitchTier: T.Release['twitchTier'] = null) => {
+const mkRelease = (artist: T.ArtistCard, n: number, title: string, kind: T.ReleaseKind, date: string, titles: (string | [string, T.TrackStatus])[], twitchTier: T.Release['twitchTier'] = null, patreonMinCents: number | null = null) => {
   const id = `r1000000-0000-4000-8000-${String(n).padStart(12, '0')}`
-  releases.push({ id, artist, title, kind, artworkUrl: `/mock-media/art/${id}.svg`, releaseDate: date, twitchTier })
+  releases.push({ id, artist, title, kind, artworkUrl: `/mock-media/art/${id}.svg`, releaseDate: date, twitchTier, patreonMinCents })
   titles.forEach((t, i) => tracks.push(typeof t === 'string' ? mkTrack(artist, id, t, i + 1) : mkTrack(artist, id, t[0], i + 1, t[1])))
 }
 
 mkRelease(artists[0]!, 1, 'Low Tide Radio', 'album', '2026-10-02', ['Slipway', 'Low Tide Radio', 'Salt on the Dial', 'Night Ferry', ['Unfinished Demo', 'pending_upload'], ['Borrowed Chorus', 'taken_down']])
 mkRelease(artists[0]!, 2, 'Harbour Lights EP', 'ep', '2025-05-17', ['Lamp Room', 'Breakwater', 'Signal Flags'])
 mkRelease(artists[1]!, 3, 'Pluie Fine', 'album', '2026-11-20', ['Pluie Fine', 'Small Hours', 'Le Vent Tourne', 'Umbrella Song'])
-mkRelease(artists[1]!, 4, 'Orage', 'single', '2026-08-01', ['Orage'], 0)
+mkRelease(artists[1]!, 4, 'Orage', 'single', '2026-08-01', ['Orage'], 0, 0)
 mkRelease(artists[2]!, 5, 'Mile Markers', 'album', '2026-06-09', ['Mile 1', 'Mile 40', 'Mile 212', 'Last Exit'])
 tracks.push(mkTrack(artists[0]!, null, 'Shed Session (live)', 1))
 
@@ -185,6 +233,7 @@ export const dashboard = (m: string, artistId: string): T.ArtistDashboard => {
     listeners: 61,
     seconds: 262_800,
     subscriberPlays: 37,
+    patronPlays: 22,
     earnedCents: closed ? 14_230 : 9870,
     heldCents: 640,
     balanceCents: closed ? 0 : 9870,
