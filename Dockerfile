@@ -78,9 +78,10 @@ ENTRYPOINT ["/usr/local/bin/radio", "-mode=lyrics"]
 
 # --- Runtime -----------------------------------------------------------------
 FROM alpine:3.22
-# ffmpeg: upload conversion in worker mode. curl: health check and site guard.
+# ffmpeg: upload conversion in worker mode. chromaprint: fpcalc, for the
+# duplicate check on upload. curl: health check and site guard.
 # libstdc++: whisper-cli.
-RUN apk add --no-cache ca-certificates tzdata ffmpeg curl libstdc++ \
+RUN apk add --no-cache ca-certificates tzdata ffmpeg chromaprint curl libstdc++ \
  && addgroup -S -g 10001 radio \
  && adduser -S -u 10001 -G radio -h /home/radio radio
 COPY --from=build /out/radio /usr/local/bin/radio

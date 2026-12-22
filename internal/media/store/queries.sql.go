@@ -214,6 +214,56 @@ func (q *Queries) EndPlaySession(ctx context.Context, arg EndPlaySessionParams) 
 	return err
 }
 
+const fingerprintCandidates = `-- name: FingerprintCandidates :many
+
+SELECT f.track_id, f.artist_id, f.fp, t.status
+FROM track_fingerprints f
+JOIN tracks t ON t.id = f.track_id
+WHERE f.keys && $1::int[] AND f.track_id <> $2 AND t.deleted_at IS NULL
+ORDER BY cardinality(ARRAY(SELECT unnest(f.keys) INTERSECT SELECT unnest($1::int[]))) DESC
+LIMIT 25
+`
+
+type FingerprintCandidatesParams struct {
+	Keys    []int32
+	TrackID uuid.UUID
+}
+
+type FingerprintCandidatesRow struct {
+	TrackID  uuid.UUID
+	ArtistID uuid.UUID
+	Fp       []int32
+	Status   string
+}
+
+// Duplicate check --------------------------------------------------------------
+// Fingerprints worth comparing with a new one: those sharing the most exact
+// values. Withdrawn tracks are left out; taken-down ones are kept.
+func (q *Queries) FingerprintCandidates(ctx context.Context, arg FingerprintCandidatesParams) ([]FingerprintCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, fingerprintCandidates, arg.Keys, arg.TrackID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FingerprintCandidatesRow
+	for rows.Next() {
+		var i FingerprintCandidatesRow
+		if err := rows.Scan(
+			&i.TrackID,
+			&i.ArtistID,
+			&i.Fp,
+			&i.Status,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const finishAutosync = `-- name: FinishAutosync :execrows
 UPDATE lyrics_autosyncs
 SET status = $2, result = $3, error = $4,
@@ -552,6 +602,27 @@ func (q *Queries) InsertPlaySession(ctx context.Context, arg InsertPlaySessionPa
 	return id, err
 }
 
+const insertUploadMatch = `-- name: InsertUploadMatch :exec
+INSERT INTO upload_matches (track_id, matched_track_id, score, reason) VALUES ($1, $2, $3, $4)
+`
+
+type InsertUploadMatchParams struct {
+	TrackID        uuid.UUID
+	MatchedTrackID uuid.UUID
+	Score          float32
+	Reason         string
+}
+
+func (q *Queries) InsertUploadMatch(ctx context.Context, arg InsertUploadMatchParams) error {
+	_, err := q.db.Exec(ctx, insertUploadMatch,
+		arg.TrackID,
+		arg.MatchedTrackID,
+		arg.Score,
+		arg.Reason,
+	)
+	return err
+}
+
 const latestAutosync = `-- name: LatestAutosync :one
 SELECT id, track_id, artist_id, status, lines, result, error, requested_at, started_at, finished_at FROM lyrics_autosyncs
 WHERE track_id = $1 AND status <> 'superseded'
@@ -574,6 +645,79 @@ func (q *Queries) LatestAutosync(ctx context.Context, trackID uuid.UUID) (Lyrics
 		&i.FinishedAt,
 	)
 	return i, err
+}
+
+const listOpenMatches = `-- name: ListOpenMatches :many
+SELECT m.id, m.track_id, m.matched_track_id, m.score, m.reason, m.created_at,
+       t.title AS track_title, t.preview_key AS track_preview, a.id AS artist_id, a.slug AS artist_slug, a.name AS artist_name,
+       mt.title AS matched_title, mt.status AS matched_status, mt.preview_key AS matched_preview,
+       ma.id AS matched_artist_id, ma.slug AS matched_artist_slug, ma.name AS matched_artist_name
+FROM upload_matches m
+JOIN tracks t ON t.id = m.track_id
+JOIN artists a ON a.id = t.artist_id
+JOIN tracks mt ON mt.id = m.matched_track_id
+JOIN artists ma ON ma.id = mt.artist_id
+WHERE m.resolved_at IS NULL
+ORDER BY m.created_at, m.id
+LIMIT 200
+`
+
+type ListOpenMatchesRow struct {
+	ID                uuid.UUID
+	TrackID           uuid.UUID
+	MatchedTrackID    uuid.UUID
+	Score             float32
+	Reason            string
+	CreatedAt         time.Time
+	TrackTitle        string
+	TrackPreview      *string
+	ArtistID          uuid.UUID
+	ArtistSlug        string
+	ArtistName        string
+	MatchedTitle      string
+	MatchedStatus     string
+	MatchedPreview    *string
+	MatchedArtistID   uuid.UUID
+	MatchedArtistSlug string
+	MatchedArtistName string
+}
+
+func (q *Queries) ListOpenMatches(ctx context.Context) ([]ListOpenMatchesRow, error) {
+	rows, err := q.db.Query(ctx, listOpenMatches)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenMatchesRow
+	for rows.Next() {
+		var i ListOpenMatchesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TrackID,
+			&i.MatchedTrackID,
+			&i.Score,
+			&i.Reason,
+			&i.CreatedAt,
+			&i.TrackTitle,
+			&i.TrackPreview,
+			&i.ArtistID,
+			&i.ArtistSlug,
+			&i.ArtistName,
+			&i.MatchedTitle,
+			&i.MatchedStatus,
+			&i.MatchedPreview,
+			&i.MatchedArtistID,
+			&i.MatchedArtistSlug,
+			&i.MatchedArtistName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listTracksToPurge = `-- name: ListTracksToPurge :many
@@ -677,6 +821,34 @@ func (q *Queries) LockArtist(ctx context.Context, id uuid.UUID) (LockArtistRow, 
 	row := q.db.QueryRow(ctx, lockArtist, id)
 	var i LockArtistRow
 	err := row.Scan(&i.ID, &i.ImageKey)
+	return i, err
+}
+
+const lockMatch = `-- name: LockMatch :one
+SELECT m.id, m.track_id, m.resolved_at, t.status AS track_status, t.artist_id
+FROM upload_matches m JOIN tracks t ON t.id = m.track_id
+WHERE m.id = $1
+FOR UPDATE OF m, t
+`
+
+type LockMatchRow struct {
+	ID          uuid.UUID
+	TrackID     uuid.UUID
+	ResolvedAt  *time.Time
+	TrackStatus string
+	ArtistID    uuid.UUID
+}
+
+func (q *Queries) LockMatch(ctx context.Context, id uuid.UUID) (LockMatchRow, error) {
+	row := q.db.QueryRow(ctx, lockMatch, id)
+	var i LockMatchRow
+	err := row.Scan(
+		&i.ID,
+		&i.TrackID,
+		&i.ResolvedAt,
+		&i.TrackStatus,
+		&i.ArtistID,
+	)
 	return i, err
 }
 
@@ -881,6 +1053,33 @@ func (q *Queries) MarkTrackForReconversion(ctx context.Context, id uuid.UUID) (i
 	return result.RowsAffected(), nil
 }
 
+const markTrackHeld = `-- name: MarkTrackHeld :execrows
+UPDATE tracks SET status = 'held', hls_prefix = $2, preview_key = $3, enc_key = $4, duration_ms = $5
+WHERE id = $1 AND status = 'processing' AND deleted_at IS NULL
+`
+
+type MarkTrackHeldParams struct {
+	ID         uuid.UUID
+	HlsPrefix  *string
+	PreviewKey *string
+	EncKey     []byte
+	DurationMs int32
+}
+
+func (q *Queries) MarkTrackHeld(ctx context.Context, arg MarkTrackHeldParams) (int64, error) {
+	result, err := q.db.Exec(ctx, markTrackHeld,
+		arg.ID,
+		arg.HlsPrefix,
+		arg.PreviewKey,
+		arg.EncKey,
+		arg.DurationMs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const markTrackLive = `-- name: MarkTrackLive :execrows
 UPDATE tracks
 SET status = 'live', hls_prefix = $2, preview_key = $3, enc_key = $4, duration_ms = $5,
@@ -929,6 +1128,19 @@ func (q *Queries) MarkTrackProcessing(ctx context.Context, arg MarkTrackProcessi
 	return err
 }
 
+const releaseHeldTrack = `-- name: ReleaseHeldTrack :execrows
+UPDATE tracks SET status = 'live', published_at = COALESCE(published_at, now())
+WHERE id = $1 AND status = 'held'
+`
+
+func (q *Queries) ReleaseHeldTrack(ctx context.Context, id uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseHeldTrack, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const releaseOwnedByArtist = `-- name: ReleaseOwnedByArtist :one
 SELECT EXISTS (SELECT 1 FROM releases WHERE id = $1 AND artist_id = $2 AND deleted_at IS NULL)
 `
@@ -943,6 +1155,29 @@ func (q *Queries) ReleaseOwnedByArtist(ctx context.Context, arg ReleaseOwnedByAr
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const resolveMatches = `-- name: ResolveMatches :exec
+UPDATE upload_matches SET resolved_at = now(), resolution = $1, resolved_by = $2, note = $3
+WHERE track_id = $4 AND resolved_at IS NULL
+`
+
+type ResolveMatchesParams struct {
+	Resolution *string
+	ResolvedBy *uuid.UUID
+	Note       string
+	TrackID    uuid.UUID
+}
+
+// Resolves every open match of the track: one decision covers them all.
+func (q *Queries) ResolveMatches(ctx context.Context, arg ResolveMatchesParams) error {
+	_, err := q.db.Exec(ctx, resolveMatches,
+		arg.Resolution,
+		arg.ResolvedBy,
+		arg.Note,
+		arg.TrackID,
+	)
+	return err
 }
 
 const setArtistImage = `-- name: SetArtistImage :exec
@@ -1154,4 +1389,26 @@ func (q *Queries) UpsertArtistLimits(ctx context.Context, arg UpsertArtistLimits
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const upsertFingerprint = `-- name: UpsertFingerprint :exec
+INSERT INTO track_fingerprints (track_id, artist_id, fp, keys) VALUES ($1, $2, $3, $4)
+ON CONFLICT (track_id) DO UPDATE SET fp = EXCLUDED.fp, keys = EXCLUDED.keys, created_at = now()
+`
+
+type UpsertFingerprintParams struct {
+	TrackID  uuid.UUID
+	ArtistID uuid.UUID
+	Fp       []int32
+	Keys     []int32
+}
+
+func (q *Queries) UpsertFingerprint(ctx context.Context, arg UpsertFingerprintParams) error {
+	_, err := q.db.Exec(ctx, upsertFingerprint,
+		arg.TrackID,
+		arg.ArtistID,
+		arg.Fp,
+		arg.Keys,
+	)
+	return err
 }

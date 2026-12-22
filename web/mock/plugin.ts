@@ -634,6 +634,7 @@ on('POST', '/api/artist/tracks/{id}/single', (c, id) => {
   const t = ownTrack(artistId, id)
   if (t.releaseId) fail(409, 'conflict', 'This track is already in a release.')
   if (t.status === 'taken_down') fail(409, 'conflict', 'This track was taken down.')
+  if (t.status === 'held') fail(409, 'conflict', "This track is held for review, so it can't be released until an admin has checked it.")
   const title = typeof c.body.title === 'string' ? c.body.title.trim() : t.title
   if (!title) fail(422, 'invalid', 'A title is required.')
   const r: db.MockRelease = { id: randomUUID(), artist: card, title, kind: 'single', artworkUrl: t.ownArtwork ? t.artworkUrl : null, releaseDate: (c.body.releaseDate as string) ?? null, twitchTier: null, patreonMinCents: null, genres: [], publishAt: null, createdAt: new Date().toISOString() }
@@ -810,13 +811,16 @@ on('POST', '/api/artist/tracks/{id}/upload/complete', (c, id) => {
   db.trackBytes.set(id, { original: size, streams: 0 })
   t.status = 'processing'
   // "Conversion": live after a few seconds, or failed when the title says so (as an over-long
-  // track would be: the mock cannot measure the audio).
+  // track would be: the mock cannot measure the audio). A title with "copy" or "duplicate" is held
+  // by the duplicate check, as sounding like another artist's first live track.
   setTimeout(() => {
     if (/fail|too long/i.test(t.title)) return void (t.status = 'failed')
     db.trackBytes.set(id, { original: size, streams: Math.round(size * 0.18) })
-    t.status = 'live'
+    const like = /copy|duplicate/i.test(t.title) ? db.tracks.find((x) => x.artist.id !== artistId && x.status === 'live') : undefined
+    t.status = like ? 'held' : 'live'
     t.durationMs = STREAM_MS
     t.previewUrl = `/mock-media/previews/${t.id}.wav`
+    if (like) db.uploadMatches.push({ id: randomUUID(), trackId: t.id, matchedTrackId: like.id, score: 0.88, reason: 'other_artist', createdAt: new Date().toISOString(), resolvedAt: null, resolution: null, note: '' })
   }, 6000)
   return t
 })
@@ -1174,9 +1178,51 @@ on('POST', '/api/admin/takedowns/{id}/action', (c, id) => {
   t.status = action === 'remove' ? 'removed' : action === 'reject' ? 'rejected' : 'restored'
   t.actionNote = String(c.body.note ?? '')
   t.track.status = action === 'remove' ? 'taken_down' : action === 'restore' ? 'live' : t.track.status
+  if (action === 'remove') db.strikes.set(t.track.artist.id, (db.strikes.get(t.track.artist.id) ?? 0) + 1)
   db.audit.unshift({ id: db.audit.length + 1, actor: admin.displayName, actorUserId: admin.id, action: `takedown.${action}`, subjectType: 'track', subjectId: t.track.id, details: { note: t.actionNote }, createdAt: new Date().toISOString() })
   return t
 })
+// Duplicate check (internal/media/duplicates.go)
+const matchTrack = (id: string): T.MatchTrack => {
+  const t = db.tracks.find((x) => x.id === id)!
+  return { id: t.id, title: t.title, status: t.status, previewUrl: t.previewUrl, artistId: t.artist.id, artistSlug: t.artist.slug, artistName: t.artist.name }
+}
+on('GET', '/api/admin/duplicates', (c) => {
+  needAdmin(c.req)
+  const open = db.uploadMatches.filter((m) => !m.resolvedAt && db.tracks.some((t) => t.id === m.trackId) && db.tracks.some((t) => t.id === m.matchedTrackId))
+  const items: T.UploadMatch[] = open
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
+    .slice(0, 200)
+    .map((m) => ({ id: m.id, track: { ...matchTrack(m.trackId), status: 'held' }, matched: matchTrack(m.matchedTrackId), score: m.score, reason: m.reason, createdAt: m.createdAt }))
+  return { items }
+})
+on('POST', '/api/admin/duplicates/{id}/resolve', (c, id) => {
+  const admin = needAdmin(c.req)
+  const note = String(c.body.note ?? '').trim()
+  if ([...note].length > 500) fail(422, 'invalid', 'Keep the note to 500 characters.')
+  const action = c.body.action
+  if (action !== 'release' && action !== 'reject') fail(422, 'invalid', 'action must be release or reject.')
+  const m = db.uploadMatches.find((x) => x.id === id) ?? fail(404, 'not_found', 'Not found.')
+  const t = db.tracks.find((x) => x.id === m.trackId) ?? fail(404, 'not_found', 'Not found.')
+  if (m.resolvedAt || t.status !== 'held') fail(409, 'conflict', 'This upload has already been decided.')
+  const resolution = action === 'release' ? 'released' : 'rejected'
+  if (action === 'release') {
+    t.status = 'live'
+  } else {
+    // Taken down, its streams purged (the original is kept), and a strike for its artist.
+    t.status = 'taken_down'
+    t.previewUrl = null
+    const b = db.trackBytes.get(t.id)
+    if (b) b.streams = 0
+    db.strikes.set(t.artist.id, (db.strikes.get(t.artist.id) ?? 0) + 1)
+  }
+  // One decision covers every open match of the track.
+  const at = new Date().toISOString()
+  for (const x of db.uploadMatches) if (x.trackId === t.id && !x.resolvedAt) Object.assign(x, { resolvedAt: at, resolution, note })
+  db.audit.unshift({ id: db.audit.length + 1, actor: admin.displayName, actorUserId: admin.id, action: `track.duplicate.${resolution}`, subjectType: 'track', subjectId: t.id, details: { matchId: m.id, note }, createdAt: at })
+  return send(204)
+})
+
 on('GET', '/api/artist/takedowns', (c) => {
   const { artistId } = needArtist(c.req)
   return list(db.takedowns.filter((t) => t.track.artist.id === artistId), c.url)

@@ -166,7 +166,8 @@ export type GenreCount = Genre & { releases: number }
 /** Best match first: up to 8 artists, 8 releases and 20 tracks. */
 export type SearchResults = { artists: ArtistCard[]; releases: Release[]; tracks: Track[] }
 
-export type TrackStatus = 'pending_upload' | 'processing' | 'live' | 'failed' | 'taken_down'
+/** `held`: converted, but kept back for an admin because it sounds like another artist's track or a taken-down one. */
+export type TrackStatus = 'pending_upload' | 'processing' | 'live' | 'failed' | 'taken_down' | 'held'
 
 export type Credit = { role: string; name: string }
 
@@ -348,6 +349,32 @@ export type Takedown = {
   status: TakedownStatus
   actionNote: string
   counterNotice: string | null
+}
+
+/** A track in the duplicate check. */
+export type MatchTrack = {
+  id: string
+  title: string
+  status: TrackStatus
+  previewUrl: string | null
+  artistId: string
+  artistSlug: string
+  artistName: string
+}
+
+/** A held upload and the track it sounds like. */
+export type UploadMatch = {
+  id: string
+  /** The held upload. */
+  track: MatchTrack
+  /** The track it sounds like. */
+  matched: MatchTrack
+  /** 0.6–1; 1 is identical. */
+  score: number
+  /** `other_artist`: like another artist's track. `taken_down`: like a track that was taken down. */
+  reason: 'other_artist' | 'taken_down'
+  /** When the upload was held. */
+  createdAt: string
 }
 
 /** A code an artist shares; redeeming it gives `accessDays` of access to their music. */

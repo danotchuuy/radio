@@ -1,13 +1,14 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { NavLink, useSearchParams } from 'react-router'
-import { api } from '../../api/client'
-import type { AdminLimits, AdminMonth, AdminPayout, ArtistCard, AuditEntry, FraudFlag, LimitsOverride, List, Payout, Takedown, TakedownStatus } from '../../api/types'
+import { api, isApiError } from '../../api/client'
+import type { AdminLimits, AdminMonth, AdminPayout, ArtistCard, AuditEntry, FraudFlag, LimitsOverride, List, MatchTrack, Payout, Takedown, TakedownStatus, UploadMatch } from '../../api/types'
 import { useMoney } from '../../app/site'
 import { ActionError, Page, QueryView } from '../../app/states'
 import { useAction, useQuery, type Query } from '../../app/useQuery'
 import { currentMonth, formatDateTime, formatMonth } from '../../lib/format'
 import { formatBytes, minutesText } from '../../lib/limits'
 import { Badge, Button, ConfirmDialog, DataTable, Dialog, EmptyState, Link, Notice, Select, Tabs, TextArea, TextField, useToast, type Tone } from '../../ui'
+import { TrackStatusBadge } from '../artist/common'
 import { TAKEDOWN } from '../artist/Takedowns'
 
 function AdminPage({ title, intro, children, actions }: { title: string; intro?: string; children: ReactNode; actions?: ReactNode }) {
@@ -15,6 +16,7 @@ function AdminPage({ title, intro, children, actions }: { title: string; intro?:
     <Page title={title} intro={intro} actions={actions} wide>
       <nav className="subnav" aria-label="Admin">
         <NavLink to="/admin/takedowns" className="nav-link">Takedowns</NavLink>
+        <NavLink to="/admin/duplicates" className="nav-link">Duplicates</NavLink>
         <NavLink to="/admin/flags" className="nav-link">Fraud flags</NavLink>
         <NavLink to="/admin/months" className="nav-link">Months</NavLink>
         <NavLink to="/admin/payouts" className="nav-link">Payouts</NavLink>
@@ -154,6 +156,104 @@ export function AdminTakedowns() {
           onDone={(t) => q.setData((d) => (d ? { ...d, items: status && t.status !== status ? d.items.filter((x) => x.id !== t.id) : d.items.map((x) => (x.id === t.id ? t : x)) } : d))}
         />
       ) : null}
+    </AdminPage>
+  )
+}
+
+// Duplicates
+
+const REASON: Record<UploadMatch['reason'], string> = {
+  other_artist: 'Sounds like another artist’s track',
+  taken_down: 'Sounds like a track that was taken down',
+}
+
+function MatchSide({ heading, track, date }: { heading: string; track: MatchTrack; date?: string }) {
+  return (
+    <section className="dup-side" aria-label={`${heading}: ${track.title}`}>
+      <span className="dup-heading">{heading}</span>
+      <div className="row between" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
+        <div style={{ minWidth: 0 }}>
+          <strong className="dup-title">{track.title}</strong>
+          <div className="muted" style={{ fontSize: 14 }}>
+            by <Link to={`/artists/${track.artistSlug}`}>{track.artistName}</Link>
+          </div>
+        </div>
+        <TrackStatusBadge status={track.status} />
+      </div>
+      {date ? <span className="muted" style={{ fontSize: 14 }}>{date}</span> : null}
+      {track.previewUrl ? (
+        <audio className="dup-audio" controls preload="none" src={track.previewUrl} aria-label={`Preview of “${track.title}” by ${track.artistName}`} />
+      ) : (
+        <span className="muted" style={{ fontSize: 14 }}>No preview is available.</span>
+      )}
+    </section>
+  )
+}
+
+export function AdminDuplicates() {
+  const toast = useToast()
+  const q = useQuery('adm-duplicates', (signal) => api.duplicates(signal))
+  const [rejecting, setRejecting] = useState<UploadMatch | null>(null)
+  const [deciding, setDeciding] = useState<string | null>(null)
+  const drop = (m: UploadMatch) => q.setData((d) => (d ? { items: d.items.filter((x) => x.track.id !== m.track.id) } : d))
+  const resolve = useAction(async (m: UploadMatch, action: 'release' | 'reject') => {
+    setDeciding(m.id)
+    try {
+      await api.resolveDuplicate(m.id, { action })
+    } catch (e) {
+      // Someone else decided it meanwhile: show the server's message and the list as it is now.
+      if (isApiError(e, 'conflict') || isApiError(e, 'not_found')) q.reload()
+      throw e
+    } finally {
+      setDeciding(null)
+    }
+    drop(m)
+    toast(action === 'release' ? `“${m.track.title}” is live` : `“${m.track.title}” was rejected and ${m.track.artistName} got a strike`)
+  })
+  return (
+    <AdminPage title="Duplicate uploads" intro="Uploads held because they sound like another artist’s track or a taken-down one. Listen to both, then release or reject.">
+      <ActionError error={resolve.error} />
+      <QueryView query={q}>
+        {(data) =>
+          data.items.length ? (
+            <ul className="list-plain">
+              {data.items.map((m) => (
+                <li key={m.id} className="item-card">
+                  <div className="row between">
+                    <span className="muted">{REASON[m.reason] ?? m.reason}</span>
+                    <span className="dup-score">
+                      <strong className="num">{Math.round(m.score * 100)}%</strong> match
+                    </span>
+                  </div>
+                  <div className="dup-pair">
+                    <MatchSide heading="New upload" track={m.track} date={`Held ${formatDateTime(m.createdAt)}`} />
+                    <MatchSide heading="Sounds like" track={m.matched} />
+                  </div>
+                  <div className="row end">
+                    <Button label={`Reject “${m.track.title}”`} variant="destructive" disabled={deciding !== null} onClick={() => setRejecting(m)} />
+                    <Button label={`Release “${m.track.title}”`} variant="primary" loading={deciding === m.id && !rejecting} disabled={deciding !== null && deciding !== m.id} onClick={() => void resolve.run(m, 'release')} />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <EmptyState compact title="Nothing is held" description="Uploads that sound like another track wait here for review." />
+          )
+        }
+      </QueryView>
+      <ConfirmDialog
+        open={!!rejecting}
+        onClose={() => setRejecting(null)}
+        title={rejecting ? `Reject “${rejecting.track.title}”?` : 'Reject this upload?'}
+        description={`The upload is taken down and ${rejecting?.track.artistName ?? 'its artist'} gets a strike, as for an upheld copyright notice. Repeated strikes suspend the artist.`}
+        confirmLabel="Reject and give a strike"
+        destructive
+        loading={resolve.pending}
+        onConfirm={async () => {
+          if (rejecting) await resolve.run(rejecting, 'reject')
+          setRejecting(null)
+        }}
+      />
     </AdminPage>
   )
 }

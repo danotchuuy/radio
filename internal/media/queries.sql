@@ -270,3 +270,55 @@ SELECT artist_id FROM tracks WHERE id = $1;
 
 -- name: CountTracksCreatedSince :one
 SELECT count(*)::bigint FROM tracks WHERE artist_id = $1 AND created_at >= sqlc.arg(since)::timestamptz;
+
+-- Duplicate check --------------------------------------------------------------
+
+-- Fingerprints worth comparing with a new one: those sharing the most exact
+-- values. Withdrawn tracks are left out; taken-down ones are kept.
+-- name: FingerprintCandidates :many
+SELECT f.track_id, f.artist_id, f.fp, t.status
+FROM track_fingerprints f
+JOIN tracks t ON t.id = f.track_id
+WHERE f.keys && sqlc.arg(keys)::int[] AND f.track_id <> sqlc.arg(track_id) AND t.deleted_at IS NULL
+ORDER BY cardinality(ARRAY(SELECT unnest(f.keys) INTERSECT SELECT unnest(sqlc.arg(keys)::int[]))) DESC
+LIMIT 25;
+
+-- name: UpsertFingerprint :exec
+INSERT INTO track_fingerprints (track_id, artist_id, fp, keys) VALUES ($1, $2, $3, $4)
+ON CONFLICT (track_id) DO UPDATE SET fp = EXCLUDED.fp, keys = EXCLUDED.keys, created_at = now();
+
+-- name: InsertUploadMatch :exec
+INSERT INTO upload_matches (track_id, matched_track_id, score, reason) VALUES ($1, $2, $3, $4);
+
+-- name: MarkTrackHeld :execrows
+UPDATE tracks SET status = 'held', hls_prefix = $2, preview_key = $3, enc_key = $4, duration_ms = $5
+WHERE id = $1 AND status = 'processing' AND deleted_at IS NULL;
+
+-- name: ListOpenMatches :many
+SELECT m.id, m.track_id, m.matched_track_id, m.score, m.reason, m.created_at,
+       t.title AS track_title, t.preview_key AS track_preview, a.id AS artist_id, a.slug AS artist_slug, a.name AS artist_name,
+       mt.title AS matched_title, mt.status AS matched_status, mt.preview_key AS matched_preview,
+       ma.id AS matched_artist_id, ma.slug AS matched_artist_slug, ma.name AS matched_artist_name
+FROM upload_matches m
+JOIN tracks t ON t.id = m.track_id
+JOIN artists a ON a.id = t.artist_id
+JOIN tracks mt ON mt.id = m.matched_track_id
+JOIN artists ma ON ma.id = mt.artist_id
+WHERE m.resolved_at IS NULL
+ORDER BY m.created_at, m.id
+LIMIT 200;
+
+-- name: LockMatch :one
+SELECT m.id, m.track_id, m.resolved_at, t.status AS track_status, t.artist_id
+FROM upload_matches m JOIN tracks t ON t.id = m.track_id
+WHERE m.id = $1
+FOR UPDATE OF m, t;
+
+-- name: ResolveMatches :exec
+-- Resolves every open match of the track: one decision covers them all.
+UPDATE upload_matches SET resolved_at = now(), resolution = sqlc.arg(resolution), resolved_by = sqlc.arg(resolved_by), note = sqlc.arg(note)
+WHERE track_id = sqlc.arg(track_id) AND resolved_at IS NULL;
+
+-- name: ReleaseHeldTrack :execrows
+UPDATE tracks SET status = 'live', published_at = COALESCE(published_at, now())
+WHERE id = $1 AND status = 'held';

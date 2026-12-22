@@ -35,6 +35,7 @@ const TRACK_STATUS: Record<TrackStatus, { label: string; tone: Tone }> = {
   live: { label: 'Live', tone: 'success' },
   failed: { label: 'Conversion failed', tone: 'error' },
   taken_down: { label: 'Taken down', tone: 'warning' },
+  held: { label: 'Held for review', tone: 'warning' },
 }
 
 export function TrackStatusBadge({ status }: { status: TrackStatus }) {
@@ -104,7 +105,7 @@ export function useUpload<L extends UploadLink>(requestLink: (file: File) => Pro
   return { state, start, cancel, reset: () => set({ phase: 'idle' }) }
 }
 
-/** Re-reads a track every few seconds while it is being converted, until it is live or has failed. */
+/** Re-reads a track every few seconds while it is being converted, until it is live, held or has failed. */
 export function useTrackPolling(track: Track, onChange: (t: Track) => void, intervalMs = 3000): void {
   const cb = useRef(onChange)
   useEffect(() => {

@@ -22,6 +22,7 @@ const ArtistAccess = lazy(() => import('../pages/artist/Access').then((m) => ({ 
 const Redeem = lazy(() => import('../pages/Redeem').then((m) => ({ default: m.Redeem })))
 const ArtistTakedowns = lazy(() => import('../pages/artist/Takedowns').then((m) => ({ default: m.ArtistTakedowns })))
 const AdminTakedowns = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminTakedowns })))
+const AdminDuplicates = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminDuplicates })))
 const AdminFlags = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminFlags })))
 const AdminMonths = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminMonths })))
 const AdminPayouts = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminPayouts })))
@@ -69,6 +70,7 @@ export function AppRoutes() {
           <Route path="/artist/takedowns" element={<RequireArtist><ArtistTakedowns /></RequireArtist>} />
           <Route path="/admin" element={<Navigate to="/admin/takedowns" replace />} />
           <Route path="/admin/takedowns" element={<RequireAdmin><AdminTakedowns /></RequireAdmin>} />
+          <Route path="/admin/duplicates" element={<RequireAdmin><AdminDuplicates /></RequireAdmin>} />
           <Route path="/admin/flags" element={<RequireAdmin><AdminFlags /></RequireAdmin>} />
           <Route path="/admin/months" element={<RequireAdmin><AdminMonths /></RequireAdmin>} />
           <Route path="/admin/payouts" element={<RequireAdmin><AdminPayouts /></RequireAdmin>} />

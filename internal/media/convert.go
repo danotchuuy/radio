@@ -174,20 +174,37 @@ func (m *Module) convert(ctx context.Context, trackID uuid.UUID, wantETag string
 		return err
 	}
 
+	fp := m.fingerprint(ctx, trackID, src)
+	match, err := m.findMatch(ctx, trackID, artistID, fp)
+	if err != nil {
+		return err
+	}
+
 	tx, err := m.d.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
 	pk := previewKey(trackID)
-	rows, err := store.New(tx).MarkTrackLive(ctx, store.MarkTrackLiveParams{
-		ID:         trackID,
-		HlsPrefix:  &prefix,
-		PreviewKey: &pk,
-		EncKey:     key,
-		DurationMs: int32(duration / time.Millisecond),
-		Now:        m.now(),
-	})
+	var rows int64
+	if match == nil {
+		rows, err = store.New(tx).MarkTrackLive(ctx, store.MarkTrackLiveParams{
+			ID:         trackID,
+			HlsPrefix:  &prefix,
+			PreviewKey: &pk,
+			EncKey:     key,
+			DurationMs: int32(duration / time.Millisecond),
+			Now:        m.now(),
+		})
+	} else {
+		rows, err = store.New(tx).MarkTrackHeld(ctx, store.MarkTrackHeldParams{
+			ID:         trackID,
+			HlsPrefix:  &prefix,
+			PreviewKey: &pk,
+			EncKey:     key,
+			DurationMs: int32(duration / time.Millisecond),
+		})
+	}
 	if err != nil {
 		return err
 	}
@@ -204,6 +221,23 @@ func (m *Module) convert(ctx context.Context, trackID uuid.UUID, wantETag string
 	}
 	if err := store.New(tx).SetStreamBytes(ctx, store.SetStreamBytesParams{ID: trackID, StreamBytes: &streamBytes}); err != nil {
 		return err
+	}
+	if fp != nil {
+		if err := store.New(tx).UpsertFingerprint(ctx, store.UpsertFingerprintParams{TrackID: trackID, ArtistID: artistID, Fp: toInt32s(fp), Keys: fingerprintKeys(fp)}); err != nil {
+			return err
+		}
+	}
+	if match != nil {
+		if err := store.New(tx).InsertUploadMatch(ctx, store.InsertUploadMatchParams{TrackID: trackID, MatchedTrackID: match.TrackID, Score: float32(match.Score), Reason: match.Reason}); err != nil {
+			return err
+		}
+		if err := audit.Write(ctx, tx, audit.Entry{
+			Actor: "system", Action: "track.held", SubjectType: "track", SubjectID: trackID.String(),
+			Details: map[string]any{"matchedTrackId": match.TrackID, "score": match.Score, "reason": match.Reason},
+		}); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
 	}
 	if err := audit.Write(ctx, tx, audit.Entry{
 		Actor: "system", Action: "track.live", SubjectType: "track", SubjectID: trackID.String(),

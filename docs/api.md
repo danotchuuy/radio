@@ -196,7 +196,8 @@ type GenreCount = Genre & { releases: number }
 type SearchResults = { artists: ArtistCard[]; releases: Release[]; tracks: Track[] }
 type Track = { id: string; artist: ArtistCard; releaseId: string | null; title: string; position: number;
   durationMs: number; credits: {role: string; name: string}[];
-  status: 'pending_upload'|'processing'|'live'|'failed'|'taken_down';
+  status: 'pending_upload'|'processing'|'live'|'failed'|'taken_down'
+    | 'held';                          // converted, waiting for an admin: it sounds like another artist's or a taken-down track
   previewUrl: string | null;
   artworkUrl: string | null;  // the track's own artwork if it has one, else its release's
   ownArtwork: boolean;        // whether artworkUrl is the track's own
@@ -327,6 +328,8 @@ type MyAccess = { artist: ArtistCard; expiresAt: string }
 | `POST /api/artist/tracks/{id}/upload` | artist | `{contentType,sizeBytes}` → `{uploadUrl,method:'PUT',headers,expiresAt}` one-time R2 link. 422 over the file size limit; 409 `storage_full` when the file doesn't fit the artist's storage |
 | `POST /api/artist/tracks/{id}/upload/complete` | artist | → `Track` (status `processing`; conversion job enqueued). Checks the limits again |
 | `GET /api/admin/artists/{slug}/limits` | admin | → `AdminLimits` |
+| `GET /api/admin/duplicates` | admin | → `{items: UploadMatch[]}`: held uploads, oldest first |
+| `POST /api/admin/duplicates/{id}/resolve` | admin | `{action:'release'|'reject', note?}` → 204. `release` publishes the upload; `reject` takes it down and counts a strike against its artist, like an upheld notice. 409 once decided |
 | `PUT /api/admin/artists/{slug}/limits` | admin | `LimitsOverride` → `AdminLimits`. Replaces the artist's overrides; `{}` returns them to the site settings |
 | `POST /api/artist/releases/{id}/artwork` | artist | `{contentType,sizeBytes}` → upload link as above, plus `key` |
 | `POST /api/artist/releases/{id}/artwork/complete` | artist | `{key}` → `{artworkUrl}` |
@@ -339,6 +342,12 @@ type MyAccess = { artist: ArtistCard; expiresAt: string }
 | `POST /api/play/sessions/{id}/heartbeat` | as for play | `{positionMs,segment}` → `{token?,expiresAt?}` (new token when near expiry) |
 | `POST /api/play/sessions/{id}/end` | as for play | → 204 |
 
+Duplicate check: while converting, the worker fingerprints the first two minutes of each upload with
+Chromaprint (`fpcalc`) and compares it with the site's own tracks, taken-down ones included. A close
+match with another artist's track, or with any taken-down track, leaves the upload `held` instead of
+`live`; matches with the artist's own tracks pass (remasters, alternate versions). Nothing is sent
+to an outside service. If `fpcalc` fails, the track is published unchecked and the error is logged.
+
 Upload limits: the largest audio file (`UPLOAD_MAX_MB`), the longest track (`UPLOAD_MAX_MINUTES`;
 a longer one fails conversion), new tracks per day (`UPLOADS_PER_DAY`, checked when a track is created)
 and storage. Storage counts each track's original file and, while it can be streamed, its converted
@@ -348,6 +357,12 @@ of the artist's music by paying members, up to `STORAGE_MAX_MB`. An admin can ov
 per artist. Nothing published is removed when an artist is over a limit. Images don't count.
 
 ```ts
+type UploadMatch = { id: string; track: MatchTrack;   // the held upload
+  matched: MatchTrack;                                  // the track it sounds like
+  score: number;                                        // 0.6–1, 1 identical
+  reason: 'other_artist' | 'taken_down'; createdAt: string }
+type MatchTrack = { id: string; title: string; status: Track['status']; previewUrl: string | null;
+  artistId: string; artistSlug: string; artistName: string }
 type UploadLimits = { maxFileBytes: number; maxMinutes: number; tracksPerDay: number;
   storageBytes: number;                 // the allowance
   storageSet: boolean;                  // fixed by an admin rather than earned
