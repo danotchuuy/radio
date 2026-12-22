@@ -128,6 +128,17 @@ func (q *Queries) CountEarlierPlaysOfTrack(ctx context.Context, arg CountEarlier
 	return count, err
 }
 
+const countHeldUploads = `-- name: CountHeldUploads :one
+SELECT count(DISTINCT track_id) FROM upload_matches WHERE resolved_at IS NULL
+`
+
+func (q *Queries) CountHeldUploads(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countHeldUploads)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countLiveSessions = `-- name: CountLiveSessions :one
 SELECT count(*) FROM play_sessions
 WHERE user_id = $1 AND ended_at IS NULL AND last_heartbeat_at > $2::timestamptz

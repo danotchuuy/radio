@@ -305,6 +305,11 @@ export function createApi(options: ApiOptions = {}) {
       post<T.FraudFlag>(`/api/admin/flags/${id(flagId)}/resolve`, { outcome }),
 
     // Moderation
+    reviewCounts: (signal?: AbortSignal) => get<T.ReviewCounts>('/api/admin/review', undefined, signal),
+    newArtists: (signal?: AbortSignal) => get<{ items: T.NewArtist[] }>('/api/admin/new-artists', undefined, signal),
+    /** 409 when another admin has already reviewed the artist. */
+    markArtistReviewed: (artistId: string, body: { note?: string }) =>
+      post<void>(`/api/admin/new-artists/${id(artistId)}/reviewed`, body),
     submitTakedown: (body: {
       trackId: string
       claimantName: string

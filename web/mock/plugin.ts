@@ -353,6 +353,7 @@ on('POST', '/api/artist', (c) => {
   db.artists.push(card)
   const p: T.ArtistProfile = { ...card, bio: '', links: [], termsAcceptedAt: new Date().toISOString(), stripeConnected: false, payoutsEnabled: false, payoutsPaused: false, twitchLinked: false, twitchTier: null, patreonLinked: false, patreonMinCents: null }
   db.profiles.set(card.id, p)
+  db.artistJoinedAt.set(card.id, new Date().toISOString())
   u.artistId = card.id
   return db.profileOf(card.id)
 })
@@ -1165,6 +1166,53 @@ on('POST', '/api/takedowns', (c) => {
   if (!c.body.claimantName || !c.body.claimantEmail || !c.body.noticeText || c.body.swornStatement !== true) fail(422, 'invalid', 'The notice is incomplete.')
   db.takedowns.unshift({ id: randomUUID(), track: t, claimantName: String(c.body.claimantName), noticeText: String(c.body.noticeText), receivedAt: new Date().toISOString(), status: 'received', actionNote: '', counterNotice: null })
   return send(202)
+})
+// Admin review (internal/moderation/review.go)
+/** When a track came out: its release's date, else when it was made through the mock. */
+const publishedAt = (t: T.Track): string | null => {
+  const r = t.releaseId ? db.releases.find((x) => x.id === t.releaseId) : undefined
+  if (r) return db.outAt(r)
+  const made = db.trackCreatedAt.get(t.id)
+  return made ? new Date(made).toISOString() : null
+}
+/** Artists with a live track that no admin has reviewed, oldest first (by their first live track). */
+const newArtists = (): T.NewArtist[] =>
+  db.artists
+    .flatMap((a) => {
+      if (db.artistReviews.has(a.id)) return []
+      const live = db.tracks
+        .filter((t) => t.artist.id === a.id && t.status === 'live')
+        .map((t) => ({ t, at: publishedAt(t) }))
+        .sort((x, y) => (x.at ?? '').localeCompare(y.at ?? '') || x.t.id.localeCompare(y.t.id))
+      if (!live.length) return []
+      const joinedAt = db.artistJoinedAt.get(a.id) ?? new Date(0).toISOString()
+      const firstLiveAt = live.map((x) => x.at).filter((x): x is string => !!x).sort()[0] ?? joinedAt
+      return [{
+        id: a.id, slug: a.slug, name: a.name, joinedAt, firstLiveAt, liveTracks: live.length,
+        tracks: live.slice(0, 5).map(({ t, at }) => ({ id: t.id, title: t.title, durationMs: t.durationMs, previewUrl: t.previewUrl, publishedAt: at })),
+      }]
+    })
+    .sort((x, y) => x.firstLiveAt.localeCompare(y.firstLiveAt) || x.id.localeCompare(y.id))
+on('GET', '/api/admin/review', (c) => {
+  needAdmin(c.req)
+  return {
+    takedowns: db.takedowns.filter((t) => t.status === 'received').length,
+    flags: db.flags.filter((f) => f.status === 'open').length,
+    payouts: db.adminPayouts.filter((p) => p.status === 'pending' && p.needsReview).length,
+    heldUploads: db.tracks.filter((t) => t.status === 'held').length,
+    newArtists: newArtists().length,
+  } satisfies T.ReviewCounts
+})
+on('GET', '/api/admin/new-artists', (c) => (needAdmin(c.req), { items: newArtists() }))
+on('POST', '/api/admin/new-artists/{id}/reviewed', (c, id) => {
+  const admin = needAdmin(c.req)
+  const note = String(c.body.note ?? '').trim()
+  if ([...note].length > 500) fail(422, 'invalid', 'Keep the note to 500 characters.')
+  if (!db.artists.some((a) => a.id === id)) fail(404, 'not_found', 'Not found.')
+  if (db.artistReviews.has(id)) fail(409, 'conflict', 'This artist has already been reviewed.')
+  db.artistReviews.set(id, { reviewedBy: admin.id, note, at: new Date().toISOString() })
+  db.audit.unshift({ id: db.audit.length + 1, actor: admin.displayName, actorUserId: admin.id, action: 'artist.reviewed', subjectType: 'artist', subjectId: id, details: { note }, createdAt: new Date().toISOString() })
+  return send(204)
 })
 on('GET', '/api/admin/takedowns', (c) => {
   needAdmin(c.req)

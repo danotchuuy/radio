@@ -371,6 +371,29 @@ func (q *Queries) ChargesToAllocate(ctx context.Context, month pgtype.Date) ([]C
 	return items, nil
 }
 
+const countOpenFlags = `-- name: CountOpenFlags :one
+SELECT count(*) FROM fraud_flags WHERE status = 'open'
+`
+
+// For the admin review page.
+func (q *Queries) CountOpenFlags(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countOpenFlags)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countStalePayouts = `-- name: CountStalePayouts :one
+SELECT count(*) FROM payouts WHERE status = 'pending' AND created_at < $1::timestamptz
+`
+
+func (q *Queries) CountStalePayouts(ctx context.Context, before time.Time) (int64, error) {
+	row := q.db.QueryRow(ctx, countStalePayouts, before)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const flagPayoutForReview = `-- name: FlagPayoutForReview :execrows
 UPDATE payouts SET failure_reason = $1
 WHERE id = $2 AND status = 'pending' AND failure_reason IS NULL

@@ -38,6 +38,33 @@ func (q *Queries) AddStrike(ctx context.Context, arg AddStrikeParams) (AddStrike
 	return i, err
 }
 
+const countNewArtists = `-- name: CountNewArtists :one
+SELECT count(*) FROM artists a
+WHERE a.suspended_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM artist_reviews r WHERE r.artist_id = a.id)
+  AND EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = a.id AND t.status = 'live' AND radio_release_out(t.release_id) AND t.deleted_at IS NULL)
+`
+
+func (q *Queries) CountNewArtists(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countNewArtists)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countOpenTakedowns = `-- name: CountOpenTakedowns :one
+
+SELECT count(*) FROM takedowns WHERE status = 'received'
+`
+
+// Counts for the review page -----------------------------------------------------
+func (q *Queries) CountOpenTakedowns(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countOpenTakedowns)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countOtherStandingTakedowns = `-- name: CountOtherStandingTakedowns :one
 SELECT count(*) FROM takedowns
 WHERE track_id = $1 AND id <> $2 AND status IN ('removed', 'counter_noticed')
@@ -53,6 +80,25 @@ func (q *Queries) CountOtherStandingTakedowns(ctx context.Context, arg CountOthe
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const insertArtistReview = `-- name: InsertArtistReview :execrows
+INSERT INTO artist_reviews (artist_id, reviewed_by, note) VALUES ($1, $2, $3)
+ON CONFLICT (artist_id) DO NOTHING
+`
+
+type InsertArtistReviewParams struct {
+	ArtistID   uuid.UUID
+	ReviewedBy *uuid.UUID
+	Note       string
+}
+
+func (q *Queries) InsertArtistReview(ctx context.Context, arg InsertArtistReviewParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertArtistReview, arg.ArtistID, arg.ReviewedBy, arg.Note)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const insertTakedown = `-- name: InsertTakedown :one
@@ -78,6 +124,101 @@ func (q *Queries) InsertTakedown(ctx context.Context, arg InsertTakedownParams) 
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const listNewArtistTracks = `-- name: ListNewArtistTracks :many
+SELECT t.id, t.artist_id, t.title, t.duration_ms, t.preview_key, t.published_at
+FROM tracks t
+WHERE t.artist_id = ANY($1::uuid[]) AND t.status = 'live' AND radio_release_out(t.release_id) AND t.deleted_at IS NULL
+ORDER BY t.artist_id, t.published_at, t.id
+`
+
+type ListNewArtistTracksRow struct {
+	ID          uuid.UUID
+	ArtistID    uuid.UUID
+	Title       string
+	DurationMs  int32
+	PreviewKey  *string
+	PublishedAt *time.Time
+}
+
+func (q *Queries) ListNewArtistTracks(ctx context.Context, artistIds []uuid.UUID) ([]ListNewArtistTracksRow, error) {
+	rows, err := q.db.Query(ctx, listNewArtistTracks, artistIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListNewArtistTracksRow
+	for rows.Next() {
+		var i ListNewArtistTracksRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ArtistID,
+			&i.Title,
+			&i.DurationMs,
+			&i.PreviewKey,
+			&i.PublishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNewArtists = `-- name: ListNewArtists :many
+
+SELECT a.id, a.slug, a.name, a.created_at,
+       COALESCE((SELECT min(t.published_at) FROM tracks t WHERE t.artist_id = a.id AND t.status = 'live' AND radio_release_out(t.release_id) AND t.deleted_at IS NULL), a.created_at)::timestamptz AS first_live_at,
+       (SELECT count(*) FROM tracks t WHERE t.artist_id = a.id AND t.status = 'live' AND radio_release_out(t.release_id) AND t.deleted_at IS NULL)::bigint AS live_tracks
+FROM artists a
+WHERE a.suspended_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM artist_reviews r WHERE r.artist_id = a.id)
+  AND EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = a.id AND t.status = 'live' AND radio_release_out(t.release_id) AND t.deleted_at IS NULL)
+ORDER BY first_live_at, a.id
+LIMIT 100
+`
+
+type ListNewArtistsRow struct {
+	ID          uuid.UUID
+	Slug        string
+	Name        string
+	CreatedAt   time.Time
+	FirstLiveAt time.Time
+	LiveTracks  int64
+}
+
+// New artists ------------------------------------------------------------------
+// Artists with music out that no admin has looked at, oldest first, with
+// their first few tracks.
+func (q *Queries) ListNewArtists(ctx context.Context) ([]ListNewArtistsRow, error) {
+	rows, err := q.db.Query(ctx, listNewArtists)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListNewArtistsRow
+	for rows.Next() {
+		var i ListNewArtistsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Slug,
+			&i.Name,
+			&i.CreatedAt,
+			&i.FirstLiveAt,
+			&i.LiveTracks,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listTakedowns = `-- name: ListTakedowns :many

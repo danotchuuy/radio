@@ -2035,6 +2035,125 @@ try {
   await acCtx.close()
   await lsCtx.close()
 
+  // ---- Admin review ----
+  const reviewCtx = await newContext()
+  const rv = await reviewCtx.newPage()
+  /** A call to the mock API from the page, with the session cookie and the CSRF header. */
+  const callApi = (p, method, path, body) =>
+    p.evaluate(
+      async ([method, path, body]) => {
+        const r = await fetch(path, { method, headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'radio' }, body: body === undefined ? undefined : JSON.stringify(body) })
+        return { status: r.status, body: r.status === 204 ? null : await r.json() }
+      },
+      [method, path, body],
+    )
+  const tile = (label) => rv.getByRole('list', { name: 'Waiting for review' }).getByRole('link', { name: new RegExp(`^${label}`) })
+  const navCount = async (label) => {
+    const badge = rv.getByRole('navigation', { name: 'Admin' }).getByRole('link', { name: new RegExp(`^${label}`) }).locator('.nav-count')
+    return (await badge.count()) ? Number(await badge.innerText()) : 0
+  }
+  await step('review: the admin lands on the overview, with a tile and a nav count for each queue', async () => {
+    await signIn(rv, 'admin@mock.test', '/admin')
+    await rv.getByRole('heading', { level: 1, name: 'Review' }).waitFor()
+    const counts = (await callApi(rv, 'GET', '/api/admin/review')).body
+    assert(counts.newArtists === 2, `unexpected seed counts ${JSON.stringify(counts)}`)
+    const labels = { takedowns: 'Takedown notices', flags: 'Fraud flags', payouts: 'Payouts', heldUploads: 'Held uploads', newArtists: 'New artists' }
+    for (const [key, label] of Object.entries(labels)) {
+      const text = await tile(label).innerText()
+      assert(text.includes(String(counts[key])), `the ${label} tile does not show ${counts[key]}: ${text}`)
+      assert(text.includes('Nothing waiting') === (counts[key] === 0), `the ${label} tile has the wrong note: ${text}`)
+      assert(((await tile(label).getAttribute('class')) ?? '').includes('is-waiting') === counts[key] > 0, `the ${label} tile does not stand out right`)
+    }
+    const total = Object.values(counts).reduce((a, b) => a + b, 0)
+    await rv.getByText(`${total} things wait for a person.`).waitFor()
+    assert((await tile('Held uploads').getAttribute('href')) === '/admin/duplicates', 'the held uploads tile does not link to the duplicates queue')
+    for (const [key, label] of [['takedowns', 'Takedowns'], ['flags', 'Fraud flags'], ['payouts', 'Payouts'], ['newArtists', 'New artists']]) {
+      assert((await navCount(label)) === counts[key], `the ${label} nav count is not ${counts[key]}`)
+    }
+    assert((await navCount('Months')) === 0, 'Months has a count')
+    await rv.screenshot({ path: join(out, 'admin-review.png'), fullPage: true })
+    await rv.setViewportSize({ width: 390, height: 800 })
+    const overflow = await rv.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+    assert(overflow <= 1, `the overview overflows sideways by ${overflow}px on a phone`)
+    await rv.screenshot({ path: join(out, 'admin-review-mobile.png'), fullPage: true })
+    await rv.setViewportSize({ width: 1280, height: 860 })
+    // The takedowns tile opens that queue.
+    await tile('Takedown notices').click()
+    await rv.waitForURL((u) => u.pathname === '/admin/takedowns')
+    await rv.getByRole('heading', { level: 1, name: 'Takedown queue' }).waitFor()
+  })
+  await step('review: the new-artists tile opens the queue; a preview plays; marking reviewed with a note is logged', async () => {
+    await rv.getByRole('link', { name: /^Review/ }).click()
+    await tile('New artists').click()
+    await rv.waitForURL((u) => u.pathname === '/admin/new-artists')
+    const cards = rv.locator('li.new-artist')
+    await cards.first().waitFor()
+    assert((await cards.count()) === 2, `${await cards.count()} new artists listed`)
+    const names = await rv.locator('.new-artist-name').allInnerTexts()
+    assert(names.join('|') === 'The Quiet Tens|Inès Moreau', `not oldest first: ${names.join(', ')}`)
+    const quiet = cards.filter({ hasText: 'The Quiet Tens' })
+    const qt = await quiet.innerText()
+    for (const v of ['4 live tracks', 'Joined', 'May 30, 2026', 'First live', 'Jun 9, 2026', 'Mile 1', 'Last Exit']) assert(qt.includes(v), `the card lacks “${v}”: ${qt}`)
+    assert((await quiet.getByRole('link', { name: 'The Quiet Tens' }).getAttribute('href')) === '/artists/the-quiet-tens', 'the name does not link to the public page')
+    assert((await quiet.locator('audio').count()) === 4, 'not one preview per track')
+    const audio = quiet.locator('audio[aria-label="Preview of Mile 1"]')
+    await audio.evaluate((a) => a.play())
+    await until(() => audio.evaluate((a) => !a.paused && a.currentTime > 0), 'the preview to play')
+    // Starting another preview pauses the first.
+    const other = quiet.locator('audio[aria-label="Preview of Mile 40"]')
+    await other.evaluate((a) => a.play())
+    await until(() => audio.evaluate((a) => a.paused), 'the first preview to pause')
+    await other.evaluate((a) => a.pause())
+    await rv.screenshot({ path: join(out, 'admin-new-artists.png'), fullPage: true })
+    await rv.setViewportSize({ width: 390, height: 800 })
+    const overflow = await rv.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+    assert(overflow <= 1, `the new artists queue overflows sideways by ${overflow}px on a phone`)
+    await rv.screenshot({ path: join(out, 'admin-new-artists-mobile.png'), fullPage: true })
+    await rv.setViewportSize({ width: 1280, height: 860 })
+    // A note over 500 characters is refused before anything is sent.
+    await quiet.getByLabel('Note').fill('x'.repeat(501))
+    await quiet.getByRole('button', { name: 'Mark reviewed' }).click()
+    await quiet.getByText('Keep the note to 500 characters.').first().waitFor()
+    await quiet.getByLabel('Note').fill('Original instrumentals, fine.')
+    await quiet.getByRole('button', { name: 'Mark reviewed' }).click()
+    await rv.getByText('The Quiet Tens marked reviewed').first().waitFor()
+    await quiet.waitFor({ state: 'detached' })
+    await until(async () => (await navCount('New artists')) === 1, 'the new artists count to drop to 1')
+    // Another admin reviews Inès Moreau meanwhile: the server's 409 is shown.
+    const ines = cards.filter({ hasText: 'Inès Moreau' })
+    const id = (await callApi(rv, 'GET', '/api/admin/new-artists')).body.items[0].id
+    assert((await callApi(rv, 'POST', `/api/admin/new-artists/${id}/reviewed`, {})).status === 204, 'the other admin could not review')
+    const twice = await callApi(rv, 'POST', `/api/admin/new-artists/${id}/reviewed`, {})
+    assert(twice.status === 409, `a second review answered ${twice.status}`)
+    assert((await callApi(rv, 'POST', `/api/admin/new-artists/${id}/reviewed`, { note: 'y'.repeat(501) })).status === 422, 'a long note was accepted')
+    await ines.getByRole('button', { name: 'Mark reviewed' }).click()
+    await ines.getByText('This artist has already been reviewed.').waitFor()
+    await until(async () => (await navCount('New artists')) === 0, 'the new artists count to drop to 0')
+    await rv.reload()
+    await rv.getByRole('heading', { name: 'Everyone is reviewed' }).waitFor()
+    await rv.screenshot({ path: join(out, 'admin-new-artists-empty.png'), fullPage: true })
+    await rv.getByRole('link', { name: /^Review/ }).click()
+    assert((await tile('New artists').innerText()).includes('Nothing waiting'), 'the new artists tile still shows something waiting')
+    await rv.screenshot({ path: join(out, 'admin-review-after.png'), fullPage: true })
+    await rv.getByRole('navigation', { name: 'Admin' }).getByRole('link', { name: 'Audit log' }).click()
+    const entry = rv.getByRole('row').filter({ hasText: 'artist.reviewed' }).filter({ hasText: 'Original instrumentals, fine.' })
+    await entry.waitFor()
+  })
+  await step('review: a non-admin is refused the overview, the queue and the API', async () => {
+    const memberCtx = await newContext()
+    const mp = await memberCtx.newPage()
+    await signIn(mp, 'member@mock.test', '/browse')
+    for (const path of ['/admin', '/admin/new-artists']) {
+      await mp.goto(path)
+      await mp.getByRole('heading', { name: 'Not allowed' }).waitFor()
+    }
+    assert((await callApi(mp, 'GET', '/api/admin/review')).status === 403, 'a member read the review counts')
+    assert((await callApi(mp, 'GET', '/api/admin/new-artists')).status === 403, 'a member read the new artists')
+    assert((await callApi(mp, 'POST', '/api/admin/new-artists/a1000000-0000-4000-8000-000000000002/reviewed', {})).status === 403, 'a member marked an artist reviewed')
+    await memberCtx.close()
+  })
+  await reviewCtx.close()
+
   // ---- Admin ----
   const adminCtx = await newContext()
   const dp = await adminCtx.newPage()

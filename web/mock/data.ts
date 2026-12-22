@@ -359,6 +359,15 @@ export const audit: T.AuditEntry[] = [
   { id: 1, actor: 'system', actorUserId: null, action: 'payout.run', subjectType: 'month', subjectId: month(-3), details: { transfers: 10 }, createdAt: iso(-56) },
 ]
 
+/** When each artist joined. Artists made through the mock are added when they are made. */
+export const artistJoinedAt = new Map<string, string>([
+  [artists[0]!.id, iso(-400)],
+  [artists[1]!.id, '2026-07-20T09:30:00.000Z'],
+  [artists[2]!.id, '2026-05-30T16:10:00.000Z'],
+])
+/** Artists an admin has reviewed (internal/moderation's artist_reviews). Harbour Lights is; the other two wait. */
+export const artistReviews = new Map<string, { reviewedBy: string; note: string; at: string }>([[artists[0]!.id, { reviewedBy: users[2]!.id, note: '', at: iso(-390) }]])
+
 export const adminPayouts: T.AdminPayout[] = [
   { id: randomUUID(), month: month(-1), amountCents: 14_230, status: 'pending', paidAt: null, artist: artists[0]!, needsReview: true, failureReason: null, stripeTransferId: null, createdAt: iso(-2) },
   { id: randomUUID(), month: month(-1), amountCents: 8120, status: 'pending', paidAt: null, artist: artists[1]!, needsReview: false, failureReason: null, stripeTransferId: null, createdAt: iso(0) },

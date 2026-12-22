@@ -21,6 +21,9 @@ const ArtistPayouts = lazy(() => import('../pages/artist/Payouts').then((m) => (
 const ArtistAccess = lazy(() => import('../pages/artist/Access').then((m) => ({ default: m.ArtistAccess })))
 const Redeem = lazy(() => import('../pages/Redeem').then((m) => ({ default: m.Redeem })))
 const ArtistTakedowns = lazy(() => import('../pages/artist/Takedowns').then((m) => ({ default: m.ArtistTakedowns })))
+const AdminLayout = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminLayout })))
+const AdminReview = lazy(() => import('../pages/admin/Review').then((m) => ({ default: m.AdminReview })))
+const AdminNewArtists = lazy(() => import('../pages/admin/Review').then((m) => ({ default: m.AdminNewArtists })))
 const AdminTakedowns = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminTakedowns })))
 const AdminDuplicates = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminDuplicates })))
 const AdminFlags = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminFlags })))
@@ -68,14 +71,17 @@ export function AppRoutes() {
           <Route path="/artist/access" element={<RequireArtist><ArtistAccess /></RequireArtist>} />
           <Route path="/redeem" element={<Redeem />} />
           <Route path="/artist/takedowns" element={<RequireArtist><ArtistTakedowns /></RequireArtist>} />
-          <Route path="/admin" element={<Navigate to="/admin/takedowns" replace />} />
-          <Route path="/admin/takedowns" element={<RequireAdmin><AdminTakedowns /></RequireAdmin>} />
-          <Route path="/admin/duplicates" element={<RequireAdmin><AdminDuplicates /></RequireAdmin>} />
-          <Route path="/admin/flags" element={<RequireAdmin><AdminFlags /></RequireAdmin>} />
-          <Route path="/admin/months" element={<RequireAdmin><AdminMonths /></RequireAdmin>} />
-          <Route path="/admin/payouts" element={<RequireAdmin><AdminPayouts /></RequireAdmin>} />
-          <Route path="/admin/limits" element={<RequireAdmin><AdminUploadLimits /></RequireAdmin>} />
-          <Route path="/admin/audit" element={<RequireAdmin><AdminAudit /></RequireAdmin>} />
+          <Route path="/admin" element={<RequireAdmin><AdminLayout /></RequireAdmin>}>
+            <Route index element={<AdminReview />} />
+            <Route path="takedowns" element={<AdminTakedowns />} />
+            <Route path="duplicates" element={<AdminDuplicates />} />
+            <Route path="flags" element={<AdminFlags />} />
+            <Route path="months" element={<AdminMonths />} />
+            <Route path="payouts" element={<AdminPayouts />} />
+            <Route path="new-artists" element={<AdminNewArtists />} />
+            <Route path="limits" element={<AdminUploadLimits />} />
+            <Route path="audit" element={<AdminAudit />} />
+          </Route>
           <Route path="/legal/:doc" element={<Legal />} />
           <Route path="*" element={<NotFound />} />
         </Routes>

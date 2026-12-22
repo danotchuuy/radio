@@ -349,3 +349,10 @@ WHERE (sqlc.arg(status)::text = '' OR p.status = sqlc.arg(status)::text)
   AND (sqlc.narg(month)::date IS NULL OR p.month = sqlc.narg(month)::date)
 ORDER BY p.created_at DESC, p.id
 LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
+
+-- For the admin review page.
+-- name: CountOpenFlags :one
+SELECT count(*) FROM fraud_flags WHERE status = 'open';
+
+-- name: CountStalePayouts :one
+SELECT count(*) FROM payouts WHERE status = 'pending' AND created_at < sqlc.arg(before)::timestamptz;

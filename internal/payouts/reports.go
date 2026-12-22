@@ -1,6 +1,7 @@
 package payouts
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -419,4 +420,15 @@ func (m *Module) handleAdminPayouts(w http.ResponseWriter, r *http.Request) erro
 	}
 	writeList(w, p, items)
 	return nil
+}
+
+// ReviewCounts says how many fraud flags are open and how many payouts need a
+// person to settle them, for the admin review page.
+func (m *Module) ReviewCounts(ctx context.Context) (flags, payouts int64, err error) {
+	q := store.New(m.d.Pool)
+	if flags, err = q.CountOpenFlags(ctx); err != nil {
+		return 0, 0, err
+	}
+	payouts, err = q.CountStalePayouts(ctx, m.now().Add(-staleAfter))
+	return flags, payouts, err
 }

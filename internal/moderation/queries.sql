@@ -65,3 +65,39 @@ WHERE id = sqlc.arg(id);
 UPDATE takedowns SET status = 'counter_noticed', counter_notice = sqlc.arg(counter_notice),
     counter_notice_at = now()
 WHERE id = sqlc.arg(id);
+
+-- New artists ------------------------------------------------------------------
+
+-- Artists with music out that no admin has looked at, oldest first, with
+-- their first few tracks.
+-- name: ListNewArtists :many
+SELECT a.id, a.slug, a.name, a.created_at,
+       COALESCE((SELECT min(t.published_at) FROM tracks t WHERE t.artist_id = a.id AND t.status = 'live' AND radio_release_out(t.release_id) AND t.deleted_at IS NULL), a.created_at)::timestamptz AS first_live_at,
+       (SELECT count(*) FROM tracks t WHERE t.artist_id = a.id AND t.status = 'live' AND radio_release_out(t.release_id) AND t.deleted_at IS NULL)::bigint AS live_tracks
+FROM artists a
+WHERE a.suspended_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM artist_reviews r WHERE r.artist_id = a.id)
+  AND EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = a.id AND t.status = 'live' AND radio_release_out(t.release_id) AND t.deleted_at IS NULL)
+ORDER BY first_live_at, a.id
+LIMIT 100;
+
+-- name: ListNewArtistTracks :many
+SELECT t.id, t.artist_id, t.title, t.duration_ms, t.preview_key, t.published_at
+FROM tracks t
+WHERE t.artist_id = ANY(sqlc.arg(artist_ids)::uuid[]) AND t.status = 'live' AND radio_release_out(t.release_id) AND t.deleted_at IS NULL
+ORDER BY t.artist_id, t.published_at, t.id;
+
+-- name: CountNewArtists :one
+SELECT count(*) FROM artists a
+WHERE a.suspended_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM artist_reviews r WHERE r.artist_id = a.id)
+  AND EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = a.id AND t.status = 'live' AND radio_release_out(t.release_id) AND t.deleted_at IS NULL);
+
+-- name: InsertArtistReview :execrows
+INSERT INTO artist_reviews (artist_id, reviewed_by, note) VALUES ($1, $2, $3)
+ON CONFLICT (artist_id) DO NOTHING;
+
+-- Counts for the review page -----------------------------------------------------
+
+-- name: CountOpenTakedowns :one
+SELECT count(*) FROM takedowns WHERE status = 'received';

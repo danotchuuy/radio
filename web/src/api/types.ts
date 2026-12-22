@@ -338,6 +338,31 @@ export type FraudFlag = {
 // shape of summary are assumptions.
 export type AdminMonth = { month: string; closedAt: string | null; summary: object | null }
 
+/** How many of each kind of thing wait for a person (`GET /api/admin/review`). */
+export type ReviewCounts = {
+  /** Takedown notices not acted on. */
+  takedowns: number
+  /** Open fraud flags. */
+  flags: number
+  /** Payouts whose outcome is unknown. */
+  payouts: number
+  /** Uploads held by the duplicate check. */
+  heldUploads: number
+  /** Artists with music out that no admin has reviewed. */
+  newArtists: number
+}
+
+/** An artist with music out that no admin has reviewed, with their first five live tracks. */
+export type NewArtist = {
+  id: string
+  slug: string
+  name: string
+  joinedAt: string
+  firstLiveAt: string
+  liveTracks: number
+  tracks: { id: string; title: string; durationMs: number; previewUrl: string | null; publishedAt: string | null }[]
+}
+
 export type TakedownStatus = 'received' | 'removed' | 'rejected' | 'counter_noticed' | 'restored'
 
 export type Takedown = {

@@ -146,3 +146,8 @@ func (m *Module) handleResolveDuplicate(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
+
+// HeldUploads counts uploads waiting for an admin, for the review page.
+func (m *Module) HeldUploads(ctx context.Context) (int64, error) {
+	return store.New(m.d.Pool).CountHeldUploads(ctx)
+}
