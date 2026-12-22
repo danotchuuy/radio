@@ -165,6 +165,13 @@ func TestFavorites(t *testing.T) {
 	if len(ids.IDs) != 2 || ids.IDs[0] != three || ids.IDs[1] != one {
 		t.Fatalf("ids = %v", ids.IDs)
 	}
+	e.exec(`UPDATE releases SET publish_at = now() + interval '1 day' WHERE id = $1`, rel)
+	e.want(200, e.do(me, "GET", "/api/me/favorites/ids", nil, &ids), "scheduled release")
+	if len(ids.IDs) != 0 {
+		t.Fatalf("tracks of a scheduled release shown: %v", ids.IDs)
+	}
+	e.want(404, e.do(me, "PUT", "/api/me/favorites/"+one.String(), nil, nil), "favorite a scheduled track")
+	e.exec(`UPDATE releases SET publish_at = NULL WHERE id = $1`, rel)
 	e.exec(`UPDATE artists SET suspended_at = now() WHERE id = $1`, a)
 	e.want(200, e.do(me, "GET", "/api/me/favorites", nil, &page), "suspended artist")
 	if len(page.Items) != 0 {

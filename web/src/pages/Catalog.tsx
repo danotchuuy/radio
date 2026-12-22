@@ -1,16 +1,39 @@
 import { useParams } from 'react-router'
 import { api } from '../api/client'
-import type { ArtistPage, Release } from '../api/types'
+import type { ArtistPage, Release, Upcoming } from '../api/types'
 import { PlatformIcon } from '../app/platformIcons'
 import { QueryView, Section, useTitle } from '../app/states'
 import { useQuery } from '../app/useQuery'
 import { formatDate, formatDuration } from '../lib/format'
+import { formatSchedule } from '../lib/schedule'
 import { usePlayer } from '../player/PlayerContext'
 import { TrackList } from '../player/TrackList'
 import { Button, EmptyState, Link } from '../ui'
 import { GenreLinks, ReleaseTile } from './Browse'
 
 const KIND = { album: 'Album', ep: 'EP', single: 'Single' } as const
+
+/** The artist's scheduled releases: a teaser with no music and no link, since the release page is not public yet. */
+function ComingSoon({ items }: { items: Upcoming[] }) {
+  return (
+    <Section title="Coming soon">
+      <ul className="coming-soon">
+        {items.map((u) => (
+          <li key={u.id} className="coming-soon-item">
+            {u.artworkUrl ? <img src={u.artworkUrl} alt="" loading="lazy" /> : <div className="art-fallback" aria-hidden="true" />}
+            <div className="stack" style={{ gap: 2, minWidth: 0 }}>
+              <span className="tile-title">{u.title}</span>
+              <span className="tile-sub">{KIND[u.kind]}</span>
+              <span style={{ fontSize: 14 }}>
+                Out <time dateTime={u.publishAt}>{formatSchedule(u.publishAt)}</time>
+              </span>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </Section>
+  )
+}
 
 function ArtistView({ artist }: { artist: ArtistPage }) {
   useTitle(artist.name)
@@ -46,9 +69,10 @@ function ArtistView({ artist }: { artist: ArtistPage }) {
           ) : null}
         </div>
       </header>
+      {artist.upcoming?.length ? <ComingSoon items={artist.upcoming} /> : null}
       <Section title="Releases">
         {artist.releases.length || loose.length ? null : (
-          <EmptyState compact title="Nothing released yet" description="This artist has not published any music so far." />
+          <EmptyState compact title="Nothing released yet" description={artist.upcoming?.length ? 'Their first music is coming soon.' : 'This artist has not published any music so far.'} />
         )}
         {artist.releases.length ? (
           <ul className="grid t-stagger">

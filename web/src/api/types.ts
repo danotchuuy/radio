@@ -128,8 +128,14 @@ export type AuditEntry = {
 
 export type ArtistCard = { id: string; slug: string; name: string; imageUrl: string | null }
 
-/** `tracks`: live tracks that are in no release. `genres`: genre ids of the artist's releases, most used first. */
-export type ArtistPage = ArtistCard & { bio: string; links: ProfileLink[]; releases: Release[]; tracks: Track[]; genres: string[] }
+/**
+ * `tracks`: live tracks that are in no release. `genres`: genre ids of the artist's releases, most used first.
+ * `upcoming`: the artist's scheduled releases, soonest first, without tracks.
+ */
+export type ArtistPage = ArtistCard & { bio: string; links: ProfileLink[]; releases: Release[]; tracks: Track[]; genres: string[]; upcoming: Upcoming[] }
+
+/** A scheduled release as the public artist page teases it. `publishAt`: RFC 3339 UTC. */
+export type Upcoming = { id: string; title: string; kind: ReleaseKind; artworkUrl: string | null; publishAt: string }
 
 export type ReleaseKind = 'album' | 'ep' | 'single'
 
@@ -148,6 +154,8 @@ export type Release = {
   patreonMinCents: number | null
   /** Up to 3 genre ids (from `GET /api/genres`), each once, in the artist's order. */
   genres: string[]
+  /** When a scheduled release goes public (RFC 3339 UTC); null once out or if not scheduled. */
+  publishAt: string | null
 }
 
 export type Genre = { id: string; name: string }

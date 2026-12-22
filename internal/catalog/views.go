@@ -32,6 +32,8 @@ type ArtistPage struct {
 	Tracks   []Track   `json:"tracks"` // live tracks that are in no release
 	// Genres of the artist's releases, most used first.
 	Genres []string `json:"genres"`
+	// Scheduled releases, soonest first.
+	Upcoming []Upcoming `json:"upcoming"`
 }
 
 // Link is a profile link; Platform comes from its address (internal/links).
@@ -69,6 +71,19 @@ type Release struct {
 	PatreonMinCents *int32 `json:"patreonMinCents"`
 	// Up to three ids from GET /api/genres.
 	Genres []string `json:"genres"`
+	// When a scheduled release goes public; nil when it is out or not
+	// scheduled. Only its artist sees a release before then.
+	PublishAt *time.Time `json:"publishAt"`
+}
+
+// Upcoming is a scheduled release as the public sees it on the artist's
+// page: no tracks until it is out.
+type Upcoming struct {
+	ID         uuid.UUID `json:"id"`
+	Title      string    `json:"title"`
+	Kind       string    `json:"kind"`
+	ArtworkURL *string   `json:"artworkUrl"`
+	PublishAt  time.Time `json:"publishAt"`
 }
 
 type Credit struct {

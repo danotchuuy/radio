@@ -220,13 +220,22 @@ export const genres: T.Genre[] = [
   { id: 'world', name: 'World' },
 ]
 
-export type MockRelease = Omit<T.Release, 'tracks'>
+/**
+ * A release as stored. `publishAt` is kept after it passes (as the server keeps `publish_at`): responses
+ * show it only while it is ahead. `createdAt` orders releases that were never scheduled.
+ */
+export type MockRelease = Omit<T.Release, 'tracks'> & { createdAt: string }
 export const releases: MockRelease[] = []
 export const tracks: T.Track[] = []
 
-const mkRelease = (artist: T.ArtistCard, n: number, title: string, kind: T.ReleaseKind, date: string, titles: (string | [string, T.TrackStatus])[], genres: string[], twitchTier: T.Release['twitchTier'] = null, patreonMinCents: number | null = null) => {
+/** Whether the release is scheduled and its time has not come: hidden from everyone but its artist. */
+export const scheduled = (r: { publishAt: string | null }) => !!r.publishAt && Date.parse(r.publishAt) > Date.now()
+/** When the release came out (or will): its publish time, else when it was created. */
+export const outAt = (r: MockRelease) => r.publishAt ?? r.createdAt
+
+const mkRelease = (artist: T.ArtistCard, n: number, title: string, kind: T.ReleaseKind, date: string, titles: (string | [string, T.TrackStatus])[], genres: string[], twitchTier: T.Release['twitchTier'] = null, patreonMinCents: number | null = null, publishAt: string | null = null) => {
   const id = `r1000000-0000-4000-8000-${String(n).padStart(12, '0')}`
-  releases.push({ id, artist, title, kind, artworkUrl: `/mock-media/art/${id}.svg`, releaseDate: date, twitchTier, patreonMinCents, genres })
+  releases.push({ id, artist, title, kind, artworkUrl: `/mock-media/art/${id}.svg`, releaseDate: date, twitchTier, patreonMinCents, genres, publishAt, createdAt: `${date}T12:00:00.000Z` })
   titles.forEach((t, i) => tracks.push(typeof t === 'string' ? mkTrack(artist, id, t, i + 1) : mkTrack(artist, id, t[0], i + 1, t[1])))
 }
 
@@ -235,12 +244,26 @@ mkRelease(artists[0]!, 2, 'Harbour Lights EP', 'ep', '2025-05-17', ['Lamp Room',
 mkRelease(artists[1]!, 3, 'Pluie Fine', 'album', '2026-11-20', ['Pluie Fine', 'Small Hours', 'Le Vent Tourne', 'Umbrella Song'], ['jazz', 'singer-songwriter'])
 mkRelease(artists[1]!, 4, 'Orage', 'single', '2026-08-01', ['Orage'], ['electronic'], 0, 0)
 mkRelease(artists[2]!, 5, 'Mile Markers', 'album', '2026-06-09', ['Mile 1', 'Mile 40', 'Mile 212', 'Last Exit'], ['rock', 'indie'])
+{
+  // Scheduled four days ahead, on the hour, so the artist page teases it under "Coming soon".
+  const at = new Date(now + 4 * 86_400_000)
+  at.setUTCMinutes(0, 0, 0)
+  mkRelease(artists[0]!, 6, 'Foghorn Choir', 'single', at.toISOString().slice(0, 10), ['Foghorn Choir'], ['folk'], null, null, at.toISOString())
+}
 tracks.push(mkTrack(artists[0]!, null, 'Shed Session (live)', 1))
 
-export const releaseWithTracks = (r: MockRelease, all: boolean): T.Release => ({
+export const releaseWithTracks = ({ createdAt: _, ...r }: MockRelease, all: boolean): T.Release => ({
   ...r,
+  publishAt: scheduled(r) ? r.publishAt : null,
   tracks: tracks.filter((t) => t.releaseId === r.id && (all || t.status === 'live')).sort((a, b) => a.position - b.position),
 })
+
+/** Whether the public can see the track: live, and not on a release that is still scheduled. */
+export const publicTrack = (t: T.Track) => {
+  if (t.status !== 'live') return false
+  const r = t.releaseId ? releases.find((x) => x.id === t.releaseId) : undefined
+  return !r || !scheduled(r)
+}
 
 export const memberMonth = (m: string, user: MockUser | null): T.MemberMonth => {
   const closed = m < month(0)

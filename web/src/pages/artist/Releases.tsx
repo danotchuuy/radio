@@ -7,7 +7,8 @@ import { ActionError, Page, QueryView, Section } from '../../app/states'
 import { useAction, useQuery } from '../../app/useQuery'
 import { formatDate } from '../../lib/format'
 import { genresOf } from '../../lib/genres'
-import { Button, Dialog, EmptyState, Select, TextField } from '../../ui'
+import { formatScheduleShort } from '../../lib/schedule'
+import { Badge, Button, Dialog, EmptyState, Select, TextField } from '../../ui'
 import { ArtistNav, TrackStatusBadge } from './common'
 import { TrackManager } from './Tracks'
 
@@ -79,6 +80,7 @@ function ReleaseCard({ release }: { release: Release }) {
           </div>
         </div>
         <div className="row">
+          {release.publishAt ? <Badge tone="info">Scheduled: {formatScheduleShort(release.publishAt)}</Badge> : null}
           {(Object.keys(counts) as (keyof typeof counts)[]).filter((s) => s !== 'live').map((s) => (
             <TrackStatusBadge key={s} status={s as Release['tracks'][number]['status']} />
           ))}

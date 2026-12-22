@@ -129,7 +129,9 @@ func (m *Module) getLyrics(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	row, err := m.q.GetTrackLyrics(r.Context(), id)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (row.Status != StatusLive || row.ArtistSuspendedAt != nil)) {
+	// An artist may read their own scheduled track's lyrics while playing it.
+	own := err == nil && web.IdentityFrom(r.Context()).ArtistID == row.ArtistID
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (row.Status != StatusLive || row.ArtistSuspendedAt != nil || (!row.Released && !own))) {
 		return web.ErrNotFound
 	}
 	if err != nil {
