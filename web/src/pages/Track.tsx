@@ -12,6 +12,7 @@ import { isSection, sectionLabel } from '../lib/lyrics'
 import { artistPath, releasePath, trackPath } from '../lib/share'
 import { LyricText, loadLyrics, useHasLyrics } from '../player/Lyrics'
 import { usePlayer, usePlayerState } from '../player/PlayerContext'
+import { StartRadioButton } from '../player/Station'
 import { TrackActions } from '../player/TrackActions'
 import { useFullAccess } from '../player/TrackList'
 import { Button, Link } from '../ui'
@@ -117,8 +118,9 @@ function TrackView({ track }: { track: Track }) {
               onClick={() => (isCurrent ? player.toggle() : void player.playQueue([track], 0))}
             />
             <Button label="Add to queue" onClick={() => player.enqueue([track])} />
+            <StartRadioButton seed={`track:${track.id}`} track={track} />
             <ShareButton title={`${track.title} — ${track.artist.name}`} path={trackPath(track.id)} />
-            <TrackActions track={track} share={false} />
+            <TrackActions track={track} share={false} radio={false} />
           </div>
         </div>
       </header>

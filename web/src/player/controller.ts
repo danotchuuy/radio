@@ -1,5 +1,5 @@
 import { isApiError, type Api } from '../api/client'
-import type { Track, User } from '../api/types'
+import type { StationReason, StationSeed, StationSeedKind, Track, User } from '../api/types'
 import { advance, insertInto, makeOrder, previousIn, removeFrom, type Random, type Repeat } from './order'
 import { attachHls, PlaybackUnsupportedError, type HlsFatalReason, type HlsHandle } from './hls'
 import { PlaySession } from './session'
@@ -9,6 +9,22 @@ export type PlayerNotice =
   | { kind: 'login'; message: string }
   | { kind: 'unsupported'; message: string }
   | { kind: 'error'; message: string }
+
+/** A station: a queue that refills from the server as it nears its end. */
+export type StationInfo = {
+  seed: StationSeed
+  kind: StationSeedKind
+  /** The seed's name; the station is called "<title> radio". */
+  title: string
+  /** Every track id the station has queued, oldest first; the last ones go back as `exclude`. */
+  ids: string[]
+  /** Why each station track was chosen, by track id. Tracks added by hand have none. */
+  reasons: Record<string, StationReason>
+  /** A batch is being fetched. */
+  loading: boolean
+  /** The server had nothing more to add: the station ends when its queue does. */
+  exhausted: boolean
+}
 
 export type PlayerState = {
   /** The tracks in the order they were given. */
@@ -26,9 +42,22 @@ export type PlayerState = {
   volume: number
   muted: boolean
   notice: PlayerNotice | null
+  /** The listener's shuffle setting; a station plays in its own order whatever it is (see `activeShuffle`). */
   shuffle: boolean
+  /** The listener's repeat setting; repeat all does not apply to a station (see `activeRepeat`). */
   repeat: Repeat
+  station: StationInfo | null
 }
+
+/** Whether the play order is shuffled now: never during a station, which is varied already. */
+export const activeShuffle = (s: Pick<PlayerState, 'shuffle' | 'station'>): boolean => s.shuffle && !s.station
+/** The repeat mode in force: a station never ends, so repeat all counts as off. */
+export const activeRepeat = (s: Pick<PlayerState, 'repeat' | 'station'>): Repeat => (s.station && s.repeat === 'all' ? 'off' : s.repeat)
+
+/** Fetch the next batch when this many station tracks or fewer are left after the current one. */
+export const STATION_REFILL_AT = 3
+/** The server reads only the last 500 ids of `exclude`. */
+const STATION_EXCLUDE = 500
 
 const initial: PlayerState = {
   queue: [],
@@ -44,6 +73,7 @@ const initial: PlayerState = {
   notice: null,
   shuffle: false,
   repeat: 'off',
+  station: null,
 }
 
 const PREVIEW_JOIN = 'This is a 30-second preview. Join to hear the whole track and send your subscription to the artists you play.'
@@ -61,7 +91,7 @@ const remember = (key: string, value: string): void => {
 }
 
 export type PlayerDeps = {
-  api: Pick<Api, 'play' | 'heartbeat' | 'endSession'>
+  api: Pick<Api, 'play' | 'heartbeat' | 'endSession' | 'stationNext'>
   getUser: () => User | null
   /** Whether the listener holds an artist's access grant or redeemed code, as last loaded. */
   hasGrant?: (artistId: string) => boolean
@@ -86,6 +116,9 @@ export class PlayerController {
   private regrants = 0
   /** A seek made while the stream is still being set up, applied when it starts. */
   private pendingSeekMs: number | null = null
+  /** Bumped whenever a station starts or ends; station requests check it to drop stale results. */
+  private stationGen = 0
+  private refilling: Promise<void> | null = null
 
   constructor(private readonly deps: PlayerDeps) {
     const store = globalThis.localStorage
@@ -144,16 +177,118 @@ export class PlayerController {
     return a
   }
 
-  /** Replaces the queue and starts playing `tracks[index]`. */
-  /** Replaces the queue and starts playing `tracks[index]`; with shuffle on, the rest follow in random order. */
+  /** Replaces the queue (ending any station) and starts playing `tracks[index]`; with shuffle on, the rest follow in random order. */
   playQueue(tracks: Track[], index = 0): Promise<void> {
-    this.set({ queue: tracks, order: makeOrder(tracks.length, this.state.shuffle, index, this.random) })
+    this.endStation()
+    this.set({ station: null, queue: tracks, order: makeOrder(tracks.length, this.state.shuffle, index, this.random) })
     return this.playAt(index)
   }
 
-  /** Adds tracks to the end of the queue; with shuffle on, they are mixed into what has not played yet. */
+  private endStation(): void {
+    this.stationGen++
+    this.refilling = null
+  }
+
+  /**
+   * Starts a station: fetches its first batch, replaces the queue with it and plays it from the
+   * top. A track station starts with that track; when it is the one already playing, it carries
+   * on without starting over. Rejects (leaving the player as it was) when the batch cannot be
+   * fetched or is empty; resolves without effect if something else was played meanwhile.
+   */
+  async startStation(seed: StationSeed, opts: { track?: Track } = {}): Promise<void> {
+    this.endStation()
+    const gen = this.stationGen
+    const batch = await this.deps.api.stationNext(seed, [])
+    if (gen !== this.stationGen) return
+    let items = batch.items
+    // The server leaves out what the listener played lately, which can include the seed track itself.
+    const seedTrack = opts.track
+    if (seedTrack && seed === `track:${seedTrack.id}` && items[0]?.track.id !== seedTrack.id) {
+      items = [{ track: seedTrack, reason: { kind: 'seed' } }, ...items.filter((i) => i.track.id !== seedTrack.id)]
+    }
+    if (!items.length) throw new Error('There is nothing to play on this station yet.')
+    const tracks = items.map((i) => i.track)
+    const station: StationInfo = {
+      seed,
+      kind: batch.seed.kind,
+      title: batch.seed.title,
+      ids: tracks.map((t) => t.id),
+      reasons: Object.fromEntries(items.map((i) => [i.track.id, i.reason])),
+      loading: false,
+      exhausted: false,
+    }
+    const { current, status } = this.state
+    const order = makeOrder(tracks.length, false, 0, this.random)
+    if (current?.id === tracks[0]!.id && (status === 'playing' || status === 'paused' || status === 'loading')) {
+      this.set({ station, queue: tracks, order, index: 0 })
+      this.maybeRefill()
+      return
+    }
+    this.set({ station, queue: tracks, order })
+    return this.playAt(0)
+  }
+
+  /** Whether the track came from the station that is playing. */
+  isStationTrack(trackId: string): boolean {
+    return !!this.state.station?.reasons[trackId]
+  }
+
+  /** Fetches the next batch when few station tracks are left after the current one. */
+  private maybeRefill(): void {
+    const { station, order, index, queue } = this.state
+    if (!station || station.exhausted) return
+    const at = order.indexOf(index)
+    const ahead = order.slice(at + 1).filter((i) => station.reasons[queue[i]?.id ?? '']).length
+    if (ahead <= STATION_REFILL_AT) void this.refill()
+  }
+
+  /** Appends the station's next batch to the queue; one request at a time. A failure is tried again at the next track. */
+  private refill(): Promise<void> {
+    const station = this.state.station
+    if (!station || station.exhausted) return Promise.resolve()
+    if (this.refilling) return this.refilling
+    const gen = this.stationGen
+    this.set({ station: { ...station, loading: true } })
+    const request: Promise<void> = this.deps.api
+      .stationNext(station.seed, station.ids.slice(-STATION_EXCLUDE))
+      .then(
+        (batch) => {
+          const st = this.state.station
+          if (gen !== this.stationGen || !st) return
+          const queued = new Set(this.state.queue.map((t) => t.id))
+          const fresh = batch.items.filter((i) => !queued.has(i.track.id))
+          const { queue, order } = this.state
+          this.set({
+            queue: [...queue, ...fresh.map((i) => i.track)],
+            order: [...order, ...fresh.map((_, i) => queue.length + i)],
+            station: {
+              ...st,
+              ids: [...st.ids, ...fresh.map((i) => i.track.id)],
+              reasons: { ...st.reasons, ...Object.fromEntries(fresh.map((i) => [i.track.id, i.reason])) },
+              loading: false,
+              exhausted: fresh.length === 0,
+            },
+          })
+        },
+        () => {
+          const st = this.state.station
+          if (gen === this.stationGen && st) this.set({ station: { ...st, loading: false } })
+        },
+      )
+      .finally(() => {
+        if (this.refilling === request) this.refilling = null
+      })
+    this.refilling = request
+    return request
+  }
+
+  /**
+   * Adds tracks to the end of the queue; with shuffle on, they are mixed into what has not played yet.
+   * During a station they go after the station tracks queued so far, and the station keeps going.
+   */
   enqueue(tracks: Track[]): void {
-    const { queue: old, order: oldOrder, index, shuffle } = this.state
+    const { queue: old, order: oldOrder, index } = this.state
+    const shuffle = activeShuffle(this.state)
     const queue = [...old, ...tracks]
     const added = tracks.map((_, i) => old.length + i)
     const order = index < 0 ? makeOrder(queue.length, shuffle, -1, this.random) : insertInto(oldOrder, index, added, shuffle, this.random)
@@ -165,28 +300,33 @@ export class PlayerController {
     const { queue, order, index: cur } = this.state
     if (index === cur || index < 0 || index >= queue.length) return
     this.set({ queue: queue.filter((_, i) => i !== index), order: removeFrom(order, index), index: index < cur ? cur - 1 : cur })
+    this.maybeRefill()
   }
 
   /** Turns shuffle on (the current track keeps playing, the rest are shuffled after it) or off (back to the queue's order). */
   toggleShuffle(): void {
+    // A station keeps its own order.
+    if (this.state.station) return
     const shuffle = !this.state.shuffle
     this.set({ shuffle, order: makeOrder(this.state.queue.length, shuffle, this.state.index, this.random) })
     remember(SHUFFLE_KEY, shuffle ? '1' : '0')
   }
 
-  /** Cycles repeat: off, all, one. */
+  /** Cycles repeat: off, all, one; during a station, where repeat all does not apply, off and one. */
   cycleRepeat(): void {
-    const repeat: Repeat = this.state.repeat === 'off' ? 'all' : this.state.repeat === 'all' ? 'one' : 'off'
+    const now = activeRepeat(this.state)
+    const repeat: Repeat = this.state.station ? (now === 'one' ? 'off' : 'one') : now === 'off' ? 'all' : now === 'all' ? 'one' : 'off'
     this.set({ repeat })
     remember(REPEAT_KEY, repeat)
   }
 
   /** Whether Next has somewhere to go. */
   hasNext(): boolean {
-    const { order, index, repeat } = this.state
-    if (repeat === 'all') return order.length > 0
+    const { order, index, station } = this.state
+    if (activeRepeat(this.state) === 'all') return order.length > 0
     const at = order.indexOf(index)
-    return at >= 0 && at + 1 < order.length
+    // A station that can still refill always has somewhere to go.
+    return (at >= 0 && at + 1 < order.length) || (!!station && !station.exhausted)
   }
 
   /**
@@ -194,11 +334,23 @@ export class PlayerController {
    * reshuffling it, under repeat all) and returns its queue index, or null if nothing follows.
    */
   private following(): number | null {
-    const { order, index, shuffle, repeat } = this.state
-    const step = advance(order, index, shuffle, repeat, this.random)
+    const { order, index } = this.state
+    const step = advance(order, index, activeShuffle(this.state), activeRepeat(this.state), this.random)
     if (!step) return null
     this.set({ order: step.order })
     return step.index
+  }
+
+  /**
+   * Like `following`, but at the end of a station's queue it waits for the next batch first.
+   * Returns null when nothing follows, or when the listener moved on while it waited.
+   */
+  private async followingOrRefill(): Promise<number | null> {
+    const next = this.following()
+    if (next !== null || !this.state.station || this.state.station.exhausted) return next
+    const gen = this.generation
+    await this.refill()
+    return gen === this.generation ? this.following() : null
   }
 
   async playAt(index: number, startAtMs = 0): Promise<void> {
@@ -218,6 +370,7 @@ export class PlayerController {
       durationMs: track.durationMs,
       notice: null,
     })
+    this.maybeRefill()
 
     const user = this.deps.getUser()
     // Artists hear their own music in full without a membership; those plays earn them nothing.
@@ -352,8 +505,10 @@ export class PlayerController {
 
   private async onEnded(): Promise<void> {
     // Repeat one: play it again, as a new play session, like any replay.
-    if (this.state.repeat === 'one') return this.playAt(this.state.index)
-    const next = this.following()
+    if (activeRepeat(this.state) === 'one') return this.playAt(this.state.index)
+    const gen = this.generation
+    const next = await this.followingOrRefill()
+    if (gen !== this.generation) return
     if (next !== null) return this.playAt(next)
     this.teardown()
     this.set({ status: 'idle', positionMs: 0 })
@@ -392,7 +547,15 @@ export class PlayerController {
   /** The next track in play order (also under repeat one, which only replays a track that ends). */
   next(): void {
     const next = this.following()
-    if (next !== null) void this.playAt(next)
+    if (next !== null) {
+      void this.playAt(next)
+      return
+    }
+    // At the end of a station's queue (skipping fast): wait for the next batch.
+    const gen = this.generation
+    void this.followingOrRefill().then((after) => {
+      if (after !== null && gen === this.generation) void this.playAt(after)
+    })
   }
 
   /** Like most players: restarts the track unless it has only just begun or is first in play order. */
@@ -445,6 +608,7 @@ export class PlayerController {
   /** Stops playback and clears the queue (used on sign-out and account deletion). */
   stop(): void {
     this.generation++
+    this.endStation()
     this.teardown()
     this.set({ ...initial, volume: this.state.volume, muted: this.state.muted, shuffle: this.state.shuffle, repeat: this.state.repeat })
   }

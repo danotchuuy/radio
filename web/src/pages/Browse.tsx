@@ -12,7 +12,9 @@ import { useAction, useQuery } from '../app/useQuery'
 import { useSite } from '../app/site'
 import { formatDateTime } from '../lib/format'
 import { genreChips, genreHref, genresOf } from '../lib/genres'
+import { stationName } from '../lib/stations'
 import { cleanQuery, describeResults, resultCount, searchable, withParams } from '../lib/search'
+import { StartRadioButton } from '../player/Station'
 import { TrackList } from '../player/TrackList'
 import { Button, EmptyState, TextField } from '../ui'
 
@@ -232,7 +234,7 @@ function RecentReleases({ genre, params }: { genre: string; params: URLSearchPar
   const allReleases = <Button label="All releases" href="/browse" />
   const title = known ? `Recent releases in ${known.name}` : 'Recent releases'
   return (
-    <Section title={title}>
+    <Section title={title} actions={known ? <StartRadioButton seed={`genre:${known.id}`} label={`Start ${stationName(known.name)}`} size="sm" /> : undefined}>
       {genres.data ? <GenreFilter genres={genres.data.items} current={genre} params={params} /> : null}
       {unknown || isApiError(recent.error, 'invalid') ? (
         <EmptyState compact title="Unknown genre" description="This genre is not on our list." actions={allReleases} />

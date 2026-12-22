@@ -9,6 +9,7 @@ import { formatDate, formatDuration } from '../lib/format'
 import { formatSchedule } from '../lib/schedule'
 import { artistPath, releasePath } from '../lib/share'
 import { usePlayer } from '../player/PlayerContext'
+import { StartRadioButton } from '../player/Station'
 import { TrackList } from '../player/TrackList'
 import { Button, EmptyState, Link } from '../ui'
 import { GenreLinks, ReleaseTile } from './Browse'
@@ -53,6 +54,7 @@ function ArtistView({ artist }: { artist: ArtistPage }) {
           <GenreLinks ids={artist.genres ?? []} label={`Genres of ${artist.name}`} />
           <div className="row">
             {all.length ? <Button label="Play all" variant="primary" onClick={() => void player.playQueue(all, 0)} /> : null}
+            {all.length ? <StartRadioButton seed={`artist:${artist.slug}`} /> : null}
             <ShareButton title={artist.name} path={artistPath(artist.slug)} />
           </div>
           {artist.links.length ? (
@@ -121,6 +123,7 @@ function ReleaseView({ release }: { release: Release }) {
           <div className="row">
             {release.tracks.length ? <Button label="Play" variant="primary" onClick={() => void player.playQueue(release.tracks, 0)} /> : null}
             {release.tracks.length ? <Button label="Add to queue" onClick={() => player.enqueue(release.tracks)} /> : null}
+            {release.tracks.length ? <StartRadioButton seed={`release:${release.id}`} /> : null}
             <ShareButton title={`${release.title} by ${release.artist.name}`} path={releasePath(release.id)} />
           </div>
         </div>

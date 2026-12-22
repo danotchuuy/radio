@@ -434,6 +434,32 @@ export type AccessGrant = {
 /** An artist the listener can hear in full through a grant or a code. */
 export type MyAccess = { artist: ArtistCard; expiresAt: string }
 
+// Stations
+
+export type StationSeedKind = 'track' | 'artist' | 'release' | 'genre'
+/** Where a station starts: `track:<id>`, `artist:<slug>`, `release:<id>` or `genre:<id>`. */
+export type StationSeed = `${StationSeedKind}:${string}`
+/** Why the station chose a track: where it started, the genres it shares, a thumbs up, or something different. */
+export type StationReason = { kind: 'seed' | 'shared_genres' | 'liked' | 'discovery'; genres?: string[] }
+export type StationBatch = {
+  seed: { kind: StationSeedKind; id: string; title: string; genres: string[] }
+  items: { track: Track; reason: StationReason }[]
+}
+/** 1 thumbs up, -1 thumbs down; 0 (only sent) clears it. */
+export type Rating = 1 | -1 | 0
+/** How much listening the last `days` hold, for listener-behaviour matching later. */
+export type StationsData = {
+  days: number
+  members: number
+  plays: number
+  skips: number
+  ratings: number
+  /** Tracks with at least `minListeners` distinct members listening. */
+  tracksWithListeners: number
+  minListeners: number
+  behaviourMatching: boolean
+}
+
 export type List<T> = { items: T[]; next: string }
 
 export type ErrorCode =
