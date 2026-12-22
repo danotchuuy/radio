@@ -15,6 +15,8 @@ export type Site = {
   signInMethods: SignInMethod[]
   /** Artists may ask the server to suggest lyric times (`api.artist.startAutosync`). */
   lyricsAutoSync?: boolean
+  /** Patreon is configured: accounts may link it for patron access. Never a way to sign in. */
+  patreon: boolean
   minimumAge: number
   membershipPriceCents: number | null
   currency: string
@@ -23,6 +25,8 @@ export type Site = {
 export type SignInMethod = 'email' | 'google' | 'discord' | 'twitch'
 /** A sign-in service: everything but email links. */
 export type OAuthProvider = Exclude<SignInMethod, 'email'>
+/** An account that can be linked: the sign-in methods, and Patreon, which is linked only for patron access. */
+export type LinkedProvider = SignInMethod | 'patreon'
 
 export type Membership = {
   status: 'incomplete' | 'active' | 'past_due' | 'canceled'
@@ -42,6 +46,8 @@ export type User = {
   freshUntil: string | null
   /** Null when no Twitch account is linked. */
   twitch: null | TwitchLink
+  /** Null when no Patreon account is linked. */
+  patreon: null | PatreonLink
 }
 
 /** `canCheckSubscriptions` is false when Twitch was linked before subscriber access: linking again grants it. */
@@ -50,9 +56,12 @@ export type TwitchLink = { canCheckSubscriptions: boolean }
 /** The lowest Twitch subscription tier that unlocks an artist's music. */
 export type TwitchTier = 1 | 2 | 3
 
+/** `canCheckMemberships` is false when Patreon no longer lets us read the listener's memberships: linking again grants it. */
+export type PatreonLink = { canCheckMemberships: boolean }
+
 export type Me = { user: null | User }
 
-export type Identity = { provider: SignInMethod; linkedAt: string }
+export type Identity = { provider: LinkedProvider; linkedAt: string }
 
 export type Session = { id: string; device: string; createdAt: string; lastUsedAt: string; current: boolean }
 
@@ -81,7 +90,17 @@ export type ArtistProfile = {
   twitchLinked: boolean
   /** Lowest Twitch tier that unlocks the music; null: subscriber access off. */
   twitchTier: TwitchTier | null
+  /** The account has a Patreon account linked. */
+  patreonLinked: boolean
+  /** Lowest pledge in cents that unlocks the music (1: any paying patron); null: patron access off. */
+  patreonMinCents: number | null
 }
+
+/** A tier on the artist's Patreon page. */
+export type PatreonTier = { id: string; title: string; amountCents: number }
+
+/** Artists with patron access whose Patreon page the listener actively supports, as last checked. */
+export type PatreonMemberships = { items: { artist: ArtistCard; amountCents: number }[]; checkedAt: string | null }
 
 /** Artists the listener subscribes to on Twitch, as last checked (`checkedAt` null before the first check). */
 export type TwitchSubscriptions = { items: { artist: ArtistCard; tier: TwitchTier }[]; checkedAt: string | null }
@@ -115,6 +134,8 @@ export type Release = {
   tracks: Track[]
   /** Twitch subscriber access: 0 members only, null the artist's default. */
   twitchTier: 0 | TwitchTier | null
+  /** Patron access: 0 members only, null the artist's rule, otherwise the lowest pledge in cents. */
+  patreonMinCents: number | null
 }
 
 export type TrackStatus = 'pending_upload' | 'processing' | 'live' | 'failed' | 'taken_down'
@@ -191,6 +212,8 @@ export type ArtistDashboard = {
   seconds: number
   /** Plays of 30 s or more by Twitch subscribers without a membership; not paid from memberships. */
   subscriberPlays: number
+  /** The same for patrons let in by Patreon. */
+  patronPlays: number
   earnedCents: number
   heldCents: number
   balanceCents: number

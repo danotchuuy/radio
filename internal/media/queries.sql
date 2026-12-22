@@ -67,7 +67,11 @@ UPDATE artists SET image_key = $2 WHERE id = $1;
 SELECT t.id, t.artist_id, t.hls_prefix, t.duration_ms,
        a.twitch_broadcaster_id,
        (CASE WHEN a.twitch_broadcaster_id IS NULL THEN 0
-             ELSE COALESCE(r.twitch_tier, a.twitch_default_tier, 0) END)::smallint AS twitch_tier
+             ELSE COALESCE(r.twitch_tier, a.twitch_default_tier, 0) END)::smallint AS twitch_tier,
+       a.patreon_campaign_id,
+       -- The same for patrons: the lowest pledge in cents, 0 for no access.
+       (CASE WHEN a.patreon_campaign_id IS NULL THEN 0
+             ELSE COALESCE(r.patreon_min_cents, a.patreon_min_cents, 0) END)::integer AS patreon_min_cents
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -87,13 +91,13 @@ WHERE p.user_id = $1 AND p.ended_at IS NULL
   AND (p.started_at, p.id) > (sqlc.arg(started_at)::timestamptz, sqlc.arg(id)::uuid);
 
 -- name: InsertPlaySession :one
-INSERT INTO play_sessions (user_id, track_id, artist_id, started_at, last_heartbeat_at, device, ip_hash, via_twitch)
-VALUES ($1, $2, $3, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz, $4, $5, $6)
+INSERT INTO play_sessions (user_id, track_id, artist_id, started_at, last_heartbeat_at, device, ip_hash, via_twitch, via_patreon)
+VALUES ($1, $2, $3, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz, $4, $5, $6, $7)
 RETURNING id;
 
 -- name: LockPlaySession :one
 SELECT p.id, p.user_id, p.track_id, p.started_at, p.last_heartbeat_at, p.ended_at, p.seconds_listened,
-       p.credited_seconds, t.duration_ms, p.via_twitch,
+       p.credited_seconds, t.duration_ms, p.via_twitch, p.via_patreon,
        (t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL)::boolean AS playable,
        -- An artist listening to their own music: allowed without a membership, never credited.
        (a.user_id = p.user_id)::boolean AS own_music

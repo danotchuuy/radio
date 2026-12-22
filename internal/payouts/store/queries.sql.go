@@ -120,6 +120,27 @@ func (q *Queries) ArtistMonthMoney(ctx context.Context, arg ArtistMonthMoneyPara
 	return i, err
 }
 
+const artistMonthPatronPlays = `-- name: ArtistMonthPatronPlays :one
+SELECT COUNT(*)::bigint FROM play_sessions
+WHERE artist_id = $1
+  AND started_at >= $2::timestamptz
+  AND started_at < $3::timestamptz
+  AND via_patreon AND seconds_listened >= 30
+`
+
+type ArtistMonthPatronPlaysParams struct {
+	ArtistID   uuid.UUID
+	MonthStart time.Time
+	MonthEnd   time.Time
+}
+
+func (q *Queries) ArtistMonthPatronPlays(ctx context.Context, arg ArtistMonthPatronPlaysParams) (int64, error) {
+	row := q.db.QueryRow(ctx, artistMonthPatronPlays, arg.ArtistID, arg.MonthStart, arg.MonthEnd)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const artistMonthSubscriberPlays = `-- name: ArtistMonthSubscriberPlays :one
 SELECT COUNT(*)::bigint FROM play_sessions
 WHERE artist_id = $1

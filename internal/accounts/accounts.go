@@ -66,6 +66,7 @@ type Module struct {
 	google     providerEndpoints
 	discord    providerEndpoints
 	twitch     providerEndpoints
+	patreon    providerEndpoints
 	stateKey   []byte // signs the short-lived OAuth state cookie
 	tokenKey   []byte // seals stored Twitch tokens
 
@@ -96,6 +97,7 @@ func New(d *app.Deps) *Module {
 		google:     googleEndpoints,
 		discord:    discordEndpoints,
 		twitch:     twitchEndpoints,
+		patreon:    patreonEndpoints,
 		stateKey:   deriveStateKey(d),
 		tokenKey:   deriveTokenKey(d),
 
@@ -170,6 +172,9 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/me/identities/{provider}", web.RequireUser(m.h(m.deleteIdentity)))
 	mux.Handle("GET /api/me/sessions", web.RequireUser(m.h(m.listSessions)))
 	mux.Handle("GET /api/me/twitch/subscriptions", web.RequireUser(m.h(m.getTwitchSubscriptions)))
+	mux.Handle("GET /api/me/patreon/memberships", web.RequireUser(m.h(m.getPatreonMemberships)))
+	mux.Handle("POST /api/me/patreon/memberships/refresh", web.RequireUser(m.h(m.refreshPatreonMemberships)))
+	mux.Handle("GET /api/artist/patreon/tiers", web.RequireArtist(m.h(m.getPatreonTiers)))
 	mux.Handle("POST /api/me/twitch/subscriptions/refresh", web.RequireUser(m.h(m.refreshTwitchSubscriptions)))
 	mux.Handle("DELETE /api/me/sessions/{id}", web.RequireUser(m.h(m.deleteSession)))
 
@@ -183,6 +188,7 @@ func (m *Module) Routes(mux *http.ServeMux) {
 func (m *Module) Workers(w *river.Workers) {
 	river.AddWorker(w, &cleanupWorker{m: m})
 	river.AddWorker(w, &twitchCheckWorker{m: m})
+	river.AddWorker(w, &patreonCheckWorker{m: m})
 }
 
 func (m *Module) Periodic() []*river.PeriodicJob {

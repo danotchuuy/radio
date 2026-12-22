@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { useLocation } from 'react-router'
 import { api, isApiError, oauthStartUrl } from '../api/client'
-import type { Identity, OAuthProvider, Session, SignInMethod } from '../api/types'
+import type { Identity, LinkedProvider, OAuthProvider, Session } from '../api/types'
 import { useSession } from '../app/session'
 import { useSite } from '../app/site'
 import { ActionError, Page, QueryView, Section } from '../app/states'
@@ -10,7 +10,7 @@ import { formatDate, formatDateTime } from '../lib/format'
 import { usePlayer } from '../player/PlayerContext'
 import { Badge, Button, ConfirmDialog, DataTable, Notice, TextField, useToast } from '../ui'
 
-const METHOD_NAME: Record<SignInMethod, string> = { email: 'Email link', google: 'Google', discord: 'Discord', twitch: 'Twitch' }
+const METHOD_NAME: Record<LinkedProvider, string> = { email: 'Email link', google: 'Google', discord: 'Discord', twitch: 'Twitch', patreon: 'Patreon' }
 
 function DisplayName() {
   const { user, setMe } = useSession()
@@ -100,24 +100,29 @@ function ChangeEmail() {
 }
 
 function SignInMethods() {
-  const { user } = useSession()
+  const { user, refresh } = useSession()
   const site = useSite()
   const location = useLocation()
   const toast = useToast()
   const q = useQuery('identities', (signal) => api.identities(signal))
   const [removing, setRemoving] = useState<Identity | null>(null)
-  const unlink = useAction(async (provider: SignInMethod) => {
+  const unlink = useAction(async (provider: LinkedProvider) => {
     await api.unlinkIdentity(provider)
     q.setData((d) => (d ? { items: d.items.filter((i) => i.provider !== provider) } : d))
     toast(`${METHOD_NAME[provider]} removed`)
+    // Twitch and Patreon decide what the player may ask for, so the session is loaded again.
+    if (provider === 'twitch' || provider === 'patreon') void refresh()
   })
   return (
     <Section title="Ways to sign in">
       <QueryView query={q}>
         {({ items }) => {
           const linked = new Set(items.map((i) => i.provider))
-          const linkable = site.signInMethods.filter((m): m is OAuthProvider => m !== 'email' && !linked.has(m))
-          const last = items.length <= 1
+          const linkable: (OAuthProvider | 'patreon')[] = site.signInMethods.filter((m): m is OAuthProvider => m !== 'email' && !linked.has(m))
+          // Patreon is linked for patron access only: it is never a way to sign in.
+          if (site.patreon && !linked.has('patreon')) linkable.push('patreon')
+          const signIn = items.filter((i) => i.provider !== 'patreon')
+          const last = signIn.length <= 1
           return (
             <div className="stack">
               <ul className="list-plain">
@@ -125,12 +130,18 @@ function SignInMethods() {
                   <li key={i.provider} className="row between">
                     <span>
                       <strong>{METHOD_NAME[i.provider]}</strong> <span className="muted">· linked {formatDate(i.linkedAt)}</span>
+                      {i.provider === 'patreon' ? <span className="muted"> · for patron access, not for signing in</span> : null}
                     </span>
-                    <Button label={`Remove ${METHOD_NAME[i.provider]}`} size="sm" disabled={last} onClick={() => setRemoving(i)} />
+                    <Button label={`Remove ${METHOD_NAME[i.provider]}`} size="sm" disabled={last && i.provider !== 'patreon'} onClick={() => setRemoving(i)} />
                   </li>
                 ))}
               </ul>
-              {last ? <p className="muted" style={{ margin: 0 }}>This is your only way to sign in, so it cannot be removed. Link another one first.</p> : null}
+              {last ? (
+                <p className="muted" style={{ margin: 0 }}>
+                  {/* With Patreon listed too, "this" would be unclear: name the one way to sign in. */}
+                  {signIn.length === 1 && linked.has('patreon') ? `${METHOD_NAME[signIn[0]!.provider]} is` : 'This is'} your only way to sign in, so it cannot be removed. Link another one first.
+                </p>
+              ) : null}
               {linked.has('twitch') && user?.twitch && !user.twitch.canCheckSubscriptions ? (
                 <Notice
                   tone="info"
@@ -138,6 +149,15 @@ function SignInMethods() {
                   action={<Button label="Link Twitch again" size="sm" href={oauthStartUrl('twitch', { next: location.pathname, link: true })} />}
                 >
                   Artists you subscribe to on Twitch can unlock their music for you. Link Twitch again and allow it to share your subscriptions.
+                </Notice>
+              ) : null}
+              {linked.has('patreon') && user?.patreon && !user.patreon.canCheckMemberships ? (
+                <Notice
+                  tone="info"
+                  title="Let us check your Patreon memberships"
+                  action={<Button label="Link Patreon again" size="sm" href={oauthStartUrl('patreon', { next: location.pathname, link: true })} />}
+                >
+                  Artists you support on Patreon can unlock their music for you. Link Patreon again and allow it to share your memberships.
                 </Notice>
               ) : null}
               <ActionError error={isApiError(unlink.error, 'conflict') ? new Error('That is your last way to sign in, so it cannot be removed.') : unlink.error} />
@@ -152,7 +172,11 @@ function SignInMethods() {
                 open={!!removing}
                 onClose={() => setRemoving(null)}
                 title={removing ? `Remove ${METHOD_NAME[removing.provider]}?` : 'Remove'}
-                description="You will no longer be able to sign in this way. Your other ways to sign in keep working."
+                description={
+                  removing?.provider === 'patreon'
+                    ? `Artists you support on Patreon will no longer unlock their music for you.${user?.artistId ? ' Patron access to your own music turns off.' : ''}`
+                    : 'You will no longer be able to sign in this way. Your other ways to sign in keep working.'
+                }
                 confirmLabel="Remove"
                 destructive
                 loading={unlink.pending}

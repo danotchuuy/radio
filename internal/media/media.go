@@ -41,9 +41,12 @@ type Module struct {
 var _ app.Module = (*Module)(nil)
 
 // SubscriberChecker reports a listener's Twitch subscription tier to an
-// artist's channel (broadcasterID), 0 for none. internal/accounts implements it.
+// artist's channel (broadcasterID), 0 for none, and what their active
+// Patreon membership of the artist's page (campaignID) covers in cents, 0 for
+// none. internal/accounts implements it.
 type SubscriberChecker interface {
 	TwitchTier(ctx context.Context, userID, artistID uuid.UUID, broadcasterID string) (int, error)
+	PatronCents(ctx context.Context, userID, artistID uuid.UUID, campaignID string) (int, error)
 }
 
 // SetSubscriberChecker turns on Twitch subscriber access. Call before serving.

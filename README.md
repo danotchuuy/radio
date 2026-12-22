@@ -53,6 +53,7 @@ what happens when a setting is missing, is in [docs/configuration.md](docs/confi
 | Sign-in with Google | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` |
 | Sign-in with Discord | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` |
 | Linking Twitch to an account, then signing in with it; letting artists' Twitch subscribers listen | `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET` |
+| Letting artists' Patreon patrons listen | `PATREON_CLIENT_ID`, `PATREON_CLIENT_SECRET` |
 | Memberships and artist payouts | `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET` |
 | Uploads and conversion | `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, and ffmpeg |
 | Streaming | `MEDIA_BASE_URL`, `TOKEN_SIGNING_KEY`, and the edge Worker's variables |

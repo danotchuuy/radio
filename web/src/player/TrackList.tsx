@@ -1,4 +1,5 @@
 import { PauseIcon, PlayIcon } from '../app/icons'
+import { usePatreonMemberships } from '../app/patreon'
 import { useSession } from '../app/session'
 import { useTwitchSubscriptions } from '../app/twitch'
 import type { Track } from '../api/types'
@@ -16,6 +17,9 @@ export function TrackList({ tracks, showArtist }: { tracks: Track[]; showArtist?
   // playing starts; a track the subscription does not unlock falls back to the preview.
   const twitch = useTwitchSubscriptions(user, { onlyNonMembers: true })
   const subscribed = new Set(twitch.data?.items.map((s) => s.artist.id))
+  // Likewise through a Patreon pledge; the amount is checked when playing starts.
+  const patreon = usePatreonMemberships(user, { onlyNonMembers: true })
+  for (const m of patreon.data?.items ?? []) subscribed.add(m.artist.id)
 
   return (
     <ol className="tracks">

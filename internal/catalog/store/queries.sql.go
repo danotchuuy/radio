@@ -175,17 +175,19 @@ func (q *Queries) GetTrackLyrics(ctx context.Context, id uuid.UUID) (GetTrackLyr
 }
 
 const insertRelease = `-- name: InsertRelease :one
-INSERT INTO releases (artist_id, title, kind, release_date, twitch_tier)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO releases (artist_id, title, kind, release_date, twitch_tier, patreon_min_cents)
+VALUES ($1, $2, $3, $4, $5,
+        $6)
 RETURNING id
 `
 
 type InsertReleaseParams struct {
-	ArtistID    uuid.UUID
-	Title       string
-	Kind        string
-	ReleaseDate pgtype.Date
-	TwitchTier  *int16
+	ArtistID        uuid.UUID
+	Title           string
+	Kind            string
+	ReleaseDate     pgtype.Date
+	TwitchTier      *int16
+	PatreonMinCents *int32
 }
 
 func (q *Queries) InsertRelease(ctx context.Context, arg InsertReleaseParams) (uuid.UUID, error) {
@@ -195,6 +197,7 @@ func (q *Queries) InsertRelease(ctx context.Context, arg InsertReleaseParams) (u
 		arg.Kind,
 		arg.ReleaseDate,
 		arg.TwitchTier,
+		arg.PatreonMinCents,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)
@@ -295,7 +298,7 @@ func (q *Queries) ListArtists(ctx context.Context, arg ListArtistsParams) ([]Lis
 }
 
 const listReleases = `-- name: ListReleases :many
-SELECT r.id, r.artist_id, r.title, r.kind, r.artwork_key, r.release_date, r.created_at, r.twitch_tier,
+SELECT r.id, r.artist_id, r.title, r.kind, r.artwork_key, r.release_date, r.created_at, r.twitch_tier, r.patreon_min_cents,
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key
 FROM releases r
 JOIN artists a ON a.id = r.artist_id
@@ -323,17 +326,18 @@ type ListReleasesParams struct {
 }
 
 type ListReleasesRow struct {
-	ID             uuid.UUID
-	ArtistID       uuid.UUID
-	Title          string
-	Kind           string
-	ArtworkKey     *string
-	ReleaseDate    pgtype.Date
-	CreatedAt      time.Time
-	TwitchTier     *int16
-	ArtistSlug     string
-	ArtistName     string
-	ArtistImageKey *string
+	ID              uuid.UUID
+	ArtistID        uuid.UUID
+	Title           string
+	Kind            string
+	ArtworkKey      *string
+	ReleaseDate     pgtype.Date
+	CreatedAt       time.Time
+	TwitchTier      *int16
+	PatreonMinCents *int32
+	ArtistSlug      string
+	ArtistName      string
+	ArtistImageKey  *string
 }
 
 func (q *Queries) ListReleases(ctx context.Context, arg ListReleasesParams) ([]ListReleasesRow, error) {
@@ -362,6 +366,7 @@ func (q *Queries) ListReleases(ctx context.Context, arg ListReleasesParams) ([]L
 			&i.ReleaseDate,
 			&i.CreatedAt,
 			&i.TwitchTier,
+			&i.PatreonMinCents,
 			&i.ArtistSlug,
 			&i.ArtistName,
 			&i.ArtistImageKey,
@@ -667,19 +672,23 @@ UPDATE releases SET
     release_date = CASE WHEN $3::bool
                         THEN $4::date ELSE release_date END,
     twitch_tier = CASE WHEN $5::bool
-                       THEN $6::smallint ELSE twitch_tier END
-WHERE id = $7 AND artist_id = $8 AND deleted_at IS NULL
+                       THEN $6::smallint ELSE twitch_tier END,
+    patreon_min_cents = CASE WHEN $7::bool
+                             THEN $8::integer ELSE patreon_min_cents END
+WHERE id = $9 AND artist_id = $10 AND deleted_at IS NULL
 `
 
 type UpdateReleaseParams struct {
-	Title          *string
-	Kind           *string
-	SetReleaseDate bool
-	ReleaseDate    pgtype.Date
-	SetTwitchTier  bool
-	TwitchTier     *int16
-	ID             uuid.UUID
-	ArtistID       uuid.UUID
+	Title              *string
+	Kind               *string
+	SetReleaseDate     bool
+	ReleaseDate        pgtype.Date
+	SetTwitchTier      bool
+	TwitchTier         *int16
+	SetPatreonMinCents bool
+	PatreonMinCents    *int32
+	ID                 uuid.UUID
+	ArtistID           uuid.UUID
 }
 
 func (q *Queries) UpdateRelease(ctx context.Context, arg UpdateReleaseParams) (int64, error) {
@@ -690,6 +699,8 @@ func (q *Queries) UpdateRelease(ctx context.Context, arg UpdateReleaseParams) (i
 		arg.ReleaseDate,
 		arg.SetTwitchTier,
 		arg.TwitchTier,
+		arg.SetPatreonMinCents,
+		arg.PatreonMinCents,
 		arg.ID,
 		arg.ArtistID,
 	)

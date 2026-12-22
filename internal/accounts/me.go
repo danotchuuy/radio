@@ -37,6 +37,12 @@ type userJSON struct {
 	Membership  *membershipJSON `json:"membership"`
 	FreshUntil  *time.Time      `json:"freshUntil"`
 	Twitch      *twitchMeJSON   `json:"twitch"`
+	Patreon     *patreonMeJSON  `json:"patreon"`
+}
+
+// patreonMeJSON is present when a Patreon account is linked.
+type patreonMeJSON struct {
+	CanCheckMemberships bool `json:"canCheckMemberships"`
 }
 
 // twitchMeJSON is present when a Twitch account is linked.
@@ -76,6 +82,9 @@ func (m *Module) loadMe(ctx context.Context, userID uuid.UUID, confirmedAt time.
 	}
 	if row.TwitchLinked {
 		u.Twitch = &twitchMeJSON{CanCheckSubscriptions: row.TwitchCanCheck}
+	}
+	if row.PatreonLinked {
+		u.Patreon = &patreonMeJSON{CanCheckMemberships: row.PatreonCanCheck}
 	}
 	if !confirmedAt.IsZero() {
 		if until := confirmedAt.Add(m.freshWindow()).UTC(); until.After(now) {
@@ -206,6 +215,9 @@ func (m *Module) deleteMe(w http.ResponseWriter, r *http.Request) error {
 	if err := forgetTwitch(ctx, q, id.UserID); err != nil {
 		return err
 	}
+	if err := forgetPatreon(ctx, q, id.UserID); err != nil {
+		return err
+	}
 	if _, err := q.SoftDeleteUser(ctx, id.UserID); err != nil {
 		return err
 	}
@@ -256,7 +268,7 @@ func (m *Module) deleteIdentity(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	provider := r.PathValue("provider")
 	switch provider {
-	case "email", "google", "discord", "twitch":
+	case "email", "google", "discord", "twitch", "patreon":
 	default:
 		return web.ErrNotFound
 	}
@@ -277,23 +289,30 @@ func (m *Module) deleteIdentity(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	found := false
+	found, signIns := false, 0
 	for _, i := range rows {
 		found = found || i.Provider == provider
+		if i.Provider != "patreon" { // linked for patron access, not for signing in
+			signIns++
+		}
 	}
 	if !found {
 		return web.ErrNotFound
 	}
-	if len(rows) <= 1 {
+	if provider != "patreon" && signIns <= 1 {
 		return conflict("This is your only way to sign in. Link another one before removing it.")
 	}
 	if _, err := q.DeleteIdentity(ctx, store.DeleteIdentityParams{UserID: id.UserID, Provider: provider}); err != nil {
 		return err
 	}
-	if provider == "twitch" {
-		if err := forgetTwitch(ctx, q, id.UserID); err != nil {
-			return err
-		}
+	switch provider {
+	case "twitch":
+		err = forgetTwitch(ctx, q, id.UserID)
+	case "patreon":
+		err = forgetPatreon(ctx, q, id.UserID)
+	}
+	if err != nil {
+		return err
 	}
 	err = audit.Write(ctx, tx, audit.Entry{
 		ActorUserID: id.UserID, Actor: "user", Action: "account.identity.remove",

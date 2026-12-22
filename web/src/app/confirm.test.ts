@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Me, User } from '../api/types'
 import { isFresh, waitForConfirmation } from './confirm'
 
-const user = (freshUntil: string | null): User => ({ id: 'u', email: 'u@x.y', displayName: 'U', isAdmin: false, artistId: null, membership: null, freshUntil, twitch: null })
+const user = (freshUntil: string | null): User => ({ id: 'u', email: 'u@x.y', displayName: 'U', isAdmin: false, artistId: null, membership: null, freshUntil, twitch: null, patreon: null })
 
 describe('fresh confirmation wait', () => {
   beforeEach(() => {

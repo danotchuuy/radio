@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 import { api, isApiError } from '../api/client'
 import type { ArtistCard, Release } from '../api/types'
+import { canUsePatreon, usePatreonMemberships } from '../app/patreon'
 import { useSession } from '../app/session'
 import { ActionError, Page, QueryView, Section } from '../app/states'
 import { canUseTwitch, useTwitchSubscriptions } from '../app/twitch'
@@ -76,6 +77,40 @@ function TwitchArtists() {
   )
 }
 
+/** Artists the listener supports on Patreon. Shown only when the server may check their memberships. */
+function PatreonArtists() {
+  const { user } = useSession()
+  const q = usePatreonMemberships(user)
+  const refresh = useAction(async () => q.setData(await api.refreshPatreonMemberships()))
+  const data = q.data
+  if (!data) return null
+  const checkAgain = <Button label="Check again" size="sm" loading={refresh.pending} onClick={() => void refresh.run()} />
+  const error = isApiError(refresh.error, 'conflict') ? new Error('We cannot check your Patreon memberships. Link Patreon again on your Account page.') : refresh.error
+  const checked = data.checkedAt ? `Checked ${formatDateTime(data.checkedAt)}.` : 'Not checked yet.'
+  if (!data.items.length) {
+    return (
+      <div className="stack tight">
+        <div className="row">
+          <p className="muted" style={{ margin: 0 }}>No artists here that you support on Patreon. {checked}</p>
+          {checkAgain}
+        </div>
+        <ActionError error={error} />
+      </div>
+    )
+  }
+  return (
+    <Section title="Artists you support on Patreon" actions={checkAgain}>
+      <p className="muted" style={{ margin: 0 }}>Your Patreon pledge can unlock their music. {checked}</p>
+      <ActionError error={error} />
+      <ul className="grid t-stagger">
+        {data.items.map((m, i) => (
+          <ArtistTile key={m.artist.id} artist={m.artist} index={i} />
+        ))}
+      </ul>
+    </Section>
+  )
+}
+
 export function Browse() {
   const { user } = useSession()
   const site = useSite()
@@ -121,6 +156,7 @@ export function Browse() {
       ) : (
         <>
           {canUseTwitch(user) ? <TwitchArtists /> : null}
+          {canUsePatreon(user) ? <PatreonArtists /> : null}
           <Section title="Recent releases">
             <QueryView query={recent} label="Loading releases">
               {(data) => {

@@ -60,6 +60,19 @@ func twitchTier(o opt[int16]) (*int16, error) {
 	return &v, nil
 }
 
+// patreonMinCents checks a release's Patreon rule: absent or null is the
+// artist's, 0 members only, else the lowest pledge in cents.
+func patreonMinCents(o opt[int32]) (*int32, error) {
+	if !o.Set || o.Null {
+		return nil, nil
+	}
+	if o.Value < 0 || o.Value > 1_000_000 {
+		return nil, invalid("The Patreon amount must be 0 (members only) or a pledge of up to 1000000 cents.")
+	}
+	v := o.Value
+	return &v, nil
+}
+
 func cleanTitle(s string) (string, error) {
 	s = strings.TrimSpace(s)
 	if s == "" || utf8.RuneCountInString(s) > maxTitleLen {
@@ -122,6 +135,7 @@ func (m *Module) createRelease(w http.ResponseWriter, r *http.Request) error {
 		Kind        string      `json:"kind"`
 		ReleaseDate opt[string] `json:"releaseDate"`
 		TwitchTier  opt[int16]  `json:"twitchTier"`
+		PatreonMin  opt[int32]  `json:"patreonMinCents"`
 	}
 	if err := web.DecodeJSON(w, r, &in); err != nil {
 		return err
@@ -135,6 +149,9 @@ func (m *Module) createRelease(w http.ResponseWriter, r *http.Request) error {
 	}
 	p := store.InsertReleaseParams{ArtistID: me, Title: title, Kind: in.Kind}
 	if p.TwitchTier, err = twitchTier(in.TwitchTier); err != nil {
+		return err
+	}
+	if p.PatreonMinCents, err = patreonMinCents(in.PatreonMin); err != nil {
 		return err
 	}
 	if in.ReleaseDate.Set && !in.ReleaseDate.Null {
@@ -165,12 +182,17 @@ func (m *Module) updateRelease(w http.ResponseWriter, r *http.Request) error {
 		Kind        *string     `json:"kind"`
 		ReleaseDate opt[string] `json:"releaseDate"`
 		TwitchTier  opt[int16]  `json:"twitchTier"`
+		PatreonMin  opt[int32]  `json:"patreonMinCents"`
 	}
 	if err := web.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	p := store.UpdateReleaseParams{ID: id, ArtistID: me, Kind: in.Kind, SetTwitchTier: in.TwitchTier.Set}
+	p := store.UpdateReleaseParams{ID: id, ArtistID: me, Kind: in.Kind, SetTwitchTier: in.TwitchTier.Set,
+		SetPatreonMinCents: in.PatreonMin.Set}
 	if p.TwitchTier, err = twitchTier(in.TwitchTier); err != nil {
+		return err
+	}
+	if p.PatreonMinCents, err = patreonMinCents(in.PatreonMin); err != nil {
 		return err
 	}
 	if in.Title != nil {

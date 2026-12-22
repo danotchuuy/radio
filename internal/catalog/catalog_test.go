@@ -351,6 +351,27 @@ func TestReleaseCRUDAndOwnership(t *testing.T) {
 		t.Fatalf("created tier = %+v", made.TwitchTier)
 	}
 
+	// Patron rule: the same shape, in cents.
+	for _, bad := range []any{-1, 2000000} {
+		e.want(422, e.do(a, "PATCH", path, obj{"patreonMinCents": bad}, nil), "bad amount")
+	}
+	e.want(200, e.do(a, "PATCH", path, obj{"patreonMinCents": 1000}, &rel), "patron amount")
+	if rel.PatreonMinCents == nil || *rel.PatreonMinCents != 1000 || rel.TwitchTier != nil {
+		t.Fatalf("patron amount = %+v", rel)
+	}
+	e.want(200, e.do(a, "PATCH", path, obj{"title": "Renamed"}, &rel), "untouched amount")
+	if rel.PatreonMinCents == nil || *rel.PatreonMinCents != 1000 {
+		t.Fatalf("amount after a title change = %+v", rel.PatreonMinCents)
+	}
+	e.want(200, e.do(a, "PATCH", path, obj{"patreonMinCents": nil}, &rel), "artist's rule")
+	if rel.PatreonMinCents != nil {
+		t.Fatalf("artist's rule = %v", *rel.PatreonMinCents)
+	}
+	e.want(200, e.do(a, "POST", "/api/artist/releases", obj{"title": "Patrons", "kind": "single", "patreonMinCents": 0}, &made), "create members only")
+	if made.PatreonMinCents == nil || *made.PatreonMinCents != 0 {
+		t.Fatalf("created amount = %+v", made.PatreonMinCents)
+	}
+
 	// Artist B cannot see, edit or delete it.
 	e.want(404, e.do(b, "PATCH", path, obj{"title": "Stolen"}, nil), "foreign patch")
 	e.want(404, e.do(fresh(b), "DELETE", path, nil, nil), "foreign delete")
