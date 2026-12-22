@@ -460,12 +460,19 @@ type FraudFlag = { id: string; month: string; userId: string | null; artist: Art
 | Route | Guard | Body → Response |
 | --- | --- | --- |
 | `POST /api/takedowns` | public | `{trackId,claimantName,claimantEmail,noticeText,swornStatement:true}` → 202 |
+| `GET /api/admin/review` | admin | → `{takedowns, flags, payouts, heldUploads, newArtists}`: how many of each wait for a person (notices not acted on, open fraud flags, payouts with an unknown outcome, uploads held by the duplicate check, new artists) |
+| `GET /api/admin/new-artists` | admin | → `{items: NewArtist[]}`: artists with music out that no admin has looked at, oldest first |
+| `POST /api/admin/new-artists/{id}/reviewed` | admin | `{note?}` (≤ 500) → 204, recorded in the audit log. 409 if already reviewed |
 | `GET /api/admin/takedowns` | admin | `?status=` → list of `Takedown` |
 | `POST /api/admin/takedowns/{id}/action` | admin | `{action:'remove'|'reject'|'restore',note}` → `Takedown` |
 | `GET /api/artist/takedowns` | artist | list of `Takedown` against own tracks |
 | `POST /api/artist/takedowns/{id}/counter-notice` | artist | `{text}` → `Takedown` |
 
 ```ts
+type NewArtist = { id: string; slug: string; name: string; joinedAt: string;
+  firstLiveAt: string; liveTracks: number;
+  tracks: { id: string; title: string; durationMs: number; previewUrl: string | null;
+    publishedAt: string | null }[] }   // the first five live tracks
 type Takedown = { id: string; track: Track; claimantName: string; noticeText: string; receivedAt: string;
   status: 'received'|'removed'|'rejected'|'counter_noticed'|'restored'; actionNote: string;
   counterNotice: string | null }

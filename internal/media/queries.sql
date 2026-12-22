@@ -322,3 +322,6 @@ WHERE track_id = sqlc.arg(track_id) AND resolved_at IS NULL;
 -- name: ReleaseHeldTrack :execrows
 UPDATE tracks SET status = 'live', published_at = COALESCE(published_at, now())
 WHERE id = $1 AND status = 'held';
+
+-- name: CountHeldUploads :one
+SELECT count(DISTINCT track_id) FROM upload_matches WHERE resolved_at IS NULL;

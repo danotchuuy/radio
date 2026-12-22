@@ -49,9 +49,10 @@ const (
 )
 
 type Module struct {
-	d    *app.Deps
-	q    *store.Queries
-	urls catalog.URLs
+	d       *app.Deps
+	q       *store.Queries
+	urls    catalog.URLs
+	sources ReviewSources // counts from other packages for the review page
 
 	// ClientIP names the caller for the intake rate limit. The default is the
 	// host of r.RemoteAddr; behind a proxy, set it (before serving) to read
@@ -82,6 +83,9 @@ func (m *Module) Periodic() []*river.PeriodicJob { return nil }
 
 func (m *Module) Routes(mux *http.ServeMux) {
 	mux.Handle("POST /api/takedowns", m.logged(m.intake))
+	mux.Handle("GET /api/admin/review", web.RequireAdmin(m.logged(m.reviewOverview)))
+	mux.Handle("GET /api/admin/new-artists", web.RequireAdmin(m.logged(m.listNewArtists)))
+	mux.Handle("POST /api/admin/new-artists/{id}/reviewed", web.RequireAdmin(m.logged(m.markArtistReviewed)))
 	mux.Handle("GET /api/admin/takedowns", web.RequireAdmin(m.logged(m.adminList)))
 	mux.Handle("POST /api/admin/takedowns/{id}/action", web.RequireAdmin(m.logged(m.adminAction)))
 	mux.Handle("GET /api/artist/takedowns", web.RequireArtist(m.logged(m.artistList)))
