@@ -160,6 +160,7 @@ type AuditEntry = { id: number; actor: string; actorUserId: string | null; actio
 | `POST /api/artist/tracks` | artist | `{title,releaseId?,position?,credits?}` → `Track` (status `pending_upload`) |
 | `PATCH /api/artist/tracks/{id}` | artist | `{title?,releaseId?,position?,credits?}` → `Track` |
 | `DELETE /api/artist/tracks/{id}` | artist, fresh when the track is live | → 204 |
+| `POST /api/artist/tracks/{id}/single` | artist | `{title?,releaseDate?}` → `Release`: a new single holding just this track, titled like it unless `title` is given; the track's own artwork moves to the release. 409 when the track is already in a release or was taken down |
 
 ```ts
 type ArtistCard = { id: string; slug: string; name: string; imageUrl: string | null }

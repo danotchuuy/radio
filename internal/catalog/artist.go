@@ -477,6 +477,77 @@ func (m *Module) updateTrack(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// releaseAsSingle makes a one-track release of a track that is in none:
+// kind single, titled like the track (or as given), with the track's own
+// artwork moved to it.
+func (m *Module) releaseAsSingle(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	me := web.IdentityFrom(ctx).ArtistID
+	id, err := pathID(r, "id")
+	if err != nil {
+		return err
+	}
+	var in struct {
+		Title       *string     `json:"title"`
+		ReleaseDate opt[string] `json:"releaseDate"`
+	}
+	if err := web.DecodeJSON(w, r, &in); err != nil {
+		return err
+	}
+	tx, err := m.d.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	q := m.q.WithTx(tx)
+	t, err := q.LockTrackForSingle(ctx, store.LockTrackForSingleParams{ID: id, ArtistID: me})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return web.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if t.ReleaseID != nil {
+		return conflict("This track is already in a release.")
+	}
+	if t.Status == "taken_down" {
+		return conflict("This track was taken down.")
+	}
+	title := t.Title
+	if in.Title != nil {
+		if title, err = cleanTitle(*in.Title); err != nil {
+			return err
+		}
+	}
+	p := store.InsertReleaseParams{ArtistID: me, Title: title, Kind: "single"}
+	if in.ReleaseDate.Set && !in.ReleaseDate.Null {
+		if p.ReleaseDate, err = parseDate(in.ReleaseDate.Value); err != nil {
+			return err
+		}
+	}
+	relID, err := q.InsertRelease(ctx, p)
+	if err != nil {
+		return err
+	}
+	if err := q.MakeTrackSingle(ctx, store.MakeTrackSingleParams{ID: id, ReleaseID: &relID}); err != nil {
+		return err
+	}
+	if t.ArtworkKey != nil {
+		if err := q.SetNewReleaseArtwork(ctx, store.SetNewReleaseArtworkParams{ID: relID, ArtworkKey: t.ArtworkKey}); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	rel, err := m.oneRelease(ctx, relID, &me, false)
+	if err != nil {
+		return err
+	}
+	web.WriteJSON(w, http.StatusOK, rel)
+	return nil
+}
+
 // deleteTrack withdraws a track (see removeTrack). Taking a live track away
 // from members needs a fresh confirmation; drafts and other non-live tracks
 // do not.
