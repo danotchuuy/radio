@@ -161,10 +161,12 @@ type AuditEntry = { id: number; actor: string; actorUserId: string | null; actio
 | `GET /api/releases/{id}` | public | → `Release` |
 | `GET /api/tracks/{id}` | public | → `Track` |
 | `GET /api/tracks/{id}/lyrics` | public | → `Lyrics`; 404 `not_found` when the track has none or the public cannot see it |
-| `GET /api/browse/recent` | public | list of `Release` |
+| `GET /api/browse/recent` | public | `?genre=` → list of `Release`, newest first; only that genre's when given (422 for an id not in `GET /api/genres`) |
+| `GET /api/search` | public | `?q=` → `SearchResults`: up to 8 artists, 8 releases and 20 tracks the public can see, best match first. Case and accents are ignored and small typos forgiven. A query under 2 characters finds nothing |
+| `GET /api/genres` | public | → `{items: GenreCount[]}`: the fixed genre list, in display order, with how many public releases each has |
 | `GET /api/artist/releases` | artist | list of `Release` (own, including non-live tracks) |
-| `POST /api/artist/releases` | artist | `{title,kind,releaseDate?,twitchTier?,patreonMinCents?}` → `Release` |
-| `PATCH /api/artist/releases/{id}` | artist | `{title?,kind?,releaseDate?,twitchTier?,patreonMinCents?}` → `Release` |
+| `POST /api/artist/releases` | artist | `{title,kind,releaseDate?,twitchTier?,patreonMinCents?,genres?}` → `Release` |
+| `PATCH /api/artist/releases/{id}` | artist | `{title?,kind?,releaseDate?,twitchTier?,patreonMinCents?,genres?}` → `Release`. `genres` replaces the list; `[]` clears it |
 | `DELETE /api/artist/releases/{id}` | artist, fresh | → 204 |
 | `GET /api/artist/tracks` | artist | list of `Track` (own, every status, including tracks with no release) |
 | `GET /api/artist/tracks/{id}` | artist | → `Track` (own, any status; used to poll conversion) |
@@ -176,11 +178,16 @@ type AuditEntry = { id: number; actor: string; actorUserId: string | null; actio
 ```ts
 type ArtistCard = { id: string; slug: string; name: string; imageUrl: string | null }
 type ArtistPage = ArtistCard & { bio: string; links: ProfileLink[]; releases: Release[];
-  tracks: Track[] }  // tracks: live tracks that are in no release
+  tracks: Track[];   // live tracks that are in no release
+  genres: string[] } // genre ids of the artist's releases, most used first
 type Release = { id: string; artist: ArtistCard; title: string; kind: 'album'|'ep'|'single';
   artworkUrl: string | null; releaseDate: string | null; tracks: Track[];
   twitchTier: 0 | 1 | 2 | 3 | null;  // Twitch subscriber access: 0 members only, null the artist's default
-  patreonMinCents: number | null }   // patron access: 0 members only, null the artist's rule
+  patreonMinCents: number | null;    // patron access: 0 members only, null the artist's rule
+  genres: string[] }                 // up to 3 genre ids, each once, in the artist's order (422 otherwise)
+type Genre = { id: string; name: string }
+type GenreCount = Genre & { releases: number }
+type SearchResults = { artists: ArtistCard[]; releases: Release[]; tracks: Track[] }
 type Track = { id: string; artist: ArtistCard; releaseId: string | null; title: string; position: number;
   durationMs: number; credits: {role: string; name: string}[];
   status: 'pending_upload'|'processing'|'live'|'failed'|'taken_down';

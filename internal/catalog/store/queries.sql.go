@@ -60,6 +60,42 @@ func (q *Queries) DeleteTrack(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const genreCounts = `-- name: GenreCounts :many
+SELECT g::text AS genre, count(*)::int AS releases
+FROM releases r
+JOIN artists a ON a.id = r.artist_id
+CROSS JOIN LATERAL unnest(r.genres) AS g
+WHERE r.deleted_at IS NULL AND a.suspended_at IS NULL
+  AND EXISTS (SELECT 1 FROM tracks t WHERE t.release_id = r.id AND t.status = 'live' AND t.deleted_at IS NULL)
+GROUP BY g
+`
+
+type GenreCountsRow struct {
+	Genre    string
+	Releases int32
+}
+
+// How many releases the public can see in each genre.
+func (q *Queries) GenreCounts(ctx context.Context) ([]GenreCountsRow, error) {
+	rows, err := q.db.Query(ctx, genreCounts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GenreCountsRow
+	for rows.Next() {
+		var i GenreCountsRow
+		if err := rows.Scan(&i.Genre, &i.Releases); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getArtistBySlug = `-- name: GetArtistBySlug :one
 SELECT id, slug, name, bio, links, image_key, suspended_at
 FROM artists
@@ -175,9 +211,9 @@ func (q *Queries) GetTrackLyrics(ctx context.Context, id uuid.UUID) (GetTrackLyr
 }
 
 const insertRelease = `-- name: InsertRelease :one
-INSERT INTO releases (artist_id, title, kind, release_date, twitch_tier, patreon_min_cents)
+INSERT INTO releases (artist_id, title, kind, release_date, twitch_tier, patreon_min_cents, genres)
 VALUES ($1, $2, $3, $4, $5,
-        $6)
+        $6, $7::text[])
 RETURNING id
 `
 
@@ -188,6 +224,7 @@ type InsertReleaseParams struct {
 	ReleaseDate     pgtype.Date
 	TwitchTier      *int16
 	PatreonMinCents *int32
+	Genres          []string
 }
 
 func (q *Queries) InsertRelease(ctx context.Context, arg InsertReleaseParams) (uuid.UUID, error) {
@@ -198,6 +235,7 @@ func (q *Queries) InsertRelease(ctx context.Context, arg InsertReleaseParams) (u
 		arg.ReleaseDate,
 		arg.TwitchTier,
 		arg.PatreonMinCents,
+		arg.Genres,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)
@@ -299,25 +337,30 @@ func (q *Queries) ListArtists(ctx context.Context, arg ListArtistsParams) ([]Lis
 
 const listReleases = `-- name: ListReleases :many
 SELECT r.id, r.artist_id, r.title, r.kind, r.artwork_key, r.release_date, r.created_at, r.twitch_tier, r.patreon_min_cents,
-       a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key
+       r.genres, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key
 FROM releases r
 JOIN artists a ON a.id = r.artist_id
 WHERE r.deleted_at IS NULL
   AND ($1::uuid IS NULL OR r.artist_id = $1::uuid)
   AND ($2::uuid IS NULL OR r.id = $2::uuid)
-  AND (NOT $3::bool
+  AND (NOT $3::bool OR r.id = ANY($4::uuid[]))
+  AND ($5::text IS NULL OR $5::text = ANY(r.genres))
+  AND (NOT $6::bool
        OR (a.suspended_at IS NULL
            AND EXISTS (SELECT 1 FROM tracks t WHERE t.release_id = r.id AND t.status = 'live'
                        AND t.deleted_at IS NULL)))
-  AND (NOT $4::bool
-       OR (r.created_at, r.id) < ($5::timestamptz, $6::uuid))
+  AND (NOT $7::bool
+       OR (r.created_at, r.id) < ($8::timestamptz, $9::uuid))
 ORDER BY r.created_at DESC, r.id DESC
-LIMIT $7
+LIMIT $10
 `
 
 type ListReleasesParams struct {
 	ArtistID   *uuid.UUID
 	ReleaseID  *uuid.UUID
+	HasIds     bool
+	ReleaseIds []uuid.UUID
+	Genre      *string
 	PublicOnly bool
 	HasCursor  bool
 	BeforeTime time.Time
@@ -335,6 +378,7 @@ type ListReleasesRow struct {
 	CreatedAt       time.Time
 	TwitchTier      *int16
 	PatreonMinCents *int32
+	Genres          []string
 	ArtistSlug      string
 	ArtistName      string
 	ArtistImageKey  *string
@@ -344,6 +388,9 @@ func (q *Queries) ListReleases(ctx context.Context, arg ListReleasesParams) ([]L
 	rows, err := q.db.Query(ctx, listReleases,
 		arg.ArtistID,
 		arg.ReleaseID,
+		arg.HasIds,
+		arg.ReleaseIds,
+		arg.Genre,
 		arg.PublicOnly,
 		arg.HasCursor,
 		arg.BeforeTime,
@@ -367,6 +414,7 @@ func (q *Queries) ListReleases(ctx context.Context, arg ListReleasesParams) ([]L
 			&i.CreatedAt,
 			&i.TwitchTier,
 			&i.PatreonMinCents,
+			&i.Genres,
 			&i.ArtistSlug,
 			&i.ArtistName,
 			&i.ArtistImageKey,
@@ -697,6 +745,185 @@ func (q *Queries) ReleaseOwned(ctx context.Context, arg ReleaseOwnedParams) (boo
 	return exists, err
 }
 
+const searchArtists = `-- name: SearchArtists :many
+
+SELECT a.id, a.slug, a.name, a.image_key
+FROM artists a
+WHERE a.suspended_at IS NULL
+  AND EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = a.id AND t.status = 'live' AND t.deleted_at IS NULL)
+  AND (radio_fold(a.name) LIKE '%' || radio_fold($1::text) || '%'
+       OR radio_fold($2::text) <% radio_fold(a.name))
+ORDER BY radio_fold(a.name) = radio_fold($2::text) DESC,
+         radio_fold(a.name) LIKE radio_fold($1::text) || '%' DESC,
+         word_similarity(radio_fold($2::text), radio_fold(a.name)) DESC,
+         lower(a.name), a.id
+LIMIT $3
+`
+
+type SearchArtistsParams struct {
+	Pattern string
+	Q       string
+	MaxRows int32
+}
+
+type SearchArtistsRow struct {
+	ID       uuid.UUID
+	Slug     string
+	Name     string
+	ImageKey *string
+}
+
+// Search and genres ----------------------------------------------------------
+//
+// Names are compared folded (radio_fold: lower case, no accents). A name
+// matches when it contains the words typed, or is close to them (trigram word
+// similarity, for typos). Exact names rank first, then names that start with
+// the words, then the closest. pattern is the query with LIKE's wildcards
+// escaped; q is the query as typed.
+func (q *Queries) SearchArtists(ctx context.Context, arg SearchArtistsParams) ([]SearchArtistsRow, error) {
+	rows, err := q.db.Query(ctx, searchArtists, arg.Pattern, arg.Q, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SearchArtistsRow
+	for rows.Next() {
+		var i SearchArtistsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Slug,
+			&i.Name,
+			&i.ImageKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const searchReleases = `-- name: SearchReleases :many
+SELECT r.id
+FROM releases r
+JOIN artists a ON a.id = r.artist_id
+WHERE r.deleted_at IS NULL AND a.suspended_at IS NULL
+  AND EXISTS (SELECT 1 FROM tracks t WHERE t.release_id = r.id AND t.status = 'live' AND t.deleted_at IS NULL)
+  AND (radio_fold(r.title) LIKE '%' || radio_fold($1::text) || '%'
+       OR radio_fold($2::text) <% radio_fold(r.title))
+ORDER BY radio_fold(r.title) = radio_fold($2::text) DESC,
+         radio_fold(r.title) LIKE radio_fold($1::text) || '%' DESC,
+         word_similarity(radio_fold($2::text), radio_fold(r.title)) DESC,
+         r.created_at DESC, r.id
+LIMIT $3
+`
+
+type SearchReleasesParams struct {
+	Pattern string
+	Q       string
+	MaxRows int32
+}
+
+func (q *Queries) SearchReleases(ctx context.Context, arg SearchReleasesParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, searchReleases, arg.Pattern, arg.Q, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const searchTracks = `-- name: SearchTracks :many
+SELECT t.id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status,
+       t.preview_key,
+       a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
+       r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
+FROM tracks t
+JOIN artists a ON a.id = t.artist_id
+LEFT JOIN releases r ON r.id = t.release_id
+WHERE t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL
+  AND (radio_fold(t.title) LIKE '%' || radio_fold($1::text) || '%'
+       OR radio_fold($2::text) <% radio_fold(t.title))
+ORDER BY radio_fold(t.title) = radio_fold($2::text) DESC,
+         radio_fold(t.title) LIKE radio_fold($1::text) || '%' DESC,
+         word_similarity(radio_fold($2::text), radio_fold(t.title)) DESC,
+         t.created_at DESC, t.id
+LIMIT $3
+`
+
+type SearchTracksParams struct {
+	Pattern string
+	Q       string
+	MaxRows int32
+}
+
+type SearchTracksRow struct {
+	ID              uuid.UUID
+	ArtistID        uuid.UUID
+	ReleaseID       *uuid.UUID
+	Title           string
+	Position        int32
+	DurationMs      int32
+	Credits         []byte
+	Status          string
+	PreviewKey      *string
+	ArtistSlug      string
+	ArtistName      string
+	ArtistImageKey  *string
+	ArtworkKey      *string
+	TrackArtworkKey *string
+	HasLyrics       bool
+}
+
+func (q *Queries) SearchTracks(ctx context.Context, arg SearchTracksParams) ([]SearchTracksRow, error) {
+	rows, err := q.db.Query(ctx, searchTracks, arg.Pattern, arg.Q, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SearchTracksRow
+	for rows.Next() {
+		var i SearchTracksRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ArtistID,
+			&i.ReleaseID,
+			&i.Title,
+			&i.Position,
+			&i.DurationMs,
+			&i.Credits,
+			&i.Status,
+			&i.PreviewKey,
+			&i.ArtistSlug,
+			&i.ArtistName,
+			&i.ArtistImageKey,
+			&i.ArtworkKey,
+			&i.TrackArtworkKey,
+			&i.HasLyrics,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setNewReleaseArtwork = `-- name: SetNewReleaseArtwork :exec
 UPDATE releases SET artwork_key = $1 WHERE id = $2
 `
@@ -739,8 +966,9 @@ UPDATE releases SET
     twitch_tier = CASE WHEN $5::bool
                        THEN $6::smallint ELSE twitch_tier END,
     patreon_min_cents = CASE WHEN $7::bool
-                             THEN $8::integer ELSE patreon_min_cents END
-WHERE id = $9 AND artist_id = $10 AND deleted_at IS NULL
+                             THEN $8::integer ELSE patreon_min_cents END,
+    genres = COALESCE($9::text[], genres)
+WHERE id = $10 AND artist_id = $11 AND deleted_at IS NULL
 `
 
 type UpdateReleaseParams struct {
@@ -752,6 +980,7 @@ type UpdateReleaseParams struct {
 	TwitchTier         *int16
 	SetPatreonMinCents bool
 	PatreonMinCents    *int32
+	Genres             []string
 	ID                 uuid.UUID
 	ArtistID           uuid.UUID
 }
@@ -766,6 +995,7 @@ func (q *Queries) UpdateRelease(ctx context.Context, arg UpdateReleaseParams) (i
 		arg.TwitchTier,
 		arg.SetPatreonMinCents,
 		arg.PatreonMinCents,
+		arg.Genres,
 		arg.ID,
 		arg.ArtistID,
 	)

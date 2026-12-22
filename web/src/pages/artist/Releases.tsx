@@ -2,9 +2,11 @@ import { useState, type FormEvent } from 'react'
 import { Link as RouterLink, useNavigate } from 'react-router'
 import { api } from '../../api/client'
 import type { Release, ReleaseKind } from '../../api/types'
+import { useGenreNames } from '../../app/genres'
 import { ActionError, Page, QueryView, Section } from '../../app/states'
 import { useAction, useQuery } from '../../app/useQuery'
 import { formatDate } from '../../lib/format'
+import { genresOf } from '../../lib/genres'
 import { Button, Dialog, EmptyState, Select, TextField } from '../../ui'
 import { ArtistNav, TrackStatusBadge } from './common'
 import { TrackManager } from './Tracks'
@@ -60,6 +62,8 @@ function NewRelease({ onClose }: { onClose: () => void }) {
 }
 
 function ReleaseCard({ release }: { release: Release }) {
+  const genreNames = useGenreNames()
+  const genres = genreNames ? genresOf(release.genres ?? [], genreNames).map((g) => g.name).join(', ') : ''
   const counts = release.tracks.reduce<Record<string, number>>((a, t) => ({ ...a, [t.status]: (a[t.status] ?? 0) + 1 }), {})
   return (
     <li className="item-card">
@@ -70,6 +74,7 @@ function ReleaseCard({ release }: { release: Release }) {
             <RouterLink to={`/artist/releases/${release.id}`}><strong>{release.title}</strong></RouterLink>
             <div className="muted" style={{ fontSize: 14 }}>
               {KINDS.find((k) => k.value === release.kind)?.label} · {release.releaseDate ? formatDate(release.releaseDate) : 'No date'} · {release.tracks.length} {release.tracks.length === 1 ? 'track' : 'tracks'}
+              {genres ? ` · ${genres}` : ''}
             </div>
           </div>
         </div>

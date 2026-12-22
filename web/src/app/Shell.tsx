@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Link as RouterLink, NavLink, useLocation } from 'react-router'
+import { Link as RouterLink, NavLink, useLocation, useNavigate } from 'react-router'
 import { api } from '../api/client'
 import { PlayerBar } from '../player/PlayerBar'
 import { usePlayer } from '../player/PlayerContext'
-import { Button, Menu, Notice } from '../ui'
+import { cleanQuery } from '../lib/search'
+import { Button, Menu, Notice, TextField } from '../ui'
 import { useSession } from './session'
 import { useSite } from './site'
 
@@ -19,6 +20,23 @@ export function Brand({ to = '/browse' }: { to?: string }) {
         <span className="brand-name">{site.name}</span>
       )}
     </RouterLink>
+  )
+}
+
+/** A compact search field for wide screens; Enter opens the results on Browse, which has its own field. */
+function TopSearch() {
+  const navigate = useNavigate()
+  const [q, setQ] = useState('')
+  const go = () => {
+    const term = cleanQuery(q)
+    if (!term) return
+    setQ('')
+    navigate(`/browse?q=${encodeURIComponent(term)}`)
+  }
+  return (
+    <div className="topbar-search" role="search">
+      <TextField label="Search the site" hideLabel type="search" value={q} onChange={setQ} onEnter={go} placeholder="Search" />
+    </div>
   )
 }
 
@@ -88,6 +106,7 @@ export function Shell({ children }: { children: ReactNode }) {
           ) : null}
         </nav>
         <div className="topbar-end">
+          {location.pathname === '/browse' || location.pathname === '/' ? null : <TopSearch />}
           {user ? (
             <>
               {!membership?.active ? <Button label="Join" variant="primary" size="sm" href="/membership" /> : null}

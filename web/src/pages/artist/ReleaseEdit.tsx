@@ -8,6 +8,7 @@ import { useAction, useQuery } from '../../app/useQuery'
 import { ANY_PATRON, describePatreonMin, pledgeTiers, tierAt, tierLabel } from '../../lib/patreon'
 import { Button, ConfirmDialog, Dialog, EmptyState, Link, Notice, Progress, Select, useToast } from '../../ui'
 import { ArtistNav, contentTypeOf, IMAGE_ACCEPT, useUpload } from './common'
+import { GenrePicker } from './GenrePicker'
 import { PictureEditor, type PreviewSpec } from './PictureEditor'
 import { ReleaseFields, validDate } from './Releases'
 import { TrackManager } from './Tracks'
@@ -63,11 +64,12 @@ function Details({
   const [date, setDate] = useState(release.releaseDate?.slice(0, 10) ?? '')
   const [tier, setTier] = useState<ReleaseTier>(releaseTierOf(release))
   const [patron, setPatron] = useState<ReleasePatron>(releasePatronOf(release))
+  const [genres, setGenres] = useState<string[]>(release.genres ?? [])
   const [tried, setTried] = useState(false)
   const save = useAction(async () => {
     const twitchTier = artistTier === null ? undefined : tier === 'default' ? null : (Number(tier) as Release['twitchTier'])
     const patreonMinCents = patreon.minCents === null ? undefined : patron === 'default' ? null : Number(patron)
-    onSaved(await api.updateRelease(release.id, { title: title.trim(), kind, releaseDate: date || undefined, twitchTier, patreonMinCents }))
+    onSaved(await api.updateRelease(release.id, { title: title.trim(), kind, releaseDate: date || undefined, twitchTier, patreonMinCents, genres }))
     toast('Release saved')
   })
   return (
@@ -82,6 +84,7 @@ function Details({
         }}
       >
         <ReleaseFields title={title} setTitle={setTitle} kind={kind} setKind={setKind} date={date} setDate={setDate} titleError={tried && !title.trim() ? 'Enter a title.' : null} dateError={tried && !validDate(date) ? 'Use the form YYYY-MM-DD.' : null} />
+        <GenrePicker value={genres} onChange={setGenres} />
         {artistTier !== null ? (
           <div className="stack tight">
             <Select<ReleaseTier> label="Twitch subscribers" value={tier} onChange={setTier} options={tierChoices(artistTier)} width={260} />
