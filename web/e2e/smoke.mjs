@@ -334,6 +334,120 @@ try {
     await mp.goto('/legal/terms')
     await until(async () => (await state()).ended.includes(open), 'the session to be ended on unload')
   })
+  await step('member: shuffle and repeat follow the play order, replay, wrap, and are remembered', async () => {
+    const release = ['Pluie Fine', 'Small Hours', 'Le Vent Tourne', 'Umbrella Song']
+    const shuffleButton = mp.getByRole('button', { name: 'Shuffle', exact: true })
+    const repeatButton = mp.getByRole('button', { name: /^Repeat/ })
+    const pressed = async (b) => (await b.getAttribute('aria-pressed')) === 'true'
+    const queueTitles = () => mp.locator('.queue-list .queue-title').allInnerTexts()
+    const currentInQueue = async () => (await mp.locator('.queue-list [aria-current="true"] .queue-title').innerText()).trim()
+    const nowPlaying = (title) => mp.locator('.player-title', { hasText: title }).waitFor()
+    const playing = () => until(() => mp.evaluate(() => document.querySelector('.play-button')?.getAttribute('aria-label') === 'Pause'), 'playback to start')
+    const seekNearEnd = async () => {
+      const position = mp.getByRole('slider', { name: 'Position in track' })
+      await until(async () => Number(await position.getAttribute('max')) > 1, 'the track duration')
+      await position.fill(String(Number(await position.getAttribute('max')) - 1500))
+    }
+    // Sets repeat to a mode by pressing the button, checking each label on the way.
+    const setRepeat = async (label) => {
+      for (let i = 0; i < 3 && (await repeatButton.getAttribute('aria-label')) !== label; i++) await repeatButton.click()
+      assert((await repeatButton.getAttribute('aria-label')) === label, `repeat did not reach "${label}"`)
+    }
+
+    await mp.goto('/releases/r1000000-0000-4000-8000-000000000003')
+    await mp.getByRole('button', { name: 'Play Pluie Fine', exact: true }).click()
+    await nowPlaying('Pluie Fine')
+    await playing()
+    assert(!(await pressed(shuffleButton)), 'shuffle should start off')
+    assert((await repeatButton.getAttribute('aria-label')) === 'Repeat: off' && !(await pressed(repeatButton)), 'repeat should start off')
+    await mp.getByRole('button', { name: 'Queue', exact: true }).click()
+    assert((await queueTitles()).join('|') === release.join('|'), 'the queue should start in release order')
+
+    // Shuffle: the current track stays first and the rest change order. Four tracks can shuffle back
+    // into release order by chance, so toggle until they do not.
+    let order = []
+    for (let i = 0; i < 12; i++) {
+      await shuffleButton.click()
+      if (!(await pressed(shuffleButton))) continue
+      order = await queueTitles()
+      if (order.join('|') !== release.join('|')) break
+    }
+    assert(await pressed(shuffleButton), 'shuffle is not pressed')
+    assert(order.join('|') !== release.join('|'), 'the queue never showed a shuffled order')
+    assert(order[0] === 'Pluie Fine' && (await currentInQueue()) === 'Pluie Fine', `the current track is not first: ${order}`)
+    assert([...order].sort().join('|') === [...release].sort().join('|'), `the shuffled queue lost tracks: ${order}`)
+    assert((await mp.locator('.player-title').innerText()).includes('Pluie Fine'), 'turning shuffle on changed the track')
+    // Next follows the shuffled order.
+    await mp.getByRole('button', { name: 'Next track' }).click()
+    await nowPlaying(order[1])
+    assert((await currentInQueue()) === order[1], 'the queue does not mark the next shuffled track as current')
+    await setRepeat('Repeat one')
+    assert(await pressed(repeatButton), 'repeat one is not pressed')
+    await mp.locator('.mode-badge', { hasText: '1' }).waitFor()
+    await mp.screenshot({ path: join(out, 'player-shuffle.png') })
+
+    // Off: back to release order from the current track.
+    await shuffleButton.click()
+    assert(!(await pressed(shuffleButton)), 'shuffle is still pressed')
+    assert((await queueTitles()).join('|') === release.join('|'), 'turning shuffle off did not restore the release order')
+    assert((await currentInQueue()) === order[1], 'turning shuffle off changed the track')
+
+    // Repeat one: a track that ends plays again, with a new play session.
+    await mp.locator('.queue-item', { hasText: 'Small Hours' }).click()
+    await nowPlaying('Small Hours')
+    await playing()
+    const smallHours = (await state()).plays.filter((p) => !p.ended).at(-1).trackId
+    const sessionsBefore = (await state()).plays.filter((p) => p.trackId === smallHours).length
+    await seekNearEnd()
+    await until(async () => (await state()).plays.filter((p) => p.trackId === smallHours).length === sessionsBefore + 1, 'a new session for the replayed track', 15_000)
+    await until(async () => (await mp.locator('.player .time').first().innerText()).startsWith('0:0'), 'the replay to start from the beginning')
+    assert((await mp.locator('.player-title').innerText()).includes('Small Hours'), 'repeat one moved to another track')
+
+    // Repeat all: after the last track, the first one plays; Next stays enabled on the last track.
+    await setRepeat('Repeat: all')
+    assert(await pressed(repeatButton), 'repeat all is not pressed')
+    await mp.locator('.queue-item', { hasText: 'Umbrella Song' }).click()
+    await nowPlaying('Umbrella Song')
+    await playing()
+    assert(await mp.getByRole('button', { name: 'Next track' }).isEnabled(), 'Next is disabled on the last track under repeat all')
+    await seekNearEnd()
+    await nowPlaying('Pluie Fine')
+
+    // Remembered on this browser.
+    await shuffleButton.click()
+    assert(await pressed(shuffleButton), 'shuffle did not turn on again')
+    await mp.reload()
+    await mp.getByRole('heading', { level: 1, name: 'Pluie Fine' }).waitFor()
+    await mp.getByRole('button', { name: 'Play Pluie Fine', exact: true }).click()
+    await nowPlaying('Pluie Fine')
+    assert(await pressed(shuffleButton), 'shuffle was not remembered after a reload')
+    assert((await repeatButton.getAttribute('aria-label')) === 'Repeat: all', 'repeat was not remembered after a reload')
+    // Keyboard: Shift+S and Shift+R.
+    await mp.locator('h1').click()
+    await mp.keyboard.press('Shift+S')
+    assert(!(await pressed(shuffleButton)), 'Shift+S did not turn shuffle off')
+    await mp.keyboard.press('Shift+R')
+    assert((await repeatButton.getAttribute('aria-label')) === 'Repeat one', 'Shift+R did not move repeat on')
+
+    // Phone width: the bar fits, with shuffle and repeat still there.
+    await shuffleButton.click()
+    await mp.setViewportSize({ width: 390, height: 800 })
+    await sleep(300)
+    const overflow = await mp.evaluate(() => {
+      const bar = document.querySelector('.player')
+      const out = [...bar.querySelectorAll('.player-row button, .player-row input')].filter((el) => el.offsetParent).filter((el) => { const r = el.getBoundingClientRect(); return r.left < 0 || r.right > window.innerWidth })
+      return { scroll: document.documentElement.scrollWidth > window.innerWidth, bar: bar.scrollWidth > bar.clientWidth, out: out.map((el) => el.getAttribute('aria-label')) }
+    })
+    assert(!overflow.scroll && !overflow.bar && !overflow.out.length, `the player overflows at 390 px: ${JSON.stringify(overflow)}`)
+    assert(await shuffleButton.isVisible() && await repeatButton.isVisible(), 'shuffle or repeat is hidden on a phone')
+    await mp.screenshot({ path: join(out, 'player-shuffle-mobile.png') })
+    await mp.setViewportSize({ width: 1280, height: 860 })
+
+    // Leave both off for the steps that follow.
+    await shuffleButton.click()
+    await setRepeat('Repeat: off')
+    await mp.getByRole('button', { name: 'Pause', exact: true }).click()
+  })
   await step('member: where my subscription went, membership status, account settings', async () => {
     await mp.goto('/membership/subscription')
     await mp.getByRole('heading', { name: 'Artists you supported' }).waitFor()

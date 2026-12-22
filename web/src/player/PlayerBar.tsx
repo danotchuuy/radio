@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react'
 import { Link } from 'react-router'
-import { CloseIcon, LyricsIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, QueueIcon, VolumeIcon } from '../app/icons'
+import { CloseIcon, LyricsIcon, NextIcon, PauseIcon, PlayIcon, PrevIcon, QueueIcon, RepeatIcon, ShuffleIcon, VolumeIcon } from '../app/icons'
 import { useSite } from '../app/site'
 import { formatDuration } from '../lib/format'
 import { Button } from '../ui'
@@ -30,7 +30,8 @@ export function PlayerBar() {
   const { current } = s
   const hasLyrics = useHasLyrics(current)
 
-  // Keyboard: space or K play/pause, J and L seek 10 s, Shift+N / Shift+P next and previous, M mute.
+  // Keyboard: space or K play/pause, J and L seek 10 s, Shift+N / Shift+P next and previous, M mute,
+  // Shift+S shuffle, Shift+R repeat.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return
@@ -43,6 +44,8 @@ export function PlayerBar() {
       else if (k === 'm') player.toggleMute()
       else if (k === 'n' && e.shiftKey) player.next()
       else if (k === 'p' && e.shiftKey) player.previous()
+      else if (k === 's' && e.shiftKey) player.toggleShuffle()
+      else if (k === 'r' && e.shiftKey) player.cycleRepeat()
       else return
       e.preventDefault()
     }
@@ -91,6 +94,7 @@ export function PlayerBar() {
   const playing = s.status === 'playing' || s.status === 'loading'
   const duration = s.durationMs
   const notice = s.notice
+  const repeatLabel = s.repeat === 'one' ? 'Repeat one' : s.repeat === 'all' ? 'Repeat: all' : 'Repeat: off'
 
   return (
     <aside className="player t-rise" aria-label="Player">
@@ -128,14 +132,21 @@ export function PlayerBar() {
 
         <div className="player-controls">
           <div className="player-buttons">
+            <button type="button" className="icon-button mode-button" aria-label="Shuffle" aria-pressed={s.shuffle} aria-keyshortcuts="Shift+S" title="Shuffle" onClick={() => player.toggleShuffle()}>
+              <ShuffleIcon />
+            </button>
             <button type="button" className="icon-button" aria-label="Previous track" onClick={() => player.previous()}>
               <PrevIcon />
             </button>
             <button type="button" className="icon-button play-button" aria-label={playing ? 'Pause' : 'Play'} aria-busy={s.status === 'loading'} onClick={() => player.toggle()}>
               {playing ? <PauseIcon /> : <PlayIcon />}
             </button>
-            <button type="button" className="icon-button" aria-label="Next track" disabled={s.index + 1 >= s.queue.length} onClick={() => player.next()}>
+            <button type="button" className="icon-button" aria-label="Next track" disabled={!player.hasNext()} onClick={() => player.next()}>
               <NextIcon />
+            </button>
+            <button type="button" className="icon-button mode-button" aria-label={repeatLabel} aria-pressed={s.repeat !== 'off'} aria-keyshortcuts="Shift+R" title={repeatLabel} onClick={() => player.cycleRepeat()}>
+              <RepeatIcon />
+              {s.repeat === 'one' ? <span className="mode-badge" aria-hidden="true">1</span> : null}
             </button>
           </div>
           <div className="player-progress">
@@ -193,8 +204,9 @@ export function PlayerBar() {
               <CloseIcon />
             </button>
           </div>
+          {/* In play order, so what follows the current track is what plays next, shuffled or not. */}
           <ol className="queue-list">
-            {s.queue.map((t, i) => (
+            {s.order.map((i) => ({ i, t: s.queue[i]! })).map(({ i, t }) => (
               <li key={`${t.id}-${i}`} className={i === s.index ? 'is-current' : undefined}>
                 <button type="button" className="queue-item" aria-current={i === s.index ? 'true' : undefined} onClick={() => void player.playAt(i)}>
                   <span className="queue-title">{t.title}</span>
