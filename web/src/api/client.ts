@@ -200,6 +200,23 @@ export function createApi(options: ApiOptions = {}) {
     myTrack: (trackId: string, signal?: AbortSignal) =>
       get<T.Track>(`/api/artist/tracks/${id(trackId)}`, undefined, signal),
 
+    // Library
+    favorites: (page?: Page, signal?: AbortSignal) => list<T.Track>('/api/me/favorites', page, signal),
+    favoriteIds: (signal?: AbortSignal) => get<{ ids: string[] }>('/api/me/favorites/ids', undefined, signal),
+    /** 204 also when it already is a favorite; 404 when the public cannot see the track. */
+    addFavorite: (trackId: string) => put<void>(`/api/me/favorites/${id(trackId)}`, undefined),
+    removeFavorite: (trackId: string) => del(`/api/me/favorites/${id(trackId)}`),
+    playlists: (page?: Page, signal?: AbortSignal) => list<T.PlaylistSummary>('/api/me/playlists', page, signal),
+    createPlaylist: (body: { name: string; trackIds?: string[] }) => post<T.Playlist>('/api/me/playlists', body),
+    playlist: (playlistId: string, signal?: AbortSignal) => get<T.Playlist>(`/api/me/playlists/${id(playlistId)}`, undefined, signal),
+    renamePlaylist: (playlistId: string, name: string) => patch<T.Playlist>(`/api/me/playlists/${id(playlistId)}`, { name }),
+    deletePlaylist: (playlistId: string) => del(`/api/me/playlists/${id(playlistId)}`),
+    /** Appends in the order given; 422 when a track is not visible, 409 past the item limit. */
+    addToPlaylist: (playlistId: string, trackIds: string[]) => post<T.Playlist>(`/api/me/playlists/${id(playlistId)}/items`, { trackIds }),
+    removeFromPlaylist: (playlistId: string, itemId: string) => del<T.Playlist>(`/api/me/playlists/${id(playlistId)}/items/${id(itemId)}`),
+    /** Every shown item id, each once, in the new order. */
+    reorderPlaylist: (playlistId: string, itemIds: string[]) => put<T.Playlist>(`/api/me/playlists/${id(playlistId)}/order`, { itemIds }),
+
     // Media
     trackUpload: (trackId: string, body: { contentType: string; sizeBytes: number }) =>
       post<T.UploadLink>(`/api/artist/tracks/${id(trackId)}/upload`, body),

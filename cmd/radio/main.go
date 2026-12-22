@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
@@ -25,6 +26,7 @@ import (
 	"github.com/danotchuuy/radio/internal/catalog"
 	"github.com/danotchuuy/radio/internal/config"
 	"github.com/danotchuuy/radio/internal/db"
+	"github.com/danotchuuy/radio/internal/library"
 	"github.com/danotchuuy/radio/internal/mail"
 	"github.com/danotchuuy/radio/internal/media"
 	"github.com/danotchuuy/radio/internal/moderation"
@@ -127,19 +129,25 @@ func run(log *slog.Logger) error {
 	}
 	billingMod := billing.New(deps)
 	payoutsMod := payouts.New(deps, billingMod)
+	libraryMod := library.New(deps)
 
 	// Cross-module wiring. Each package defines the small interface it needs;
 	// this is the only place that knows who implements it.
 	notices := &notifier{cfg: cfg, pool: pool, send: mailMod.Sender(), log: log, currency: billingMod.MembershipPrice}
 	accountsMod.SetSender(mailMod.Sender())
 	accountsMod.SetPriceLookup(billingMod.MembershipPrice)
-	accountsMod.SetDeletionHook(billingMod.CancelMembershipForUser)
+	accountsMod.SetDeletionHook(func(ctx context.Context, userID uuid.UUID) error {
+		if err := billingMod.CancelMembershipForUser(ctx, userID); err != nil {
+			return err
+		}
+		return libraryMod.ForgetUser(ctx, userID)
+	})
 	mediaMod.SetSubscriberChecker(accountsMod)
 	billingMod.SetNotifier(notices)
 	payoutsMod.SetNotifier(notices)
 	payoutsMod.SetFeeBackfiller(billingMod)
 
-	modules := []app.Module{mailMod, accountsMod, catalogMod, moderationMod, mediaMod, billingMod, payoutsMod}
+	modules := []app.Module{mailMod, accountsMod, catalogMod, moderationMod, mediaMod, billingMod, payoutsMod, libraryMod}
 
 	workers := river.NewWorkers()
 	var periodic []*river.PeriodicJob

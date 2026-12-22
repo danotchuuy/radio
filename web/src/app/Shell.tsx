@@ -67,6 +67,11 @@ export function Shell({ children }: { children: ReactNode }) {
             Browse
           </NavLink>
           {user ? (
+            <NavLink to="/library" className="nav-link">
+              Library
+            </NavLink>
+          ) : null}
+          {user ? (
             <NavLink to="/membership" className="nav-link">
               Membership
             </NavLink>

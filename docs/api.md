@@ -213,6 +213,41 @@ type Autosync = { status: 'queued'|'running'|'done'|'failed';
 Public routes return only `live` tracks. Deleting a track or release withdraws it (`deleted_at`): the row
 is kept for the ledger and hidden from every route.
 
+## Library — `internal/library`
+
+Each signed-in user's favorite tracks and playlists. They are private to their owner. Any signed-in
+user may keep them; playing them goes through `POST /api/play/{trackId}` as usual, so a listener
+without a membership hears previews and plays count toward artists' earnings in the normal way.
+Only tracks the public can see are returned: a track that is withdrawn, taken down or whose artist
+is suspended drops out of every list here quietly (its row is kept and comes back if the track does).
+Deleting the account deletes its favorites and playlists.
+
+| Route | Guard | Body → Response |
+| --- | --- | --- |
+| `GET /api/me/favorites` | user | list of `Track`, newest favorite first |
+| `GET /api/me/favorites/ids` | user | → `{ids: string[]}`: every favorite track id, for marking hearts |
+| `PUT /api/me/favorites/{trackId}` | user | → 204, also when already a favorite. 404 when the public cannot see the track; 409 `conflict` past 5,000 favorites |
+| `DELETE /api/me/favorites/{trackId}` | user | → 204, also when not a favorite |
+| `GET /api/me/playlists` | user | list of `PlaylistSummary`, most recently changed first |
+| `POST /api/me/playlists` | user | `{name, trackIds?}` → `Playlist`. 409 past 200 playlists |
+| `GET /api/me/playlists/{id}` | user | → `Playlist`; 404 for anyone else's |
+| `PATCH /api/me/playlists/{id}` | user | `{name}` → `Playlist` |
+| `DELETE /api/me/playlists/{id}` | user | → 204 |
+| `POST /api/me/playlists/{id}/items` | user | `{trackIds}` → `Playlist`: appended in the order given; a track may appear more than once. 422 when any track is not visible; 409 past 1,000 items |
+| `DELETE /api/me/playlists/{id}/items/{itemId}` | user | → `Playlist` |
+| `PUT /api/me/playlists/{id}/order` | user | `{itemIds}` → `Playlist`: the playlist's shown items, each once, in their new order. 422 otherwise |
+
+A name is 1 to 100 characters after trimming (422 otherwise). Adding, removing, reordering and
+renaming update `updatedAt`.
+
+```ts
+type PlaylistSummary = { id: string; name: string;
+  trackCount: number; durationMs: number;    // of the tracks shown
+  artworkUrls: string[];                     // up to 4 different covers, from the first tracks
+  createdAt: string; updatedAt: string }
+type Playlist = PlaylistSummary & { items: { id: string; track: Track }[] }  // in playlist order
+```
+
 ## Media — `internal/media`
 
 | Route | Guard | Body → Response |

@@ -12,6 +12,7 @@
 // oldtwitch@mock.test linked Twitch before subscriber access, so it is asked to link it again.
 // patron@mock.test has no membership but pledges to artists on Patreon; oldpatron@mock.test's Patreon
 // link has lost its permission to read memberships, so it is asked to link it again.
+// member@mock.test has a few favorites and two playlists; the others start with none.
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
@@ -289,6 +290,8 @@ on('DELETE', '/api/me', (c) => {
   needFresh(c.req)
   const u = need(c.req)
   db.users.splice(db.users.indexOf(u), 1)
+  db.favorites.delete(u.id)
+  for (let i = db.playlists.length - 1; i >= 0; i--) if (db.playlists[i]!.userId === u.id) db.playlists.splice(i, 1)
   for (const [k, s] of sessions) if (s.userId === u.id) sessions.delete(k)
   return send(204)
 })
@@ -511,6 +514,112 @@ on('DELETE', '/api/artist/tracks/{id}', (c, id) => {
   if (t.status === 'live') needFresh(c.req)
   db.tracks.splice(db.tracks.indexOf(t), 1)
   return send(204)
+})
+
+// Library
+/** A track the public can see; the mock has no suspended artists, so that is a live track. */
+const visibleTrack = (id: string) => db.tracks.find((t) => t.id === id && t.status === 'live')
+const ownPlaylist = (u: db.MockUser, id: string) => db.playlists.find((p) => p.id === id && p.userId === u.id) ?? fail(404, 'not_found', 'Playlist not found.')
+const shownItems = (p: db.MockPlaylist) => p.items.flatMap((i) => {
+  const track = visibleTrack(i.trackId)
+  return track ? [{ id: i.id, track }] : []
+})
+const playlistSummary = (p: db.MockPlaylist): T.PlaylistSummary => {
+  const items = shownItems(p)
+  const artworkUrls = [...new Set(items.flatMap((i) => (i.track.artworkUrl ? [i.track.artworkUrl] : [])))].slice(0, 4)
+  return { id: p.id, name: p.name, trackCount: items.length, durationMs: items.reduce((a, i) => a + i.track.durationMs, 0), artworkUrls, createdAt: p.createdAt, updatedAt: p.updatedAt }
+}
+const fullPlaylist = (p: db.MockPlaylist): T.Playlist => ({ ...playlistSummary(p), items: shownItems(p) })
+const playlistName = (v: unknown) => {
+  const name = typeof v === 'string' ? v.trim() : ''
+  if (!name || [...name].length > 100) fail(422, 'invalid', 'A playlist name is 1 to 100 characters.')
+  return name
+}
+/** `trackIds` from a body: every one must be a track the public can see (422 otherwise). */
+const visibleTrackIds = (v: unknown, required: boolean): string[] => {
+  if (v === undefined && !required) return []
+  if (!Array.isArray(v) || (required && !v.length) || !v.every((x) => typeof x === 'string')) return fail(422, 'invalid', 'trackIds must be a list of track ids.')
+  if (!v.every((id: string) => visibleTrack(id))) fail(422, 'invalid', 'One of these tracks is not available.')
+  return v as string[]
+}
+const addItems = (p: db.MockPlaylist, trackIds: string[]) => {
+  if (p.items.length + trackIds.length > db.LIMITS.items) fail(409, 'conflict', `A playlist holds at most ${db.LIMITS.items} tracks.`)
+  p.items.push(...trackIds.map((trackId) => ({ id: randomUUID(), trackId })))
+}
+const touch = (p: db.MockPlaylist) => (p.updatedAt = new Date().toISOString())
+on('GET', '/api/me/favorites', (c) => {
+  const u = need(c.req)
+  return list((db.favorites.get(u.id) ?? []).flatMap((f) => visibleTrack(f.trackId) ?? []), c.url)
+})
+on('GET', '/api/me/favorites/ids', (c) => {
+  const u = need(c.req)
+  return { ids: (db.favorites.get(u.id) ?? []).filter((f) => visibleTrack(f.trackId)).map((f) => f.trackId) }
+})
+on('PUT', '/api/me/favorites/{id}', (c, id) => {
+  const u = need(c.req)
+  if (!visibleTrack(id)) fail(404, 'not_found', 'Track not found.')
+  const favs = db.favorites.get(u.id) ?? []
+  if (favs.some((f) => f.trackId === id)) return send(204)
+  if (favs.length >= db.LIMITS.favorites) fail(409, 'conflict', `You can keep at most ${db.LIMITS.favorites} favorites.`)
+  db.favorites.set(u.id, [{ trackId: id, at: new Date().toISOString() }, ...favs])
+  return send(204)
+})
+on('DELETE', '/api/me/favorites/{id}', (c, id) => {
+  const u = need(c.req)
+  db.favorites.set(u.id, (db.favorites.get(u.id) ?? []).filter((f) => f.trackId !== id))
+  return send(204)
+})
+on('GET', '/api/me/playlists', (c) => {
+  const u = need(c.req)
+  return list(db.playlists.filter((p) => p.userId === u.id).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(playlistSummary), c.url)
+})
+on('POST', '/api/me/playlists', (c) => {
+  const u = need(c.req)
+  const name = playlistName(c.body.name)
+  const trackIds = visibleTrackIds(c.body.trackIds, false)
+  if (db.playlists.filter((p) => p.userId === u.id).length >= db.LIMITS.playlists) fail(409, 'conflict', `You can have at most ${db.LIMITS.playlists} playlists.`)
+  const at = new Date().toISOString()
+  const p: db.MockPlaylist = { id: randomUUID(), userId: u.id, name, items: [], createdAt: at, updatedAt: at }
+  addItems(p, trackIds)
+  db.playlists.push(p)
+  return fullPlaylist(p)
+})
+on('GET', '/api/me/playlists/{id}', (c, id) => fullPlaylist(ownPlaylist(need(c.req), id)))
+on('PATCH', '/api/me/playlists/{id}', (c, id) => {
+  const p = ownPlaylist(need(c.req), id)
+  p.name = playlistName(c.body.name)
+  touch(p)
+  return fullPlaylist(p)
+})
+on('DELETE', '/api/me/playlists/{id}', (c, id) => {
+  const p = ownPlaylist(need(c.req), id)
+  db.playlists.splice(db.playlists.indexOf(p), 1)
+  return send(204)
+})
+on('POST', '/api/me/playlists/{id}/items', (c, id) => {
+  const p = ownPlaylist(need(c.req), id)
+  addItems(p, visibleTrackIds(c.body.trackIds, true))
+  touch(p)
+  return fullPlaylist(p)
+})
+on('DELETE', '/api/me/playlists/{id}/items/{itemId}', (c, id, itemId) => {
+  const p = ownPlaylist(need(c.req), id)
+  if (!p.items.some((i) => i.id === itemId)) fail(404, 'not_found', 'That track is not in this playlist.')
+  p.items = p.items.filter((i) => i.id !== itemId)
+  touch(p)
+  return fullPlaylist(p)
+})
+on('PUT', '/api/me/playlists/{id}/order', (c, id) => {
+  const p = ownPlaylist(need(c.req), id)
+  const ids = c.body.itemIds
+  const shown = shownItems(p).map((i) => i.id)
+  const exact = Array.isArray(ids) && ids.length === shown.length && new Set(ids).size === ids.length && ids.every((x) => shown.includes(x as string))
+  if (!exact) fail(422, 'invalid', 'Send every item in the playlist once, in the new order.')
+  // Hidden items keep their rows, after the shown ones.
+  const byId = new Map(p.items.map((i) => [i.id, i]))
+  p.items = [...(ids as string[]).map((x) => byId.get(x)!), ...p.items.filter((i) => !shown.includes(i.id))]
+  touch(p)
+  return fullPlaylist(p)
 })
 
 // Media

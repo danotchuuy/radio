@@ -23,6 +23,8 @@ const AdminFlags = lazy(() => import('../pages/admin/Admin').then((m) => ({ defa
 const AdminMonths = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminMonths })))
 const AdminPayouts = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminPayouts })))
 const AdminAudit = lazy(() => import('../pages/admin/Admin').then((m) => ({ default: m.AdminAudit })))
+const Library = lazy(() => import('../pages/Library').then((m) => ({ default: m.Library })))
+const PlaylistPage = lazy(() => import('../pages/Library').then((m) => ({ default: m.PlaylistPage })))
 const Legal = lazy(() => import('../legal/Legal').then((m) => ({ default: m.Legal })))
 
 /** There is no separate sign-up: the first sign-in creates the account. */
@@ -45,6 +47,8 @@ export function AppRoutes() {
           <Route path="/auth/link" element={<AuthLink />} />
           <Route path="/auth/error" element={<AuthError />} />
           <Route path="/auth/welcome" element={<Welcome />} />
+          <Route path="/library" element={<RequireUser><Library /></RequireUser>} />
+          <Route path="/library/playlists/:id" element={<RequireUser><PlaylistPage /></RequireUser>} />
           <Route path="/account" element={<RequireUser><Account /></RequireUser>} />
           <Route path="/membership" element={<Membership />} />
           <Route path="/membership/subscription" element={<RequireUser><FeeReport /></RequireUser>} />

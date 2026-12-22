@@ -300,3 +300,22 @@ export const lyrics = new Map<string, T.LyricLine[]>()
   lyrics.set(small.id, [{ text: 'Small hours, small lights', timeMs: null }, { text: 'Nobody else awake', timeMs: null }])
   small.hasLyrics = true
 }
+
+/** Favorites by user id, newest first. */
+export const favorites = new Map<string, { trackId: string; at: string }[]>()
+/** Playlists, any owner. Items keep their rows when a track is hidden; lists leave those out. */
+export type MockPlaylist = { id: string; userId: string; name: string; items: { id: string; trackId: string }[]; createdAt: string; updatedAt: string }
+export const playlists: MockPlaylist[] = []
+export const LIMITS = { favorites: 5000, playlists: 200, items: 1000 }
+{
+  // Morgan Member has a few of each; one favorite and one playlist item are the taken-down track,
+  // which the lists leave out. Everyone else starts with none, for the empty states.
+  const byTitle = (title: string) => tracks.find((t) => t.title === title)!.id
+  const member = users[0]!.id
+  favorites.set(member, ['Small Hours', 'Borrowed Chorus', 'Breakwater', 'Mile 40', 'Slipway'].map((t, i) => ({ trackId: byTitle(t), at: iso(-i - 1) })))
+  const item = (title: string) => ({ id: randomUUID(), trackId: byTitle(title) })
+  playlists.push(
+    { id: 'p1000000-0000-4000-8000-000000000001', userId: member, name: 'Rainy day', items: ['Pluie Fine', 'Night Ferry', 'Borrowed Chorus', 'Mile 212', 'Lamp Room', 'Umbrella Song'].map(item), createdAt: iso(-20), updatedAt: iso(-2) },
+    { id: 'p1000000-0000-4000-8000-000000000002', userId: member, name: 'Long drive', items: ['Mile 1', 'Last Exit'].map(item), createdAt: iso(-12), updatedAt: iso(-5) },
+  )
+}

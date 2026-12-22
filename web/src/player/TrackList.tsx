@@ -5,13 +5,11 @@ import { useTwitchSubscriptions } from '../app/twitch'
 import type { Track } from '../api/types'
 import { formatDuration } from '../lib/format'
 import { usePlayer, usePlayerState } from './PlayerContext'
+import { TrackActions } from './TrackActions'
 
-/** A release's tracks with play buttons. Playing one queues the whole list from that point. */
-export function TrackList({ tracks, showArtist }: { tracks: Track[]; showArtist?: boolean }) {
-  const player = usePlayer()
+/** Whether the listener hears a track in full (else the preview), as far as the page can tell. */
+export function useFullAccess(): (t: Track) => boolean {
   const { user } = useSession()
-  const currentId = usePlayerState((s) => s.current?.id ?? null)
-  const active = usePlayerState((s) => s.status === 'playing' || s.status === 'loading')
   const member = !!user?.membership?.active
   // A non-member may hear an artist in full through a Twitch subscription. The tier is checked when
   // playing starts; a track the subscription does not unlock falls back to the preview.
@@ -20,15 +18,28 @@ export function TrackList({ tracks, showArtist }: { tracks: Track[]; showArtist?
   // Likewise through a Patreon pledge; the amount is checked when playing starts.
   const patreon = usePatreonMemberships(user, { onlyNonMembers: true })
   for (const m of patreon.data?.items ?? []) subscribed.add(m.artist.id)
+  // Artists hear their own tracks in full without a membership.
+  return (t) => member || (!!user?.artistId && t.artist.id === user.artistId) || subscribed.has(t.artist.id)
+}
+
+/**
+ * Tracks with play buttons. Playing one queues the whole list from that point. Signed-in people
+ * also get a heart and "Add to playlist" on each row. `numbered` counts rows instead of showing
+ * each track's place on its release.
+ */
+export function TrackList({ tracks, showArtist, numbered }: { tracks: Track[]; showArtist?: boolean; numbered?: boolean }) {
+  const player = usePlayer()
+  const { user } = useSession()
+  const currentId = usePlayerState((s) => s.current?.id ?? null)
+  const active = usePlayerState((s) => s.status === 'playing' || s.status === 'loading')
+  const full = useFullAccess()
 
   return (
-    <ol className="tracks">
+    <ol className={user ? 'tracks has-actions' : 'tracks'}>
       {tracks.map((t, i) => {
         const isCurrent = t.id === currentId
         const playing = isCurrent && active
-        // Artists hear their own tracks in full without a membership.
-        const full = member || (!!user?.artistId && t.artist.id === user.artistId) || subscribed.has(t.artist.id)
-        const verb = playing ? 'Pause' : full ? 'Play' : 'Play preview of'
+        const verb = playing ? 'Pause' : full(t) ? 'Play' : 'Play preview of'
         return (
           <li key={t.id} className={isCurrent ? 'track is-current' : 'track'}>
             <button
@@ -39,13 +50,14 @@ export function TrackList({ tracks, showArtist }: { tracks: Track[]; showArtist?
             >
               {playing ? <PauseIcon /> : <PlayIcon />}
             </button>
-            <span className="track-pos" aria-hidden="true">{t.position || i + 1}</span>
+            <span className="track-pos" aria-hidden="true">{numbered ? i + 1 : t.position || i + 1}</span>
             <span className="track-title">
               {t.title}
               {showArtist ? <span className="muted"> · {t.artist.name}</span> : null}
               {t.credits.length ? <span className="track-credits muted">{t.credits.map((c) => `${c.role}: ${c.name}`).join(' · ')}</span> : null}
             </span>
             <span className="track-time">{formatDuration(t.durationMs)}</span>
+            <TrackActions track={t} />
           </li>
         )
       })}
