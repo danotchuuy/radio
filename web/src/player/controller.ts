@@ -1,5 +1,6 @@
 import { isApiError, type Api } from '../api/client'
 import type { Track, User } from '../api/types'
+import { advance, insertInto, makeOrder, previousIn, removeFrom, type Random, type Repeat } from './order'
 import { attachHls, PlaybackUnsupportedError, type HlsFatalReason, type HlsHandle } from './hls'
 import { PlaySession } from './session'
 
@@ -10,7 +11,11 @@ export type PlayerNotice =
   | { kind: 'error'; message: string }
 
 export type PlayerState = {
+  /** The tracks in the order they were given. */
   queue: Track[]
+  /** The play order: queue indices, shuffled when `shuffle` is on. */
+  order: number[]
+  /** The queue index of the current track. */
   index: number
   current: Track | null
   status: 'idle' | 'loading' | 'playing' | 'paused' | 'error'
@@ -21,10 +26,13 @@ export type PlayerState = {
   volume: number
   muted: boolean
   notice: PlayerNotice | null
+  shuffle: boolean
+  repeat: Repeat
 }
 
 const initial: PlayerState = {
   queue: [],
+  order: [],
   index: -1,
   current: null,
   status: 'idle',
@@ -34,17 +42,31 @@ const initial: PlayerState = {
   volume: 1,
   muted: false,
   notice: null,
+  shuffle: false,
+  repeat: 'off',
 }
 
 const PREVIEW_JOIN = 'This is a 30-second preview. Join to hear the whole track and send your subscription to the artists you play.'
 const PREVIEW_LOGIN = 'This is a 30-second preview. Log in or join to hear the whole track.'
 const VOLUME_KEY = 'radio.volume'
+const SHUFFLE_KEY = 'radio.shuffle'
+const REPEAT_KEY = 'radio.repeat'
+
+const remember = (key: string, value: string): void => {
+  try {
+    globalThis.localStorage?.setItem(key, value)
+  } catch {
+    // Private mode: the setting is simply not remembered.
+  }
+}
 
 export type PlayerDeps = {
   api: Pick<Api, 'play' | 'heartbeat' | 'endSession'>
   getUser: () => User | null
   createAudio?: () => HTMLAudioElement
   attach?: typeof attachHls
+  /** For shuffling; tests pass a repeatable one. */
+  random?: Random
 }
 
 /**
@@ -62,9 +84,15 @@ export class PlayerController {
   private regrants = 0
 
   constructor(private readonly deps: PlayerDeps) {
-    const saved = Number(globalThis.localStorage?.getItem(VOLUME_KEY))
-    if (Number.isFinite(saved) && saved > 0 && saved <= 1) this.state = { ...initial, volume: saved }
+    const store = globalThis.localStorage
+    const saved = Number(store?.getItem(VOLUME_KEY))
+    if (Number.isFinite(saved) && saved > 0 && saved <= 1) this.state = { ...this.state, volume: saved }
+    if (store?.getItem(SHUFFLE_KEY) === '1') this.state = { ...this.state, shuffle: true }
+    const repeat = store?.getItem(REPEAT_KEY)
+    if (repeat === 'all' || repeat === 'one') this.state = { ...this.state, repeat }
   }
+
+  private random = (): number => (this.deps.random ?? Math.random)()
 
   subscribe = (fn: () => void): (() => void) => {
     this.listeners.add(fn)
@@ -113,21 +141,60 @@ export class PlayerController {
   }
 
   /** Replaces the queue and starts playing `tracks[index]`. */
+  /** Replaces the queue and starts playing `tracks[index]`; with shuffle on, the rest follow in random order. */
   playQueue(tracks: Track[], index = 0): Promise<void> {
-    this.set({ queue: tracks })
+    this.set({ queue: tracks, order: makeOrder(tracks.length, this.state.shuffle, index, this.random) })
     return this.playAt(index)
   }
 
+  /** Adds tracks to the end of the queue; with shuffle on, they are mixed into what has not played yet. */
   enqueue(tracks: Track[]): void {
-    const queue = [...this.state.queue, ...tracks]
-    this.set({ queue })
-    if (this.state.index < 0 && queue.length) void this.playAt(0)
+    const { queue: old, order: oldOrder, index, shuffle } = this.state
+    const queue = [...old, ...tracks]
+    const added = tracks.map((_, i) => old.length + i)
+    const order = index < 0 ? makeOrder(queue.length, shuffle, -1, this.random) : insertInto(oldOrder, index, added, shuffle, this.random)
+    this.set({ queue, order })
+    if (index < 0 && queue.length) void this.playAt(order[0]!)
   }
 
   removeFromQueue(index: number): void {
-    const { queue, index: cur } = this.state
+    const { queue, order, index: cur } = this.state
     if (index === cur || index < 0 || index >= queue.length) return
-    this.set({ queue: queue.filter((_, i) => i !== index), index: index < cur ? cur - 1 : cur })
+    this.set({ queue: queue.filter((_, i) => i !== index), order: removeFrom(order, index), index: index < cur ? cur - 1 : cur })
+  }
+
+  /** Turns shuffle on (the current track keeps playing, the rest are shuffled after it) or off (back to the queue's order). */
+  toggleShuffle(): void {
+    const shuffle = !this.state.shuffle
+    this.set({ shuffle, order: makeOrder(this.state.queue.length, shuffle, this.state.index, this.random) })
+    remember(SHUFFLE_KEY, shuffle ? '1' : '0')
+  }
+
+  /** Cycles repeat: off, all, one. */
+  cycleRepeat(): void {
+    const repeat: Repeat = this.state.repeat === 'off' ? 'all' : this.state.repeat === 'all' ? 'one' : 'off'
+    this.set({ repeat })
+    remember(REPEAT_KEY, repeat)
+  }
+
+  /** Whether Next has somewhere to go. */
+  hasNext(): boolean {
+    const { order, index, repeat } = this.state
+    if (repeat === 'all') return order.length > 0
+    const at = order.indexOf(index)
+    return at >= 0 && at + 1 < order.length
+  }
+
+  /**
+   * Moves the play order on to the track after the current one (starting a new round, and
+   * reshuffling it, under repeat all) and returns its queue index, or null if nothing follows.
+   */
+  private following(): number | null {
+    const { order, index, shuffle, repeat } = this.state
+    const step = advance(order, index, shuffle, repeat, this.random)
+    if (!step) return null
+    this.set({ order: step.order })
+    return step.index
   }
 
   async playAt(index: number, startAtMs = 0): Promise<void> {
@@ -236,9 +303,10 @@ export class PlayerController {
     } else if (isApiError(e, 'not_found')) {
       // The track stopped being playable (withdrawn or taken down): say so and move on.
       const title = track?.title ?? 'That track'
-      if (this.state.index + 1 < this.state.queue.length) {
+      const next = this.following()
+      if (next !== null && next !== this.state.index) {
         // playAt clears the notice before its first await, so set this one straight after.
-        void this.playAt(this.state.index + 1)
+        void this.playAt(next)
         this.set({ notice: { kind: 'error', message: `“${title}” is no longer available, so it was skipped.` } })
       } else {
         this.set({ status: 'error', notice: { kind: 'error', message: `“${title}” is no longer available.` } })
@@ -273,7 +341,10 @@ export class PlayerController {
   }
 
   private async onEnded(): Promise<void> {
-    if (this.state.index + 1 < this.state.queue.length) return this.playAt(this.state.index + 1)
+    // Repeat one: play it again, as a new play session, like any replay.
+    if (this.state.repeat === 'one') return this.playAt(this.state.index)
+    const next = this.following()
+    if (next !== null) return this.playAt(next)
     this.teardown()
     this.set({ status: 'idle', positionMs: 0 })
   }
@@ -308,14 +379,17 @@ export class PlayerController {
     if (this.state.status === 'loading') this.set({ status: 'paused' })
   }
 
+  /** The next track in play order (also under repeat one, which only replays a track that ends). */
   next(): void {
-    if (this.state.index + 1 < this.state.queue.length) void this.playAt(this.state.index + 1)
+    const next = this.following()
+    if (next !== null) void this.playAt(next)
   }
 
-  /** Like most players: restarts the track unless it has only just begun. */
+  /** Like most players: restarts the track unless it has only just begun or is first in play order. */
   previous(): void {
-    if (this.state.positionMs > 3000 || this.state.index <= 0) this.seek(0)
-    else void this.playAt(this.state.index - 1)
+    const prev = previousIn(this.state.order, this.state.index)
+    if (this.state.positionMs > 3000 || prev === null) this.seek(0)
+    else void this.playAt(prev)
   }
 
   seek(ms: number): void {
@@ -354,7 +428,7 @@ export class PlayerController {
   stop(): void {
     this.generation++
     this.teardown()
-    this.set({ ...initial, volume: this.state.volume, muted: this.state.muted })
+    this.set({ ...initial, volume: this.state.volume, muted: this.state.muted, shuffle: this.state.shuffle, repeat: this.state.repeat })
   }
 
   dismissNotice(): void {

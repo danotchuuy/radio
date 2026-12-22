@@ -37,7 +37,17 @@ class FakeAudio extends EventTarget {
   }
 }
 
-function setup(user: User | null, playResults: (PlayGrant | Error)[] = []) {
+/** A small repeatable random source (mulberry32). */
+const seeded = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+}
+const tracks = (n: number) => Array.from({ length: n }, (_, i) => track(i + 1))
+const sorted = (xs: number[]) => [...xs].sort((a, b) => a - b)
+
+function setup(user: User | null, playResults: (PlayGrant | Error)[] = [], random = seeded(7)) {
   let n = 0
   const audio = new FakeAudio()
   const callbacks: HlsCallbacks[] = []
@@ -60,7 +70,7 @@ function setup(user: User | null, playResults: (PlayGrant | Error)[] = []) {
     handles.push(handle)
     return handle
   })
-  const player = new PlayerController({ api, getUser: () => user, createAudio: () => audio as unknown as HTMLAudioElement, attach } as unknown as PlayerDeps)
+  const player = new PlayerController({ api, getUser: () => user, createAudio: () => audio as unknown as HTMLAudioElement, attach, random } as unknown as PlayerDeps)
   return { player, api, attach, audio, callbacks, tokens, handles }
 }
 
@@ -300,5 +310,208 @@ describe('PlayerController', () => {
     player.stop()
     expect(api.endSession).toHaveBeenCalledWith('s1', {})
     expect(player.getState()).toMatchObject({ status: 'idle', queue: [], current: null, volume: 0.4 })
+  })
+
+  describe('shuffle and repeat', () => {
+    /** Plays through by pressing Next until the end, returning the queue indices in the order heard. */
+    async function playThrough(player: PlayerController) {
+      const heard = [player.getState().index]
+      while (player.hasNext()) {
+        player.next()
+        await vi.advanceTimersByTimeAsync(0)
+        heard.push(player.getState().index)
+      }
+      return heard
+    }
+
+    it('turning shuffle on keeps the current track and shuffles the rest after it; off goes back to queue order', async () => {
+      const { player } = setup(member)
+      await player.playQueue(tracks(6), 2)
+      player.toggleShuffle()
+      const s = player.getState()
+      expect(s).toMatchObject({ shuffle: true, index: 2, status: 'playing' })
+      expect(s.queue.map((t) => t.id)).toEqual(['t1', 't2', 't3', 't4', 't5', 't6'])
+      expect(s.order[0]).toBe(2)
+      expect(sorted(s.order)).toEqual([0, 1, 2, 3, 4, 5])
+      expect(s.order).not.toEqual([2, 0, 1, 3, 4, 5])
+      // Every track once, in the shuffled order, then nothing more.
+      const heard = await playThrough(player)
+      expect(heard).toEqual(s.order)
+      // Off: carry on from the current track in queue order.
+      player.toggleShuffle()
+      expect(player.getState()).toMatchObject({ shuffle: false, order: [0, 1, 2, 3, 4, 5], index: heard.at(-1) })
+    })
+
+    it('plays the chosen track first when a queue starts with shuffle on', async () => {
+      const { player, api } = setup(member)
+      player.toggleShuffle()
+      await player.playQueue(tracks(5), 3)
+      expect(api.play).toHaveBeenLastCalledWith('t4', { device: 'web' })
+      expect(player.getState().order[0]).toBe(3)
+      const heard = await playThrough(player)
+      expect(sorted(heard)).toEqual([0, 1, 2, 3, 4])
+    })
+
+    it('previous follows the play order and still restarts a track more than 3 s in', async () => {
+      const { player, audio } = setup(member)
+      player.toggleShuffle()
+      await player.playQueue(tracks(4), 0)
+      const order = player.getState().order
+      player.previous()
+      expect(player.getState().index).toBe(order[0])
+      player.next()
+      await vi.advanceTimersByTimeAsync(0)
+      player.next()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(player.getState().index).toBe(order[2])
+      audio.currentTime = 5
+      audio.fire('timeupdate')
+      player.previous()
+      expect(player.getState().index).toBe(order[2])
+      expect(audio.currentTime).toBe(0)
+      audio.fire('timeupdate')
+      player.previous()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(player.getState().index).toBe(order[1])
+    })
+
+    it('moves on in play order when a track ends', async () => {
+      const { player, audio } = setup(member)
+      player.toggleShuffle()
+      await player.playQueue(tracks(4), 1)
+      const order = player.getState().order
+      audio.fire('ended')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(player.getState().index).toBe(order[1])
+    })
+
+    it('repeat all starts again from the first track after the last', async () => {
+      const { player, audio } = setup(member)
+      await player.playQueue(tracks(3), 2)
+      expect(player.hasNext()).toBe(false)
+      player.cycleRepeat()
+      expect(player.getState().repeat).toBe('all')
+      expect(player.hasNext()).toBe(true)
+      audio.fire('ended')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(player.getState()).toMatchObject({ index: 0, status: 'playing' })
+      void player.playAt(2)
+      await vi.advanceTimersByTimeAsync(0)
+      player.next()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(player.getState().index).toBe(0)
+    })
+
+    it('repeat all with shuffle reshuffles each round, not starting with the track that just ended', async () => {
+      const { player, audio } = setup(member)
+      player.toggleShuffle()
+      player.cycleRepeat()
+      await player.playQueue(tracks(5), 0)
+      const rounds: number[][] = []
+      for (let r = 0; r < 6; r++) {
+        const order = player.getState().order
+        rounds.push(order)
+        expect(player.getState().index).toBe(order[0])
+        for (let i = 1; i < order.length; i++) {
+          audio.fire('ended')
+          await vi.advanceTimersByTimeAsync(0)
+          expect(player.getState().index).toBe(order[i])
+        }
+        audio.fire('ended')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(player.getState().index).not.toBe(order.at(-1))
+      }
+      expect(new Set(rounds.map((o) => o.join())).size).toBeGreaterThan(1)
+    })
+
+    it('repeat one replays a track that ends with a new play session; Next and Previous still move', async () => {
+      const { player, api, audio } = setup(member)
+      await player.playQueue(tracks(3), 1)
+      player.cycleRepeat()
+      player.cycleRepeat()
+      expect(player.getState().repeat).toBe('one')
+      audio.fire('ended')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(player.getState()).toMatchObject({ index: 1, status: 'playing' })
+      expect(api.play).toHaveBeenCalledTimes(2)
+      expect(api.endSession).toHaveBeenCalledWith('s1', {})
+      player.next()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(player.getState().index).toBe(2)
+      // At the end of the queue, Next has nowhere to go under repeat one.
+      expect(player.hasNext()).toBe(false)
+      player.previous()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(player.getState().index).toBe(1)
+      player.cycleRepeat()
+      expect(player.getState().repeat).toBe('off')
+    })
+
+    it('mixes added tracks into the part not played yet, and keeps the order right when one is removed', async () => {
+      const { player } = setup(member)
+      player.toggleShuffle()
+      await player.playQueue(tracks(4), 0)
+      player.next()
+      await vi.advanceTimersByTimeAsync(0)
+      const before = player.getState().order
+      player.enqueue([track(5), track(6)])
+      let s = player.getState()
+      expect(s.queue).toHaveLength(6)
+      expect(s.order.slice(0, 2)).toEqual(before.slice(0, 2))
+      expect(sorted(s.order)).toEqual([0, 1, 2, 3, 4, 5])
+      expect(s.order.filter((i) => i < 4)).toEqual(before)
+      // Remove a queue entry: the play order of what is left stays the same, and so does the current track.
+      const ids = () => player.getState().order.map((i) => player.getState().queue[i]!.id)
+      const heardBefore = ids()
+      const victim = s.order.at(-1)!
+      const removedId = s.queue[victim]!.id
+      player.removeFromQueue(victim)
+      s = player.getState()
+      expect(ids()).toEqual(heardBefore.filter((id) => id !== removedId))
+      expect(s.queue[s.index]!.id).toBe(s.current!.id)
+      expect(sorted(s.order)).toEqual([0, 1, 2, 3, 4])
+      // Also the first queue entry (it played first, so the current track comes after it), which renumbers the rest.
+      expect(s.index).toBeGreaterThan(0)
+      const left = ids().filter((id) => id !== 't1')
+      player.removeFromQueue(0)
+      expect(ids()).toEqual(left)
+      expect(player.getState().queue[player.getState().index]!.id).toBe(player.getState().current!.id)
+    })
+
+    it('skips an unavailable track to the next in play order', async () => {
+      const { player, api } = setup(member)
+      player.toggleShuffle()
+      api.heartbeat.mockRejectedValueOnce(new ApiError(404, 'not_found', 'gone'))
+      await player.playQueue(tracks(5), 2)
+      const order = player.getState().order
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(player.getState().index).toBe(order[1])
+      expect(player.getState().notice?.message).toMatch(/no longer available, so it was skipped/)
+    })
+
+    it('does not replay an unavailable track under repeat one', async () => {
+      const { player, api } = setup(member)
+      player.cycleRepeat()
+      player.cycleRepeat()
+      api.heartbeat.mockRejectedValueOnce(new ApiError(404, 'not_found', 'gone'))
+      await player.playQueue(tracks(2), 0)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(player.getState().current?.id).toBe('t2')
+    })
+
+    it('remembers shuffle and repeat on this browser, also across stop', async () => {
+      const { player } = setup(member)
+      player.toggleShuffle()
+      player.cycleRepeat()
+      expect(localStorage.getItem('radio.shuffle')).toBe('1')
+      expect(localStorage.getItem('radio.repeat')).toBe('all')
+      player.stop()
+      expect(player.getState()).toMatchObject({ shuffle: true, repeat: 'all' })
+      const again = setup(member).player
+      expect(again.getState()).toMatchObject({ shuffle: true, repeat: 'all' })
+      again.toggleShuffle()
+      again.cycleRepeat()
+      expect(setup(member).player.getState()).toMatchObject({ shuffle: false, repeat: 'one' })
+    })
   })
 })

@@ -41,3 +41,9 @@ export const UpIcon = () => (
 export const DownIcon = () => (
   <svg {...line}><path d="m6 9 6 6 6-6" /></svg>
 )
+export const ShuffleIcon = () => (
+  <svg {...line}><path d="M3 18h2.5a3 3 0 0 0 2.5-1.3l6-8.4A3 3 0 0 1 16.5 6H21M3 6h2.5a3 3 0 0 1 2.5 1.3l1.3 1.8m5.4 5.8 1.3 1.8a3 3 0 0 0 2.5 1.3H21m-3-15 3 3-3 3m0 6 3 3-3 3" /></svg>
+)
+export const RepeatIcon = () => (
+  <svg {...line}><path d="M17 3l3 3-3 3M4 11V9.5A3.5 3.5 0 0 1 7.5 6H20M7 21l-3-3 3-3m13-2v1.5a3.5 3.5 0 0 1-3.5 3.5H4" /></svg>
+)
