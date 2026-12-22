@@ -30,11 +30,19 @@ export function normalizeSite(site: Site): Site {
   }
 }
 
-/** Applies branding that lives outside React: accent colour, icon, base title. */
+/** Applies branding that lives outside React: accent colour, theme colour, icon, base title. */
 export function applyBranding(site: Site, doc: Document = document): void {
   if (/^#[0-9a-f]{3,8}$/i.test(site.accentColor)) {
     doc.documentElement.style.setProperty('--brand-accent', site.accentColor)
     doc.documentElement.style.setProperty('--brand-on-accent', readableOn(site.accentColor))
+    // The browser and the installed app colour their title bar with it, as the manifest does.
+    let meta = doc.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+    if (!meta) {
+      meta = doc.createElement('meta')
+      meta.name = 'theme-color'
+      doc.head.appendChild(meta)
+    }
+    meta.content = site.accentColor
   }
   if (site.iconUrl) {
     let link = doc.querySelector<HTMLLinkElement>('link[rel="icon"]')

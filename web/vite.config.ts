@@ -39,7 +39,8 @@ export default defineConfig(async ({ command }) => {
     },
     server: {
       port: 5173,
-      proxy: mock ? undefined : { '/api': 'http://localhost:8080' },
+      // The manifest and app icons come from the Go server too, built from the site settings.
+      proxy: mock ? undefined : Object.fromEntries(['/api', '/manifest.webmanifest', '/app-icon-192.png', '/app-icon-512.png', '/apple-touch-icon.png'].map((p) => [p, 'http://localhost:8080'])),
     },
     test: {
       environment: 'jsdom',

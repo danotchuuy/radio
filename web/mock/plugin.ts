@@ -21,7 +21,7 @@ import { isSung, isSynced } from '../src/lib/lyrics.ts'
 import { PLATFORM_NAMES, platformOf } from '../src/lib/platforms.ts'
 import { foldText, searchable } from '../src/lib/search.ts'
 import * as db from './data.ts'
-import { artSvg, encryptedSegment, playlist, previewWav, SEGMENT_COUNT, STREAM_MS, trackKey } from './media.ts'
+import { artSvg, encryptedSegment, playlist, previewWav, SEGMENT_COUNT, solidPng, STREAM_MS, trackKey } from './media.ts'
 
 type Sess = { id: string; userId: string; device: string; createdAt: string; lastUsedAt: string; freshUntil: number }
 type MailLink = { token: string; to: string; purpose: T.LinkPurpose; next: string; userId?: string; sessionId?: string; changeId?: string; signupId?: string; used: boolean; at: string }
@@ -1083,6 +1083,40 @@ function media(req: IncomingMessage, res: ServerResponse, path: string): boolean
   return bytes('audio/aac', encryptedSegment(trackId!, Number(sn)))
 }
 
+/** The web app manifest and its icons, as the server builds them from the site settings (accounts/manifest.go). */
+const appIcons: Record<string, number> = { '/app-icon-192.png': 192, '/app-icon-512.png': 512, '/apple-touch-icon.png': 180 }
+function appFiles(res: ServerResponse, path: string): boolean {
+  if (path === '/manifest.webmanifest') {
+    const name = db.site.name
+    const manifest = {
+      id: '/',
+      name,
+      short_name: name.length <= 12 ? name : name.split(' ')[0]!.slice(0, 12),
+      description: db.site.tagline,
+      start_url: '/',
+      scope: '/',
+      display: 'standalone',
+      theme_color: db.site.accentColor,
+      background_color: '#ffffff',
+      icons: [
+        { src: '/app-icon-192.png', sizes: '192x192', type: 'image/png' },
+        { src: '/app-icon-512.png', sizes: '512x512', type: 'image/png' },
+        { src: '/app-icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+      ],
+    }
+    res.setHeader('Content-Type', 'application/manifest+json')
+    res.setHeader('Cache-Control', 'no-cache')
+    res.end(JSON.stringify(manifest))
+    return true
+  }
+  const size = appIcons[path]
+  if (!size) return false
+  res.setHeader('Content-Type', 'image/png')
+  res.setHeader('Cache-Control', 'public, max-age=3600')
+  res.end(solidPng(size, db.site.accentColor))
+  return true
+}
+
 export function mockApi(): Plugin {
   return {
     name: 'radio-mock-api',
@@ -1098,6 +1132,7 @@ export function mockApi(): Plugin {
           res.statusCode = 404
           return res.end()
         }
+        if (appFiles(res, path)) return
         if (!path.startsWith('/api/')) return next()
         const json = (status: number, value: unknown) => {
           res.statusCode = status

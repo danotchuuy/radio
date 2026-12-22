@@ -346,6 +346,8 @@ try {
     const seekNearEnd = async () => {
       const position = mp.getByRole('slider', { name: 'Position in track' })
       await until(async () => Number(await position.getAttribute('max')) > 1, 'the track duration')
+      // Wait for the sound to start: a seek made while the stream is still loading is lost when it starts.
+      await until(async () => Number(await position.inputValue()) > 0, 'the position to move')
       await position.fill(String(Number(await position.getAttribute('max')) - 1500))
     }
     // Sets repeat to a mode by pressing the button, checking each label on the way.
@@ -396,6 +398,8 @@ try {
     await mp.locator('.queue-item', { hasText: 'Small Hours' }).click()
     await nowPlaying('Small Hours')
     await playing()
+    // "Pause" shows while the stream loads; wait for sound, so its play session exists before reading it.
+    await until(async () => Number(await mp.getByRole('slider', { name: 'Position in track' }).inputValue()) > 0, 'Small Hours to start')
     const smallHours = (await state()).plays.filter((p) => !p.ended).at(-1).trackId
     const sessionsBefore = (await state()).plays.filter((p) => p.trackId === smallHours).length
     await seekNearEnd()
@@ -447,6 +451,132 @@ try {
     await shuffleButton.click()
     await setRepeat('Repeat: off')
     await mp.getByRole('button', { name: 'Pause', exact: true }).click()
+  })
+  await step('media session: the OS controls see the track, its position and next, and their actions work', async () => {
+    // In the member's own browser: a second one would hit the limit on simultaneous play sessions.
+    // Record what the app tells the OS. Without the API in this browser, stand in for it.
+    await memberCtx.addInitScript(() => {
+      const rec = { handlers: {}, positions: [], refused: 0, stubbed: false }
+      window.__ms = rec
+      let ms = navigator.mediaSession
+      if (!ms || typeof window.MediaMetadata !== 'function') {
+        rec.stubbed = true
+        window.MediaMetadata = class {
+          constructor(init) {
+            Object.assign(this, { title: '', artist: '', album: '', artwork: [] }, init)
+          }
+        }
+        ms = { metadata: null, playbackState: 'none', setActionHandler() {}, setPositionState() {} }
+        Object.defineProperty(Navigator.prototype, 'mediaSession', { get: () => ms, configurable: true })
+      }
+      const setHandler = ms.setActionHandler.bind(ms)
+      ms.setActionHandler = (action, fn) => {
+        rec.handlers[action] = fn
+        setHandler(action, fn)
+      }
+      const setPosition = ms.setPositionState.bind(ms)
+      ms.setPositionState = (s) => {
+        rec.positions.push(s ?? null)
+        try {
+          setPosition(s)
+        } catch (e) {
+          rec.refused++
+          throw e
+        }
+      }
+    })
+    const p = mp
+    const meta = () => p.evaluate(() => {
+      const m = navigator.mediaSession.metadata
+      return m && { title: m.title, artist: m.artist, album: m.album, artwork: [...m.artwork].map((a) => a.src) }
+    })
+    const ms = () => p.evaluate(() => ({ state: navigator.mediaSession.playbackState, positions: window.__ms.positions, refused: window.__ms.refused, handlers: Object.fromEntries(Object.entries(window.__ms.handlers).map(([k, v]) => [k, typeof v])) }))
+    const act = (action, details = {}) => p.evaluate(([a, d]) => window.__ms.handlers[a]({ action: a, ...d }), [action, details])
+    const label = () => p.evaluate(() => document.querySelector('.play-button')?.getAttribute('aria-label'))
+    const nowPlaying = (title) => p.locator('.player-title', { hasText: title }).waitFor()
+    const repeatButton = p.getByRole('button', { name: /^Repeat/ })
+
+    await p.goto('/releases/r1000000-0000-4000-8000-000000000003')
+    await p.getByRole('button', { name: 'Play Pluie Fine', exact: true }).click()
+    await nowPlaying('Pluie Fine')
+    await until(async () => (await label()) === 'Pause', 'playback to start')
+    if (await p.evaluate(() => window.__ms.stubbed)) console.log('note: this browser has no Media Session API; testing against a stand-in')
+    const artistName = (await p.locator('.player-artist').innerText()).trim()
+    const m = await until(async () => (await meta())?.title === 'Pluie Fine' && (await meta()), 'the metadata')
+    assert(m.artist === artistName && m.album === site.name, `metadata is ${JSON.stringify(m)}`)
+    const art = await p.locator('.player-art').getAttribute('src')
+    assert(art ? m.artwork.length === 1 && m.artwork[0].endsWith(art) : m.artwork.length === 0, `artwork is ${JSON.stringify(m.artwork)}, the player shows ${art}`)
+    assert((await ms()).state === 'playing', 'playbackState is not playing')
+
+    // Position: a sane duration matching the player's, reported now and then, not on every time update.
+    const max = Number(await p.getByRole('slider', { name: 'Position in track' }).getAttribute('max'))
+    const pos = await until(async () => (await ms()).positions.filter(Boolean).at(-1), 'a position state')
+    assert(Number.isFinite(pos.duration) && pos.duration > 0 && Math.abs(pos.duration * 1000 - max) < 1000, `position state duration ${pos.duration} s, the player says ${max} ms`)
+    assert(pos.position >= 0 && pos.position <= pos.duration && pos.playbackRate === 1, `position state ${JSON.stringify(pos)}`)
+    const count = (await ms()).positions.length
+    await sleep(3000)
+    assert((await ms()).positions.length - count <= 1, 'position state is reported on every time update')
+
+    // The OS buttons: pause, play, seek, next.
+    await act('pause')
+    await until(async () => (await label()) === 'Play', 'the OS pause to pause')
+    assert((await ms()).state === 'paused', 'playbackState is not paused')
+    await act('play')
+    await until(async () => (await label()) === 'Pause', 'the OS play to play')
+    await act('seekto', { seekTime: 12 })
+    await until(async () => (await ms()).positions.filter(Boolean).some((s) => Math.abs(s.position - 12) < 1), 'the seek to be reported')
+    const slider = Number(await p.getByRole('slider', { name: 'Position in track' }).getAttribute('value'))
+    assert(slider >= 11000 && slider < 16000, `the OS seek put the player at ${slider} ms`)
+    assert((await ms()).handlers.nexttrack === 'function', 'next is greyed out with tracks to come')
+    await act('nexttrack')
+    await nowPlaying('Small Hours')
+    await until(async () => (await meta())?.title === 'Small Hours', 'the metadata to follow the track')
+
+    // Last track, repeat off: next is greyed out; repeat all brings it back.
+    assert((await repeatButton.getAttribute('aria-label')) === 'Repeat: off', 'repeat should start off')
+    await p.getByRole('button', { name: 'Queue', exact: true }).click()
+    await p.locator('.queue-item', { hasText: 'Umbrella Song' }).click()
+    await nowPlaying('Umbrella Song')
+    await until(async () => (await ms()).handlers.nexttrack === 'object', 'next to be greyed out on the last track')
+    assert((await ms()).handlers.previoustrack === 'function', 'previous is greyed out')
+    await repeatButton.click()
+    assert((await repeatButton.getAttribute('aria-label')) === 'Repeat: all', 'repeat is not all')
+    await until(async () => (await ms()).handlers.nexttrack === 'function', 'next to come back under repeat all')
+    await act('nexttrack')
+    await nowPlaying('Pluie Fine')
+    for (let i = 0; i < 2; i++) await repeatButton.click()
+    assert((await repeatButton.getAttribute('aria-label')) === 'Repeat: off', 'repeat did not go back to off')
+    assert((await ms()).refused === 0, 'the browser refused a position state')
+    await p.getByRole('button', { name: 'Close queue' }).click()
+    await p.getByRole('button', { name: 'Pause', exact: true }).click()
+  })
+  await step('installable: manifest with PNG icons, touch icon and theme colour, on the app and the landing page', async () => {
+    const ic = await newContext()
+    const p = await ic.newPage()
+    for (const path of ['/browse', '/landing.html']) {
+      await p.goto(path)
+      await until(async () => (await p.title()).endsWith(site.name), `branding on ${path}`)
+      const head = await p.evaluate(() => ({
+        manifest: document.querySelector('link[rel="manifest"]')?.href,
+        touch: document.querySelector('link[rel="apple-touch-icon"]')?.href,
+        capable: document.querySelector('meta[name="mobile-web-app-capable"]')?.content,
+        theme: document.querySelector('meta[name="theme-color"]')?.content,
+      }))
+      assert(head.manifest && head.touch && head.capable === 'yes', `${path} head: ${JSON.stringify(head)}`)
+      assert(head.theme?.toLowerCase() === site.accentColor.toLowerCase(), `${path} theme colour is ${head.theme}`)
+      const res = await fetch(head.manifest)
+      assert(res.ok && /json/.test(res.headers.get('content-type') ?? ''), `manifest answered ${res.status} ${res.headers.get('content-type')}`)
+      const manifest = await res.json()
+      assert(manifest.name === site.name && manifest.start_url && manifest.display === 'standalone', `manifest ${JSON.stringify(manifest)}`)
+      const sizes = manifest.icons.map((i) => i.sizes)
+      assert(sizes.includes('192x192') && sizes.includes('512x512') && manifest.icons.some((i) => i.purpose === 'maskable'), `icons ${JSON.stringify(manifest.icons)}`)
+      for (const src of [...manifest.icons.map((i) => new URL(i.src, head.manifest).href), head.touch]) {
+        const icon = await fetch(src)
+        const bytes = Buffer.from(await icon.arrayBuffer())
+        assert(icon.ok && icon.headers.get('content-type') === 'image/png' && bytes.subarray(1, 4).toString() === 'PNG', `${src} is not a PNG`)
+      }
+    }
+    await ic.close()
   })
   await step('member: where my subscription went, membership status, account settings', async () => {
     await mp.goto('/membership/subscription')

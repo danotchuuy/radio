@@ -55,7 +55,7 @@ One image serves any name: the front end fetches these from `GET /api/site` when
 | `SUPPORT_EMAIL` | empty | Contact pages. Contact links are hidden when empty. |
 | `COPYRIGHT_EMAIL` | empty | Copyright and takedown pages |
 | `LEGAL_ENTITY_NAME` | empty | Terms, privacy policy, footer. The site name is shown when empty. |
-| `BRAND_ASSETS_DIR` | empty | Directory holding `logo.*`, `icon.*` and the link-preview image (svg, png, webp, jpg or ico). No logo or icon is shown when empty. |
+| `BRAND_ASSETS_DIR` | empty | Directory holding `logo.*`, `icon.*` and the link-preview image (svg, png, webp, jpg or ico). No logo or icon is shown when empty. For the installable app, also `icon-192.png` and `icon-512.png` (square), optionally `icon-maskable.png` (512 px, the mark inside the middle 80%), `apple-touch-icon.png` (180 px) and `icon.svg`; any missing PNG is replaced by a plain generated icon in `BRAND_ACCENT_COLOR`. |
 | `BRAND_ACCENT_COLOR` | `#3b6fd4` | Theme accent |
 
 Set `PUBLIC_BASE_URL` correctly before anything else. A wrong value breaks emailed links, the

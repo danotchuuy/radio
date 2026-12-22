@@ -82,6 +82,8 @@ export class PlayerController {
   /** Bumped on every track change; async steps check it to drop stale results. */
   private generation = 0
   private regrants = 0
+  /** A seek made while the stream is still being set up, applied when it starts. */
+  private pendingSeekMs: number | null = null
 
   constructor(private readonly deps: PlayerDeps) {
     const store = globalThis.localStorage
@@ -201,6 +203,7 @@ export class PlayerController {
     const track = this.state.queue[index]
     if (!track) return
     const gen = ++this.generation
+    this.pendingSeekMs = null
     if (startAtMs === 0) this.regrants = 0
     this.teardown()
     const audio = this.el()
@@ -239,13 +242,14 @@ export class PlayerController {
           grant.playlistUrl,
           () => session.token,
           { onFatal: (reason, detail) => this.onHlsFatal(gen, reason, detail) },
-          startAtMs / 1000,
+          (this.pendingSeekMs ?? startAtMs) / 1000,
         )
         if (gen !== this.generation) {
           handle.destroy()
           return
         }
         this.hls = handle
+        this.pendingSeekMs = null
         this.set({ mode: 'full' })
         await this.start(audio, gen)
         return
@@ -277,6 +281,8 @@ export class PlayerController {
     }
     const audio = this.el()
     audio.src = track.previewUrl
+    if (this.pendingSeekMs != null) audio.currentTime = this.pendingSeekMs / 1000
+    this.pendingSeekMs = null
     this.set({ mode: 'preview', notice, durationMs: 0 })
     await this.start(audio, gen)
   }
@@ -392,11 +398,19 @@ export class PlayerController {
     else void this.playAt(prev)
   }
 
-  seek(ms: number): void {
+  /** With `fast`, a quick approximate seek where the browser has one (the OS scrubbing a position bar). */
+  seek(ms: number, opts: { fast?: boolean } = {}): void {
     if (!this.audio || this.state.status === 'idle') return
     const max = this.state.durationMs || Number.MAX_SAFE_INTEGER
     const to = Math.min(Math.max(0, ms), max)
-    this.audio.currentTime = to / 1000
+    if (this.state.status === 'loading' && this.state.mode === null) {
+      // Nothing is attached yet: start there once it is.
+      this.pendingSeekMs = to
+      this.set({ positionMs: to })
+      return
+    }
+    if (opts.fast && typeof this.audio.fastSeek === 'function') this.audio.fastSeek(to / 1000)
+    else this.audio.currentTime = to / 1000
     this.set({ positionMs: to })
   }
 

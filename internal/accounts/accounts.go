@@ -49,9 +49,10 @@ type linkLimits struct {
 }
 
 type Module struct {
-	d   *app.Deps
-	q   *store.Queries
-	log *slog.Logger
+	d     *app.Deps
+	q     *store.Queries
+	log   *slog.Logger
+	icons iconCache // generated app icons
 
 	sender       mail.Sender
 	priceLookup  PriceLookup
@@ -153,6 +154,10 @@ func (m *Module) SetClientIP(f func(*http.Request) string) {
 
 func (m *Module) Routes(mux *http.ServeMux) {
 	mux.Handle("GET /api/site", m.h(m.getSite))
+	mux.Handle("GET /manifest.webmanifest", m.h(m.getManifest))
+	mux.Handle("GET /app-icon-192.png", m.h(m.getAppIcon(192, "icon-192.png")))
+	mux.Handle("GET /app-icon-512.png", m.h(m.getAppIcon(512, "icon-512.png")))
+	mux.Handle("GET /apple-touch-icon.png", m.h(m.getAppIcon(180, "apple-touch-icon.png")))
 	mux.Handle("GET /api/site/brand/{file}", m.h(m.getBrandFile))
 
 	mux.Handle("POST /api/auth/email/start", m.h(m.emailStart))

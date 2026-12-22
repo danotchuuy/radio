@@ -5,6 +5,7 @@ import { useSite } from '../app/site'
 import { formatDuration } from '../lib/format'
 import { Button } from '../ui'
 import { LyricsPanel, useHasLyrics } from './Lyrics'
+import { connectMediaSession } from './mediaSession'
 import { usePlayer, usePlayerState } from './PlayerContext'
 
 /** Where single-key shortcuts must stay out of the way: text entry, and open dialogs and menus. */
@@ -53,41 +54,8 @@ export function PlayerBar() {
     return () => window.removeEventListener('keydown', onKey)
   }, [player])
 
-  // Media Session: lock-screen and hardware media keys.
-  const artwork = current?.artworkUrl
-  const title = current?.title
-  const artistName = current?.artist.name
-  useEffect(() => {
-    const ms = navigator.mediaSession
-    if (!ms) return
-    if (!title) {
-      ms.metadata = null
-      return
-    }
-    ms.metadata = new MediaMetadata({
-      title,
-      artist: artistName,
-      album: site.name,
-      artwork: artwork ? [{ src: artwork }] : [],
-    })
-    const set = (action: MediaSessionAction, fn: MediaSessionActionHandler | null) => {
-      try {
-        ms.setActionHandler(action, fn)
-      } catch {
-        // This browser does not know the action.
-      }
-    }
-    set('play', () => player.toggle())
-    set('pause', () => player.pause())
-    set('previoustrack', () => player.previous())
-    set('nexttrack', () => player.next())
-    set('seekto', (d) => d.seekTime != null && player.seek(d.seekTime * 1000))
-    set('seekbackward', (d) => player.seekBy(-(d.seekOffset ?? 10) * 1000))
-    set('seekforward', (d) => player.seekBy((d.seekOffset ?? 10) * 1000))
-  }, [player, title, artistName, artwork, site.name])
-  useEffect(() => {
-    if (navigator.mediaSession) navigator.mediaSession.playbackState = s.status === 'playing' ? 'playing' : s.status === 'paused' ? 'paused' : 'none'
-  }, [s.status])
+  // Media Session: OS media controls, lock screens, media keys and headphone buttons.
+  useEffect(() => connectMediaSession(player, { album: site.name }), [player, site.name])
 
   if (!current) return null
 

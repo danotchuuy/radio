@@ -92,6 +92,19 @@ describe('PlayerController', () => {
     expect(api.heartbeat).toHaveBeenCalledWith('s1', { positionMs: 0, segment: 3 })
   })
 
+  it('keeps a seek made while the track is still loading and starts there', async () => {
+    const { player, attach } = setup(member)
+    const started = player.playQueue([track(1)], 0)
+    expect(player.getState()).toMatchObject({ status: 'loading', mode: null })
+    player.seek(42_000)
+    expect(player.getState().positionMs).toBe(42_000)
+    await started
+    expect(attach.mock.calls[0]![4]).toBe(42)
+    // The next track starts from the beginning again.
+    await player.playQueue([track(2)], 0)
+    expect(attach.mock.calls[1]![4]).toBe(0)
+  })
+
   it('plays an artist their own track in full without a membership, and only previews others', async () => {
     const own: User = { ...visitor, artistId: artist.id }
     const other: Track = { ...track(2), artist: { ...artist, id: 'a2' } }
