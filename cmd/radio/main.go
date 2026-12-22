@@ -20,6 +20,7 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
+	"github.com/danotchuuy/radio/internal/access"
 	"github.com/danotchuuy/radio/internal/accounts"
 	"github.com/danotchuuy/radio/internal/app"
 	"github.com/danotchuuy/radio/internal/billing"
@@ -130,6 +131,7 @@ func run(log *slog.Logger) error {
 	billingMod := billing.New(deps)
 	payoutsMod := payouts.New(deps, billingMod)
 	libraryMod := library.New(deps)
+	accessMod := access.New(deps)
 
 	// Cross-module wiring. Each package defines the small interface it needs;
 	// this is the only place that knows who implements it.
@@ -140,14 +142,18 @@ func run(log *slog.Logger) error {
 		if err := billingMod.CancelMembershipForUser(ctx, userID); err != nil {
 			return err
 		}
-		return libraryMod.ForgetUser(ctx, userID)
+		if err := libraryMod.ForgetUser(ctx, userID); err != nil {
+			return err
+		}
+		return accessMod.ForgetUser(ctx, userID)
 	})
 	mediaMod.SetSubscriberChecker(accountsMod)
+	mediaMod.SetAccessChecker(accessMod)
 	billingMod.SetNotifier(notices)
 	payoutsMod.SetNotifier(notices)
 	payoutsMod.SetFeeBackfiller(billingMod)
 
-	modules := []app.Module{mailMod, accountsMod, catalogMod, moderationMod, mediaMod, billingMod, payoutsMod, libraryMod}
+	modules := []app.Module{mailMod, accountsMod, catalogMod, moderationMod, mediaMod, billingMod, payoutsMod, libraryMod, accessMod}
 
 	workers := river.NewWorkers()
 	var periodic []*river.PeriodicJob

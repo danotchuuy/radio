@@ -279,6 +279,46 @@ type PlaylistSummary = { id: string; name: string;
 type Playlist = PlaylistSummary & { items: { id: string; track: Track }[] }  // in playlist order
 ```
 
+## Access grants and codes — `internal/access`
+
+An artist can let listeners whose support the site can't check (YouTube channel members, Kick
+subscribers, a mailing list) play their music in full without a membership. Like Twitch subscriber
+and Patreon access, it covers that artist's music only, and those plays are not paid from
+memberships: they count under `invitedPlays` on the dashboard.
+
+| Route | Who | Body / result |
+| --- | --- | --- |
+| `GET /api/artist/access/codes` | artist | → `{items: AccessCode[]}`, newest first, at most 200 |
+| `POST /api/artist/access/codes` | artist | `{label?, maxUses, accessDays, expiresAt}` → `AccessCode`. 409 with 20 open codes |
+| `DELETE /api/artist/access/codes/{id}` | artist | → `AccessCode`; also ends the access the code gave |
+| `GET /api/artist/access/grants[?ended=1]` | artist | → `{items: AccessGrant[]}`, live ones (or all), newest first, at most 500 |
+| `POST /api/artist/access/grants` | artist | `{emails: string[] (1–100), note?, expiresAt}` → `{added, updated}`. 409 past 1,000 live addresses |
+| `DELETE /api/artist/access/grants/{id}` | artist | 204 |
+| `POST /api/me/access/redeem` | user | `{code}` → `MyAccess`. 404 `not_found` for a wrong, used-up, expired or revoked code; 429 after 10 wrong codes in an hour; 409 for the artist's own code |
+| `GET /api/me/access` | user | → `{items: MyAccess[]}`: artists the listener can hear in full through a grant |
+
+```ts
+type AccessCode = { id: string; code: string;      // "ABCDE-FGHJK": 10 characters, no 0 O 1 I L
+  label: string; maxUses: number; uses: number;
+  accessDays: number;                               // how long access lasts from redeeming, 1–365
+  expiresAt: string;                                // last moment it can be redeemed, at most a year ahead
+  revokedAt: string | null; createdAt: string;
+  state: 'open' | 'used_up' | 'expired' | 'revoked' }
+type AccessGrant = { id: string;
+  email: string | null;          // a grant by address
+  code: string | null; codeLabel: string | null; // a redeemed code: the listener's address is not shown
+  note: string; expiresAt: string; revokedAt: string | null; createdAt: string }
+type MyAccess = { artist: ArtistCard; expiresAt: string }
+```
+
+- Codes are redeemed in any case, with or without spaces or the dash. Redeeming a code again
+  returns the same access without using it up.
+- A grant by address takes effect for whoever signs in with that address, now or later; the answer
+  never says whether an account exists. Granting an address again moves its expiry.
+- `expiresAt` values are RFC 3339, in the future and at most a year ahead (422 otherwise).
+- Grants cover all of the artist's music, including releases marked members-only for Twitch or
+  Patreon.
+
 ## Media — `internal/media`
 
 | Route | Guard | Body → Response |
@@ -366,6 +406,7 @@ type ArtistDashboard = { month: string; closed: boolean; plays: number; listener
   subscriberPlays: number;  // plays of 30 s or more by Twitch subscribers without a membership:
                             // not paid, and not in plays, listeners or seconds
   patronPlays: number;      // the same for patrons let in by Patreon
+  invitedPlays: number;     // the same for listeners let in by the artist's access grants and codes
   tracks: { trackId: string; title: string; plays: number; seconds: number }[];
   history: { month: string; earnedCents: number; listeners: number }[] }
 type Payout = { id: string; month: string; amountCents: number; status: 'pending'|'paid'|'failed'; paidAt: string | null }

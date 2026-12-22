@@ -694,3 +694,33 @@ func TestScheduledReleasePlaysOnlyForItsArtist(t *testing.T) {
 		t.Fatalf("heartbeat once out: %d", code)
 	}
 }
+
+type fakeGrants map[[2]uuid.UUID]bool
+
+func (f fakeGrants) HasAccess(_ context.Context, userID, artistID uuid.UUID) (bool, error) {
+	return f[[2]uuid.UUID{userID, artistID}], nil
+}
+
+func TestGrantPlaysWithoutMembershipAndUncredited(t *testing.T) {
+	e := newEnv(t)
+	grants := fakeGrants{}
+	e.m.SetAccessChecker(grants)
+	artist, other := e.artist(), e.artist()
+	track := e.liveTrack(artist, 5*time.Minute)
+	otherTrack := e.liveTrack(other, 5*time.Minute)
+	fan := web.Identity{UserID: e.user()}
+	if code, _ := e.do(fan, "POST", "/api/play/"+track.String(), nil); code != http.StatusPaymentRequired {
+		t.Fatalf("no grant: %d", code)
+	}
+	grants[[2]uuid.UUID{fan.UserID, artist.ArtistID}] = true
+	sid := e.play(fan, track)
+	e.listen(fan, sid, 2*time.Minute, 10*time.Second)
+	var viaGrant bool
+	e.scan(`SELECT via_grant FROM play_sessions WHERE id = $1`, []any{sid}, &viaGrant)
+	if s := e.session(sid); s.Listened != 120 || s.Credited != 0 || !viaGrant {
+		t.Fatalf("grant play: %+v via_grant %v", s, viaGrant)
+	}
+	if code, _ := e.do(fan, "POST", "/api/play/"+otherTrack.String(), nil); code != http.StatusPaymentRequired {
+		t.Fatalf("grant covers another artist: %d", code)
+	}
+}
