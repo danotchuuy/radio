@@ -8,7 +8,7 @@ import { formatDate, formatDuration } from '../lib/format'
 import { usePlayer } from '../player/PlayerContext'
 import { TrackList } from '../player/TrackList'
 import { Button, EmptyState, Link } from '../ui'
-import { ReleaseTile } from './Browse'
+import { GenreLinks, ReleaseTile } from './Browse'
 
 const KIND = { album: 'Album', ep: 'EP', single: 'Single' } as const
 
@@ -25,6 +25,7 @@ function ArtistView({ artist }: { artist: ArtistPage }) {
           <span className="eyebrow">Artist</span>
           <h1>{artist.name}</h1>
           {artist.bio ? <p className="muted" style={{ whiteSpace: 'pre-line', margin: 0 }}>{artist.bio}</p> : null}
+          <GenreLinks ids={artist.genres ?? []} label={`Genres of ${artist.name}`} />
           {all.length ? (
             <div className="row">
               <Button label="Play all" variant="primary" onClick={() => void player.playQueue(all, 0)} />
@@ -91,6 +92,7 @@ function ReleaseView({ release }: { release: Release }) {
               .filter(Boolean)
               .join(' · ')}
           </span>
+          <GenreLinks ids={release.genres ?? []} label={`Genres of ${release.title}`} />
           <div className="row">
             {release.tracks.length ? <Button label="Play" variant="primary" onClick={() => void player.playQueue(release.tracks, 0)} /> : null}
             {release.tracks.length ? <Button label="Add to queue" onClick={() => player.enqueue(release.tracks)} /> : null}

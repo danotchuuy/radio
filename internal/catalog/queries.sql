@@ -22,12 +22,14 @@ WHERE slug = sqlc.arg(slug);
 
 -- name: ListReleases :many
 SELECT r.id, r.artist_id, r.title, r.kind, r.artwork_key, r.release_date, r.created_at, r.twitch_tier, r.patreon_min_cents,
-       a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key
+       r.genres, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key
 FROM releases r
 JOIN artists a ON a.id = r.artist_id
 WHERE r.deleted_at IS NULL
   AND (sqlc.narg(artist_id)::uuid IS NULL OR r.artist_id = sqlc.narg(artist_id)::uuid)
   AND (sqlc.narg(release_id)::uuid IS NULL OR r.id = sqlc.narg(release_id)::uuid)
+  AND (NOT sqlc.arg(has_ids)::bool OR r.id = ANY(sqlc.arg(release_ids)::uuid[]))
+  AND (sqlc.narg(genre)::text IS NULL OR sqlc.narg(genre)::text = ANY(r.genres))
   AND (NOT sqlc.arg(public_only)::bool
        OR (a.suspended_at IS NULL
            AND EXISTS (SELECT 1 FROM tracks t WHERE t.release_id = r.id AND t.status = 'live'
@@ -74,9 +76,9 @@ ORDER BY t.created_at DESC, t.id DESC
 LIMIT sqlc.arg(max_rows);
 
 -- name: InsertRelease :one
-INSERT INTO releases (artist_id, title, kind, release_date, twitch_tier, patreon_min_cents)
+INSERT INTO releases (artist_id, title, kind, release_date, twitch_tier, patreon_min_cents, genres)
 VALUES (sqlc.arg(artist_id), sqlc.arg(title), sqlc.arg(kind), sqlc.narg(release_date), sqlc.narg(twitch_tier),
-        sqlc.narg(patreon_min_cents))
+        sqlc.narg(patreon_min_cents), sqlc.arg(genres)::text[])
 RETURNING id;
 
 -- name: UpdateRelease :execrows
@@ -88,7 +90,8 @@ UPDATE releases SET
     twitch_tier = CASE WHEN sqlc.arg(set_twitch_tier)::bool
                        THEN sqlc.narg(twitch_tier)::smallint ELSE twitch_tier END,
     patreon_min_cents = CASE WHEN sqlc.arg(set_patreon_min_cents)::bool
-                             THEN sqlc.narg(patreon_min_cents)::integer ELSE patreon_min_cents END
+                             THEN sqlc.narg(patreon_min_cents)::integer ELSE patreon_min_cents END,
+    genres = COALESCE(sqlc.narg(genres)::text[], genres)
 WHERE id = sqlc.arg(id) AND artist_id = sqlc.arg(artist_id) AND deleted_at IS NULL;
 
 -- name: LockRelease :one
@@ -178,3 +181,65 @@ WHERE id = sqlc.arg(id);
 
 -- name: SetNewReleaseArtwork :exec
 UPDATE releases SET artwork_key = sqlc.narg(artwork_key) WHERE id = sqlc.arg(id);
+
+-- Search and genres ----------------------------------------------------------
+--
+-- Names are compared folded (radio_fold: lower case, no accents). A name
+-- matches when it contains the words typed, or is close to them (trigram word
+-- similarity, for typos). Exact names rank first, then names that start with
+-- the words, then the closest. pattern is the query with LIKE's wildcards
+-- escaped; q is the query as typed.
+
+-- name: SearchArtists :many
+SELECT a.id, a.slug, a.name, a.image_key
+FROM artists a
+WHERE a.suspended_at IS NULL
+  AND EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = a.id AND t.status = 'live' AND t.deleted_at IS NULL)
+  AND (radio_fold(a.name) LIKE '%' || radio_fold(sqlc.arg(pattern)::text) || '%'
+       OR radio_fold(sqlc.arg(q)::text) <% radio_fold(a.name))
+ORDER BY radio_fold(a.name) = radio_fold(sqlc.arg(q)::text) DESC,
+         radio_fold(a.name) LIKE radio_fold(sqlc.arg(pattern)::text) || '%' DESC,
+         word_similarity(radio_fold(sqlc.arg(q)::text), radio_fold(a.name)) DESC,
+         lower(a.name), a.id
+LIMIT sqlc.arg(max_rows);
+
+-- name: SearchReleases :many
+SELECT r.id
+FROM releases r
+JOIN artists a ON a.id = r.artist_id
+WHERE r.deleted_at IS NULL AND a.suspended_at IS NULL
+  AND EXISTS (SELECT 1 FROM tracks t WHERE t.release_id = r.id AND t.status = 'live' AND t.deleted_at IS NULL)
+  AND (radio_fold(r.title) LIKE '%' || radio_fold(sqlc.arg(pattern)::text) || '%'
+       OR radio_fold(sqlc.arg(q)::text) <% radio_fold(r.title))
+ORDER BY radio_fold(r.title) = radio_fold(sqlc.arg(q)::text) DESC,
+         radio_fold(r.title) LIKE radio_fold(sqlc.arg(pattern)::text) || '%' DESC,
+         word_similarity(radio_fold(sqlc.arg(q)::text), radio_fold(r.title)) DESC,
+         r.created_at DESC, r.id
+LIMIT sqlc.arg(max_rows);
+
+-- name: SearchTracks :many
+SELECT t.id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status,
+       t.preview_key,
+       a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
+       r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
+FROM tracks t
+JOIN artists a ON a.id = t.artist_id
+LEFT JOIN releases r ON r.id = t.release_id
+WHERE t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL
+  AND (radio_fold(t.title) LIKE '%' || radio_fold(sqlc.arg(pattern)::text) || '%'
+       OR radio_fold(sqlc.arg(q)::text) <% radio_fold(t.title))
+ORDER BY radio_fold(t.title) = radio_fold(sqlc.arg(q)::text) DESC,
+         radio_fold(t.title) LIKE radio_fold(sqlc.arg(pattern)::text) || '%' DESC,
+         word_similarity(radio_fold(sqlc.arg(q)::text), radio_fold(t.title)) DESC,
+         t.created_at DESC, t.id
+LIMIT sqlc.arg(max_rows);
+
+-- How many releases the public can see in each genre.
+-- name: GenreCounts :many
+SELECT g::text AS genre, count(*)::int AS releases
+FROM releases r
+JOIN artists a ON a.id = r.artist_id
+CROSS JOIN LATERAL unnest(r.genres) AS g
+WHERE r.deleted_at IS NULL AND a.suspended_at IS NULL
+  AND EXISTS (SELECT 1 FROM tracks t WHERE t.release_id = r.id AND t.status = 'live' AND t.deleted_at IS NULL)
+GROUP BY g;

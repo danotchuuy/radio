@@ -44,6 +44,8 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	mux.Handle("GET /api/tracks/{id}", pub(m.getTrack))
 	mux.Handle("GET /api/tracks/{id}/lyrics", pub(m.getLyrics))
 	mux.Handle("GET /api/browse/recent", pub(m.recentReleases))
+	mux.Handle("GET /api/search", pub(m.search))
+	mux.Handle("GET /api/genres", pub(m.listGenres))
 
 	mux.Handle("GET /api/artist/releases", artist(m.ownReleases))
 	mux.Handle("POST /api/artist/releases", artist(m.createRelease))
@@ -97,6 +99,8 @@ func dateString(d pgtype.Date) *string {
 type releaseFilter struct {
 	artistID   *uuid.UUID
 	releaseID  *uuid.UUID
+	releaseIDs []uuid.UUID // when set, only these
+	genre      *string
 	publicOnly bool // hide suspended artists, releases without a live track, and non-live tracks
 	cursor     *Cursor
 	limit      int
@@ -107,6 +111,7 @@ type releaseFilter struct {
 func (m *Module) loadReleases(ctx context.Context, f releaseFilter) ([]Release, string, error) {
 	p := store.ListReleasesParams{
 		ArtistID: f.artistID, ReleaseID: f.releaseID, PublicOnly: f.publicOnly,
+		HasIds: f.releaseIDs != nil, ReleaseIds: f.releaseIDs, Genre: f.genre,
 		MaxRows: int32(f.limit + 1),
 	}
 	if f.cursor != nil {
@@ -136,7 +141,7 @@ func (m *Module) loadReleases(ctx context.Context, f releaseFilter) ([]Release, 
 			ID: r.ID, Artist: m.urls.Artist(r.ArtistID, r.ArtistSlug, r.ArtistName, r.ArtistImageKey),
 			Title: r.Title, Kind: r.Kind, ArtworkURL: m.urls.Art(r.ArtworkKey),
 			ReleaseDate: dateString(r.ReleaseDate), Tracks: []Track{}, TwitchTier: r.TwitchTier,
-			PatreonMinCents: r.PatreonMinCents,
+			PatreonMinCents: r.PatreonMinCents, Genres: nonNil(r.Genres),
 		}
 		index[r.ID], artwork[r.ID], ids[i] = i, r.ArtworkKey, r.ID
 	}
@@ -272,7 +277,7 @@ func (m *Module) artistPage(w http.ResponseWriter, r *http.Request) error {
 	}
 	web.WriteJSON(w, http.StatusOK, ArtistPage{
 		ArtistCard: m.urls.Artist(a.ID, a.Slug, a.Name, a.ImageKey),
-		Bio:        a.Bio, Links: profileLinks(a.Links), Releases: releases, Tracks: tracks,
+		Bio:        a.Bio, Links: profileLinks(a.Links), Releases: releases, Tracks: tracks, Genres: artistGenres(releases),
 	})
 	return nil
 }
@@ -306,8 +311,16 @@ func (m *Module) getTrack(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// GET /api/browse/recent?genre=
 func (m *Module) recentReleases(w http.ResponseWriter, r *http.Request) error {
-	return m.writeReleaseList(w, r, releaseFilter{publicOnly: true})
+	f := releaseFilter{publicOnly: true}
+	if g := r.URL.Query().Get("genre"); g != "" {
+		if _, ok := genreIndex[g]; !ok {
+			return invalid("Unknown genre.")
+		}
+		f.genre = &g
+	}
+	return m.writeReleaseList(w, r, f)
 }
 
 func (m *Module) writeReleaseList(w http.ResponseWriter, r *http.Request, f releaseFilter) error {

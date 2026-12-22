@@ -26,10 +26,12 @@ type ArtistCard struct {
 
 type ArtistPage struct {
 	ArtistCard
-	Bio      string          `json:"bio"`
-	Links    []Link          `json:"links"`
-	Releases []Release       `json:"releases"`
-	Tracks   []Track         `json:"tracks"` // live tracks that are in no release
+	Bio      string    `json:"bio"`
+	Links    []Link    `json:"links"`
+	Releases []Release `json:"releases"`
+	Tracks   []Track   `json:"tracks"` // live tracks that are in no release
+	// Genres of the artist's releases, most used first.
+	Genres []string `json:"genres"`
 }
 
 // Link is a profile link; Platform comes from its address (internal/links).
@@ -65,6 +67,8 @@ type Release struct {
 	// Patron access: 0 members only, else the lowest pledge in cents; nil
 	// the artist's rule.
 	PatreonMinCents *int32 `json:"patreonMinCents"`
+	// Up to three ids from GET /api/genres.
+	Genres []string `json:"genres"`
 }
 
 type Credit struct {

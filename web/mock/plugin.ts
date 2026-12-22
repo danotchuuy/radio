@@ -19,6 +19,7 @@ import type { Plugin } from 'vite'
 import type * as T from '../src/api/types.ts'
 import { isSung, isSynced } from '../src/lib/lyrics.ts'
 import { PLATFORM_NAMES, platformOf } from '../src/lib/platforms.ts'
+import { foldText, searchable } from '../src/lib/search.ts'
 import * as db from './data.ts'
 import { artSvg, encryptedSegment, playlist, previewWav, SEGMENT_COUNT, STREAM_MS, trackKey } from './media.ts'
 
@@ -412,13 +413,16 @@ on('GET', '/api/artists', (c) => {
 on('GET', '/api/artists/{slug}', (_c, slug) => {
   const a = db.artists.find((x) => x.slug === slug) ?? fail(404, 'not_found', 'Artist not found.')
   const p = db.profiles.get(a.id)!
-  return {
+  const page = {
     ...a,
     bio: p.bio,
     links: db.withPlatforms(p.links),
     releases: db.releases.filter((r) => r.artist.id === a.id).map((r) => db.releaseWithTracks(r, false)).filter((r) => r.tracks.length),
     tracks: db.tracks.filter((t) => t.artist.id === a.id && !t.releaseId && t.status === 'live'),
+    genres: [] as string[],
   } satisfies T.ArtistPage
+  page.genres = artistGenres(page.releases)
+  return page
 })
 on('GET', '/api/releases/{id}', (_c, id) => db.releaseWithTracks(db.releases.find((r) => r.id === id) ?? fail(404, 'not_found', 'Release not found.'), false))
 on('GET', '/api/tracks/{id}', (_c, id) => db.tracks.find((t) => t.id === id && t.status === 'live') ?? fail(404, 'not_found', 'Track not found.'))
@@ -426,12 +430,74 @@ on('GET', '/api/tracks/{id}/lyrics', (_c, id) => {
   const t = db.tracks.find((x) => x.id === id && x.status === 'live') ?? fail(404, 'not_found', 'Track not found.')
   return lyricsOf(t.id)
 })
-on('GET', '/api/browse/recent', (c) =>
-  list(
-    db.releases.map((r) => db.releaseWithTracks(r, false)).filter((r) => r.tracks.length).sort((a, b) => (b.releaseDate ?? '').localeCompare(a.releaseDate ?? '')),
+/** Releases the public can see: those with a live track. */
+const publicReleases = () => db.releases.map((r) => db.releaseWithTracks(r, false)).filter((r) => r.tracks.length)
+on('GET', '/api/browse/recent', (c) => {
+  const genre = c.url.searchParams.get('genre') ?? ''
+  if (genre && !db.genres.some((g) => g.id === genre)) fail(422, 'invalid', 'Unknown genre.')
+  return list(
+    publicReleases().filter((r) => !genre || r.genres.includes(genre)).sort((a, b) => (b.releaseDate ?? '').localeCompare(a.releaseDate ?? '')),
     c.url,
-  ),
-)
+  )
+})
+on('GET', '/api/genres', () => {
+  const shown = publicReleases()
+  return { items: db.genres.map((g) => ({ ...g, releases: shown.filter((r) => r.genres.includes(g.id)).length })) }
+})
+/** Genre ids of an artist's releases, most used first, ties in list order (as the server does). */
+const artistGenres = (releases: T.Release[]) => {
+  const n = new Map<string, number>()
+  for (const r of releases) for (const g of r.genres) n.set(g, (n.get(g) ?? 0) + 1)
+  const order = (id: string) => db.genres.findIndex((g) => g.id === id)
+  return [...n.keys()].sort((a, b) => n.get(b)! - n.get(a)! || order(a) - order(b))
+}
+/** Whether `a` becomes `b` by changing, adding or removing at most one character. */
+const oneEdit = (a: string, b: string) => {
+  if (a === b) return true
+  if (Math.abs(a.length - b.length) > 1) return false
+  let i = 0
+  while (i < a.length && i < b.length && a[i] === b[i]) i++
+  const rest = (x: string, y: string) => x.slice(i + (a.length >= b.length ? 1 : 0)) === y.slice(i + (b.length >= a.length ? 1 : 0))
+  return rest(a, b)
+}
+/**
+ * How well `text` matches the folded query, higher is better, or 0 for no match: the whole text, its
+ * start, anywhere in it, or (for queries of 4 or more letters) a word one typo away.
+ */
+const matchScore = (q: string, text: string) => {
+  const t = foldText(text)
+  if (t === q) return 4
+  if (t.startsWith(q)) return 3
+  if (t.includes(q)) return 2
+  if (q.length >= 4 && t.split(' ').some((w) => oneEdit(q, w))) return 1
+  return 0
+}
+const best = <I>(items: I[], q: string, textOf: (i: I) => string, max: number) =>
+  items
+    .map((item) => ({ item, score: matchScore(q, textOf(item)) }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, max)
+    .map((x) => x.item)
+on('GET', '/api/search', (c) => {
+  const raw = c.url.searchParams.get('q') ?? ''
+  if (!searchable(raw)) return { artists: [], releases: [], tracks: [] } satisfies T.SearchResults
+  const q = foldText(raw)
+  return {
+    artists: best(db.artists, q, (a) => a.name, 8),
+    releases: best(publicReleases(), q, (r) => r.title, 8),
+    tracks: best(db.tracks.filter((t) => t.status === 'live'), q, (t) => t.title, 20),
+  } satisfies T.SearchResults
+})
+/** A release's `genres` from a request body: undefined when absent; known ids, each once, in order. */
+const releaseGenres = (body: Record<string, unknown>): string[] | undefined => {
+  if (!('genres' in body)) return undefined
+  const v = body.genres
+  if (!Array.isArray(v) || v.some((g) => typeof g !== 'string' || !db.genres.some((x) => x.id === g))) fail(422, 'invalid', 'Choose genres from the list.')
+  const out = [...new Set(v as string[])]
+  if (out.length > 3) fail(422, 'invalid', 'Choose at most three genres.')
+  return out
+}
 /**
  * Profile links from a request body, checked as the server does: at most 10, http or https, an
  * address of at most 500 characters and a label of at most 40. A known platform's empty label is
@@ -477,12 +543,13 @@ on('GET', '/api/artist/releases', (c) => {
 on('POST', '/api/artist/releases', (c) => {
   const { card } = needArtist(c.req)
   if (!String(c.body.title ?? '').trim()) fail(422, 'invalid', 'A title is required.')
-  const r: db.MockRelease = { id: randomUUID(), artist: card, title: String(c.body.title), kind: (c.body.kind as T.ReleaseKind) ?? 'album', artworkUrl: null, releaseDate: (c.body.releaseDate as string) ?? null, twitchTier: releaseTier(c.body) ?? null, patreonMinCents: releaseMin(c.body) ?? null }
+  const r: db.MockRelease = { id: randomUUID(), artist: card, title: String(c.body.title), kind: (c.body.kind as T.ReleaseKind) ?? 'album', artworkUrl: null, releaseDate: (c.body.releaseDate as string) ?? null, twitchTier: releaseTier(c.body) ?? null, patreonMinCents: releaseMin(c.body) ?? null, genres: releaseGenres(c.body) ?? [] }
   db.releases.unshift(r)
   return db.releaseWithTracks(r, true)
 })
 on('PATCH', '/api/artist/releases/{id}', (c, id) => {
   const r = ownRelease(needArtist(c.req).artistId, id)
+  const genres = releaseGenres(c.body)
   if (typeof c.body.title === 'string') r.title = c.body.title
   if (typeof c.body.kind === 'string') r.kind = c.body.kind as T.ReleaseKind
   if (typeof c.body.releaseDate === 'string') r.releaseDate = c.body.releaseDate
@@ -490,6 +557,7 @@ on('PATCH', '/api/artist/releases/{id}', (c, id) => {
   if (tier !== undefined) r.twitchTier = tier
   const min = releaseMin(c.body)
   if (min !== undefined) r.patreonMinCents = min
+  if (genres !== undefined) r.genres = genres
   return db.releaseWithTracks(r, true)
 })
 on('DELETE', '/api/artist/releases/{id}', (c, id) => {
@@ -535,7 +603,7 @@ on('POST', '/api/artist/tracks/{id}/single', (c, id) => {
   if (t.status === 'taken_down') fail(409, 'conflict', 'This track was taken down.')
   const title = typeof c.body.title === 'string' ? c.body.title.trim() : t.title
   if (!title) fail(422, 'invalid', 'A title is required.')
-  const r: db.MockRelease = { id: randomUUID(), artist: card, title, kind: 'single', artworkUrl: t.ownArtwork ? t.artworkUrl : null, releaseDate: (c.body.releaseDate as string) ?? null, twitchTier: null, patreonMinCents: null }
+  const r: db.MockRelease = { id: randomUUID(), artist: card, title, kind: 'single', artworkUrl: t.ownArtwork ? t.artworkUrl : null, releaseDate: (c.body.releaseDate as string) ?? null, twitchTier: null, patreonMinCents: null, genres: [] }
   db.releases.unshift(r)
   t.releaseId = r.id
   t.position = 1

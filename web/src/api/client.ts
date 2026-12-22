@@ -179,12 +179,17 @@ export function createApi(options: ApiOptions = {}) {
     release: (releaseId: string, signal?: AbortSignal) =>
       get<T.Release>(`/api/releases/${id(releaseId)}`, undefined, signal),
     track: (trackId: string, signal?: AbortSignal) => get<T.Track>(`/api/tracks/${id(trackId)}`, undefined, signal),
-    recent: (page?: Page, signal?: AbortSignal) => list<T.Release>('/api/browse/recent', page, signal),
+    /** Newest first; only one genre's when `genre` is given (422 for an unknown id). */
+    recent: (q?: Page & { genre?: string }, signal?: AbortSignal) => list<T.Release>('/api/browse/recent', q, signal),
+    /** A query under 2 characters finds nothing. */
+    search: (q: string, signal?: AbortSignal) => get<T.SearchResults>('/api/search', { q }, signal),
+    /** The fixed genre list, in display order, with how many public releases each has. */
+    genres: (signal?: AbortSignal) => get<{ items: T.GenreCount[] }>('/api/genres', undefined, signal),
     myReleases: (page?: Page, signal?: AbortSignal) => list<T.Release>('/api/artist/releases', page, signal),
-    createRelease: (body: { title: string; kind: T.ReleaseKind; releaseDate?: string; twitchTier?: T.Release['twitchTier']; patreonMinCents?: number | null }) =>
+    createRelease: (body: { title: string; kind: T.ReleaseKind; releaseDate?: string; twitchTier?: T.Release['twitchTier']; patreonMinCents?: number | null; genres?: string[] }) =>
       post<T.Release>('/api/artist/releases', body),
-    /** `twitchTier: null` and `patreonMinCents: null` go back to the artist's default. */
-    updateRelease: (releaseId: string, body: { title?: string; kind?: T.ReleaseKind; releaseDate?: string; twitchTier?: T.Release['twitchTier']; patreonMinCents?: number | null }) =>
+    /** `twitchTier: null` and `patreonMinCents: null` go back to the artist's default. `genres` replaces the list; `[]` clears it. */
+    updateRelease: (releaseId: string, body: { title?: string; kind?: T.ReleaseKind; releaseDate?: string; twitchTier?: T.Release['twitchTier']; patreonMinCents?: number | null; genres?: string[] }) =>
       patch<T.Release>(`/api/artist/releases/${id(releaseId)}`, body),
     deleteRelease: (releaseId: string) => del(`/api/artist/releases/${id(releaseId)}`),
     createTrack: (body: { title: string; releaseId?: string; position?: number; credits?: T.Credit[] }) =>

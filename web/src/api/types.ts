@@ -128,8 +128,8 @@ export type AuditEntry = {
 
 export type ArtistCard = { id: string; slug: string; name: string; imageUrl: string | null }
 
-/** `tracks`: live tracks that are in no release. */
-export type ArtistPage = ArtistCard & { bio: string; links: ProfileLink[]; releases: Release[]; tracks: Track[] }
+/** `tracks`: live tracks that are in no release. `genres`: genre ids of the artist's releases, most used first. */
+export type ArtistPage = ArtistCard & { bio: string; links: ProfileLink[]; releases: Release[]; tracks: Track[]; genres: string[] }
 
 export type ReleaseKind = 'album' | 'ep' | 'single'
 
@@ -146,7 +146,17 @@ export type Release = {
   twitchTier: 0 | TwitchTier | null
   /** Patron access: 0 members only, null the artist's rule, otherwise the lowest pledge in cents. */
   patreonMinCents: number | null
+  /** Up to 3 genre ids (from `GET /api/genres`), each once, in the artist's order. */
+  genres: string[]
 }
+
+export type Genre = { id: string; name: string }
+
+/** `releases`: how many releases the public can see in the genre. */
+export type GenreCount = Genre & { releases: number }
+
+/** Best match first: up to 8 artists, 8 releases and 20 tracks. */
+export type SearchResults = { artists: ArtistCard[]; releases: Release[]; tracks: Track[] }
 
 export type TrackStatus = 'pending_upload' | 'processing' | 'live' | 'failed' | 'taken_down'
 

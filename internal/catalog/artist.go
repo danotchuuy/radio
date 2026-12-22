@@ -136,6 +136,7 @@ func (m *Module) createRelease(w http.ResponseWriter, r *http.Request) error {
 		ReleaseDate opt[string] `json:"releaseDate"`
 		TwitchTier  opt[int16]  `json:"twitchTier"`
 		PatreonMin  opt[int32]  `json:"patreonMinCents"`
+		Genres      []string    `json:"genres"`
 	}
 	if err := web.DecodeJSON(w, r, &in); err != nil {
 		return err
@@ -147,7 +148,11 @@ func (m *Module) createRelease(w http.ResponseWriter, r *http.Request) error {
 	if err := checkKind(in.Kind); err != nil {
 		return err
 	}
-	p := store.InsertReleaseParams{ArtistID: me, Title: title, Kind: in.Kind}
+	genres, err := cleanGenres(in.Genres)
+	if err != nil {
+		return err
+	}
+	p := store.InsertReleaseParams{ArtistID: me, Title: title, Kind: in.Kind, Genres: genres}
 	if p.TwitchTier, err = twitchTier(in.TwitchTier); err != nil {
 		return err
 	}
@@ -183,12 +188,18 @@ func (m *Module) updateRelease(w http.ResponseWriter, r *http.Request) error {
 		ReleaseDate opt[string] `json:"releaseDate"`
 		TwitchTier  opt[int16]  `json:"twitchTier"`
 		PatreonMin  opt[int32]  `json:"patreonMinCents"`
+		Genres      *[]string   `json:"genres"`
 	}
 	if err := web.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
 	p := store.UpdateReleaseParams{ID: id, ArtistID: me, Kind: in.Kind, SetTwitchTier: in.TwitchTier.Set,
 		SetPatreonMinCents: in.PatreonMin.Set}
+	if in.Genres != nil {
+		if p.Genres, err = cleanGenres(*in.Genres); err != nil {
+			return err
+		}
+	}
 	if p.TwitchTier, err = twitchTier(in.TwitchTier); err != nil {
 		return err
 	}
@@ -519,7 +530,7 @@ func (m *Module) releaseAsSingle(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
-	p := store.InsertReleaseParams{ArtistID: me, Title: title, Kind: "single"}
+	p := store.InsertReleaseParams{ArtistID: me, Title: title, Kind: "single", Genres: []string{}}
 	if in.ReleaseDate.Set && !in.ReleaseDate.Null {
 		if p.ReleaseDate, err = parseDate(in.ReleaseDate.Value); err != nil {
 			return err

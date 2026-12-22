@@ -194,21 +194,47 @@ export const mkTrack = (artist: T.ArtistCard, releaseId: string | null, title: s
   }
 }
 
+/** The same list, ids and order as internal/catalog/genres.go. */
+export const genres: T.Genre[] = [
+  { id: 'ambient', name: 'Ambient' },
+  { id: 'blues', name: 'Blues' },
+  { id: 'chiptune', name: 'Chiptune and game music' },
+  { id: 'classical', name: 'Classical' },
+  { id: 'country', name: 'Country' },
+  { id: 'electronic', name: 'Electronic' },
+  { id: 'experimental', name: 'Experimental' },
+  { id: 'folk', name: 'Folk' },
+  { id: 'hip-hop', name: 'Hip-hop' },
+  { id: 'indie', name: 'Indie' },
+  { id: 'jazz', name: 'Jazz' },
+  { id: 'latin', name: 'Latin' },
+  { id: 'lo-fi', name: 'Lo-fi' },
+  { id: 'metal', name: 'Metal' },
+  { id: 'pop', name: 'Pop' },
+  { id: 'punk', name: 'Punk' },
+  { id: 'r-and-b', name: 'R&B and soul' },
+  { id: 'reggae', name: 'Reggae' },
+  { id: 'rock', name: 'Rock' },
+  { id: 'singer-songwriter', name: 'Singer-songwriter' },
+  { id: 'soundtrack', name: 'Soundtrack' },
+  { id: 'world', name: 'World' },
+]
+
 export type MockRelease = Omit<T.Release, 'tracks'>
 export const releases: MockRelease[] = []
 export const tracks: T.Track[] = []
 
-const mkRelease = (artist: T.ArtistCard, n: number, title: string, kind: T.ReleaseKind, date: string, titles: (string | [string, T.TrackStatus])[], twitchTier: T.Release['twitchTier'] = null, patreonMinCents: number | null = null) => {
+const mkRelease = (artist: T.ArtistCard, n: number, title: string, kind: T.ReleaseKind, date: string, titles: (string | [string, T.TrackStatus])[], genres: string[], twitchTier: T.Release['twitchTier'] = null, patreonMinCents: number | null = null) => {
   const id = `r1000000-0000-4000-8000-${String(n).padStart(12, '0')}`
-  releases.push({ id, artist, title, kind, artworkUrl: `/mock-media/art/${id}.svg`, releaseDate: date, twitchTier, patreonMinCents })
+  releases.push({ id, artist, title, kind, artworkUrl: `/mock-media/art/${id}.svg`, releaseDate: date, twitchTier, patreonMinCents, genres })
   titles.forEach((t, i) => tracks.push(typeof t === 'string' ? mkTrack(artist, id, t, i + 1) : mkTrack(artist, id, t[0], i + 1, t[1])))
 }
 
-mkRelease(artists[0]!, 1, 'Low Tide Radio', 'album', '2026-10-02', ['Slipway', 'Low Tide Radio', 'Salt on the Dial', 'Night Ferry', ['Unfinished Demo', 'pending_upload'], ['Borrowed Chorus', 'taken_down']])
-mkRelease(artists[0]!, 2, 'Harbour Lights EP', 'ep', '2025-05-17', ['Lamp Room', 'Breakwater', 'Signal Flags'])
-mkRelease(artists[1]!, 3, 'Pluie Fine', 'album', '2026-11-20', ['Pluie Fine', 'Small Hours', 'Le Vent Tourne', 'Umbrella Song'])
-mkRelease(artists[1]!, 4, 'Orage', 'single', '2026-08-01', ['Orage'], 0, 0)
-mkRelease(artists[2]!, 5, 'Mile Markers', 'album', '2026-06-09', ['Mile 1', 'Mile 40', 'Mile 212', 'Last Exit'])
+mkRelease(artists[0]!, 1, 'Low Tide Radio', 'album', '2026-10-02', ['Slipway', 'Low Tide Radio', 'Salt on the Dial', 'Night Ferry', ['Unfinished Demo', 'pending_upload'], ['Borrowed Chorus', 'taken_down']], ['indie', 'folk'])
+mkRelease(artists[0]!, 2, 'Harbour Lights EP', 'ep', '2025-05-17', ['Lamp Room', 'Breakwater', 'Signal Flags'], ['folk'])
+mkRelease(artists[1]!, 3, 'Pluie Fine', 'album', '2026-11-20', ['Pluie Fine', 'Small Hours', 'Le Vent Tourne', 'Umbrella Song'], ['jazz', 'singer-songwriter'])
+mkRelease(artists[1]!, 4, 'Orage', 'single', '2026-08-01', ['Orage'], ['electronic'], 0, 0)
+mkRelease(artists[2]!, 5, 'Mile Markers', 'album', '2026-06-09', ['Mile 1', 'Mile 40', 'Mile 212', 'Last Exit'], ['rock', 'indie'])
 tracks.push(mkTrack(artists[0]!, null, 'Shed Session (live)', 1))
 
 export const releaseWithTracks = (r: MockRelease, all: boolean): T.Release => ({
