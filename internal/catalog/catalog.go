@@ -54,6 +54,7 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	mux.Handle("POST /api/artist/tracks", artist(m.createTrack))
 	mux.Handle("PATCH /api/artist/tracks/{id}", artist(m.updateTrack))
 	mux.Handle("DELETE /api/artist/tracks/{id}", artist(m.deleteTrack))
+	mux.Handle("POST /api/artist/tracks/{id}/single", artist(m.releaseAsSingle))
 	mux.Handle("GET /api/artist/tracks/{id}/lyrics", artist(m.getOwnLyrics))
 	mux.Handle("PUT /api/artist/tracks/{id}/lyrics", artist(m.putLyrics))
 	mux.Handle("DELETE /api/artist/tracks/{id}/lyrics", artist(m.deleteLyrics))
@@ -72,7 +73,8 @@ func (m *Module) logged(h web.HandlerFunc) http.Handler {
 	})
 }
 
-func invalid(msg string) error { return web.Err(http.StatusUnprocessableEntity, "invalid", msg) }
+func invalid(msg string) error  { return web.Err(http.StatusUnprocessableEntity, "invalid", msg) }
+func conflict(msg string) error { return web.Err(http.StatusConflict, "conflict", msg) }
 
 // pathID reads a UUID path value; anything else cannot name a row.
 func pathID(r *http.Request, name string) (uuid.UUID, error) {

@@ -617,6 +617,57 @@ func (q *Queries) LockReleaseTracks(ctx context.Context, releaseID *uuid.UUID) (
 	return items, nil
 }
 
+const lockTrackForSingle = `-- name: LockTrackForSingle :one
+
+SELECT id, title, release_id, status, artwork_key FROM tracks
+WHERE id = $1 AND artist_id = $2 AND deleted_at IS NULL FOR UPDATE
+`
+
+type LockTrackForSingleParams struct {
+	ID       uuid.UUID
+	ArtistID uuid.UUID
+}
+
+type LockTrackForSingleRow struct {
+	ID         uuid.UUID
+	Title      string
+	ReleaseID  *uuid.UUID
+	Status     string
+	ArtworkKey *string
+}
+
+// Release as single -----------------------------------------------------------
+func (q *Queries) LockTrackForSingle(ctx context.Context, arg LockTrackForSingleParams) (LockTrackForSingleRow, error) {
+	row := q.db.QueryRow(ctx, lockTrackForSingle, arg.ID, arg.ArtistID)
+	var i LockTrackForSingleRow
+	err := row.Scan(
+		&i.ID,
+		&i.Title,
+		&i.ReleaseID,
+		&i.Status,
+		&i.ArtworkKey,
+	)
+	return i, err
+}
+
+const makeTrackSingle = `-- name: MakeTrackSingle :exec
+UPDATE tracks SET release_id = $1, position = 1, artwork_key = NULL
+WHERE id = $2
+`
+
+type MakeTrackSingleParams struct {
+	ReleaseID *uuid.UUID
+	ID        uuid.UUID
+}
+
+// The track becomes the release's only track. Its own artwork, if any, moves
+// to the release: the track shows it from there. The key is moved, never
+// shared, because replacing artwork deletes the old image.
+func (q *Queries) MakeTrackSingle(ctx context.Context, arg MakeTrackSingleParams) error {
+	_, err := q.db.Exec(ctx, makeTrackSingle, arg.ReleaseID, arg.ID)
+	return err
+}
+
 const nextPosition = `-- name: NextPosition :one
 SELECT (COALESCE(max(position), 0) + 1)::int AS next FROM tracks
 WHERE release_id = $1 AND deleted_at IS NULL
@@ -644,6 +695,20 @@ func (q *Queries) ReleaseOwned(ctx context.Context, arg ReleaseOwnedParams) (boo
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const setNewReleaseArtwork = `-- name: SetNewReleaseArtwork :exec
+UPDATE releases SET artwork_key = $1 WHERE id = $2
+`
+
+type SetNewReleaseArtworkParams struct {
+	ArtworkKey *string
+	ID         uuid.UUID
+}
+
+func (q *Queries) SetNewReleaseArtwork(ctx context.Context, arg SetNewReleaseArtworkParams) error {
+	_, err := q.db.Exec(ctx, setNewReleaseArtwork, arg.ArtworkKey, arg.ID)
+	return err
 }
 
 const setTrackLyrics = `-- name: SetTrackLyrics :execrows

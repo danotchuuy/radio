@@ -705,3 +705,40 @@ func TestTrackOwnArtworkTakesPrecedence(t *testing.T) {
 		t.Errorf("track page: %+v", one)
 	}
 }
+
+func TestReleaseAsSingle(t *testing.T) {
+	e := newEnv(t, 10)
+	a, b := e.artist("alpha", "Alpha"), e.artist("bravo", "Bravo")
+	song := e.track(a, nil, "Lighthouse", "live", 0)
+	e.exec(`UPDATE tracks SET artwork_key = 'art/11111111-1111-1111-1111-111111111111.jpg' WHERE id = $1`, song)
+	path := "/api/artist/tracks/" + song.String() + "/single"
+
+	e.want(404, e.do(b, "POST", path, obj{}, nil), "someone else's track")
+	e.want(422, e.do(a, "POST", path, obj{"title": "  "}, nil), "blank title")
+	e.want(422, e.do(a, "POST", path, obj{"releaseDate": "soon"}, nil), "bad date")
+
+	var rel Release
+	e.want(200, e.do(a, "POST", path, obj{}, &rel), "release as single")
+	if rel.Title != "Lighthouse" || rel.Kind != "single" || len(rel.Tracks) != 1 || rel.Tracks[0].ID != song ||
+		rel.Tracks[0].Position != 1 || rel.ArtworkURL == nil || rel.ReleaseDate != nil {
+		t.Fatalf("single = %+v", rel)
+	}
+	// The artwork moved to the release; the track shows it from there.
+	if rel.Tracks[0].OwnArtwork || rel.Tracks[0].ArtworkURL == nil || *rel.Tracks[0].ArtworkURL != *rel.ArtworkURL {
+		t.Fatalf("track artwork = %+v", rel.Tracks[0])
+	}
+	if n := e.count(`SELECT count(*) FROM tracks WHERE id = $1 AND artwork_key IS NULL`, song); n != 1 {
+		t.Fatal("the artwork key is shared, not moved")
+	}
+	e.want(409, e.do(a, "POST", path, obj{}, nil), "already in a release")
+
+	// A title and date of its own; no artwork to move.
+	other := e.track(a, nil, "Untitled 4", "pending_upload", 0)
+	e.want(200, e.do(a, "POST", "/api/artist/tracks/"+other.String()+"/single", obj{"title": "Night Swim", "releaseDate": "2027-01-15"}, &rel), "with a title")
+	if rel.Title != "Night Swim" || rel.ReleaseDate == nil || *rel.ReleaseDate != "2027-01-15" || rel.ArtworkURL != nil {
+		t.Fatalf("titled single = %+v", rel)
+	}
+
+	down := e.track(a, nil, "Gone", "taken_down", 0)
+	e.want(409, e.do(a, "POST", "/api/artist/tracks/"+down.String()+"/single", obj{}, nil), "taken down")
+}

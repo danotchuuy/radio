@@ -192,6 +192,9 @@ export function createApi(options: ApiOptions = {}) {
       body: { title?: string; releaseId?: string; position?: number; credits?: T.Credit[] },
     ) => patch<T.Track>(`/api/artist/tracks/${id(trackId)}`, body),
     deleteTrack: (trackId: string) => del(`/api/artist/tracks/${id(trackId)}`),
+    /** A new single holding just this track; its own artwork moves to the release. */
+    releaseAsSingle: (trackId: string, body: { title?: string; releaseDate?: string }) =>
+      post<T.Release>(`/api/artist/tracks/${id(trackId)}/single`, body),
     myTracks: (page?: Page, signal?: AbortSignal) => list<T.Track>('/api/artist/tracks', page, signal),
     /** Own track in any status; used to poll conversion. */
     myTrack: (trackId: string, signal?: AbortSignal) =>

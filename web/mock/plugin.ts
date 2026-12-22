@@ -492,6 +492,20 @@ on('PATCH', '/api/artist/tracks/{id}', (c, id) => {
   if (Array.isArray(c.body.credits)) t.credits = c.body.credits as T.Credit[]
   return t
 })
+on('POST', '/api/artist/tracks/{id}/single', (c, id) => {
+  const { artistId, card } = needArtist(c.req)
+  const t = ownTrack(artistId, id)
+  if (t.releaseId) fail(409, 'conflict', 'This track is already in a release.')
+  if (t.status === 'taken_down') fail(409, 'conflict', 'This track was taken down.')
+  const title = typeof c.body.title === 'string' ? c.body.title.trim() : t.title
+  if (!title) fail(422, 'invalid', 'A title is required.')
+  const r: db.MockRelease = { id: randomUUID(), artist: card, title, kind: 'single', artworkUrl: t.ownArtwork ? t.artworkUrl : null, releaseDate: (c.body.releaseDate as string) ?? null, twitchTier: null, patreonMinCents: null }
+  db.releases.unshift(r)
+  t.releaseId = r.id
+  t.position = 1
+  t.ownArtwork = false
+  return db.releaseWithTracks(r, true)
+})
 on('DELETE', '/api/artist/tracks/{id}', (c, id) => {
   const t = ownTrack(needArtist(c.req).artistId, id)
   if (t.status === 'live') needFresh(c.req)

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useNavigate } from 'react-router'
 import { api } from '../../api/client'
 import type { Credit, Track } from '../../api/types'
 import { ActionError, ErrorView, Loading } from '../../app/states'
@@ -239,11 +240,49 @@ function TrackArtwork({ track, onChange }: { track: Track; onChange: (t: Track) 
   )
 }
 
+/** Makes a one-track release of a track in no release, then opens it. */
+function SingleDialog({ track, onClose }: { track: Track; onClose: () => void }) {
+  const navigate = useNavigate()
+  const [title, setTitle] = useState(track.title)
+  const [date, setDate] = useState('')
+  const [tried, setTried] = useState(false)
+  const validDate = date === '' || (/^\d{4}-\d{2}-\d{2}$/.test(date) && !Number.isNaN(Date.parse(date)))
+  const make = useAction(async () => {
+    const r = await api.releaseAsSingle(track.id, { title: title.trim(), releaseDate: date || undefined })
+    navigate(`/artist/releases/${r.id}`)
+  })
+  return (
+    <Dialog open onClose={onClose} title={`Release “${track.title}” as a single`} subtitle="This makes a new single with just this track. You can change everything on the release’s page next.">
+      <form
+        className="stack"
+        noValidate
+        onSubmit={(e: FormEvent) => {
+          e.preventDefault()
+          setTried(true)
+          if (title.trim() && validDate) void make.run()
+        }}
+      >
+        <TextField label="Release title" value={title} onChange={setTitle} required error={tried && !title.trim() ? 'Enter a title.' : null} autoFocus />
+        <TextField label="Release date" value={date} onChange={setDate} optional placeholder="YYYY-MM-DD" description="Year, month and day, like 2026-03-14." error={tried && !validDate ? 'Use the form YYYY-MM-DD.' : null} />
+        <span className="muted" style={{ fontSize: 14 }}>
+          {track.ownArtwork ? 'The track’s artwork becomes the release artwork.' : 'The track has no artwork of its own. You can add release artwork on the next page.'}
+        </span>
+        <ActionError error={make.error} />
+        <div className="row end">
+          <Button label="Cancel" onClick={onClose} />
+          <Button label="Create single" variant="primary" type="submit" loading={make.pending} />
+        </div>
+      </form>
+    </Dialog>
+  )
+}
+
 function TrackRow({ track, onChange, onRemoved, initialFile }: { track: Track; onChange: (t: Track) => void; onRemoved: (id: string) => void; initialFile?: File }) {
   const toast = useToast()
   const [editing, setEditing] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [lyricsOpen, setLyricsOpen] = useState(false)
+  const [single, setSingle] = useState(false)
   useTrackPolling(track, (t) => {
     onChange(t)
     toast(t.status === 'live' ? `“${t.title}” is live` : `“${t.title}” could not be converted`, { tone: t.status === 'live' ? 'info' : 'error' })
@@ -283,6 +322,7 @@ function TrackRow({ track, onChange, onRemoved, initialFile }: { track: Track; o
         <div className="row">
           <Button label={`Edit ${track.title}`} size="sm" onClick={() => setEditing(true)} />
           <Button label={`${track.hasLyrics ? 'Edit lyrics' : 'Add lyrics'} for ${track.title}`} size="sm" onClick={() => setLyricsOpen(true)} />
+          {!track.releaseId && track.status !== 'taken_down' ? <Button label={`Release ${track.title} as a single`} size="sm" onClick={() => setSingle(true)} /> : null}
           <Button label={`Delete ${track.title}`} size="sm" variant="ghost" loading={remove.pending} onClick={() => setDeleting(true)} />
         </div>
       </div>
@@ -319,6 +359,7 @@ function TrackRow({ track, onChange, onRemoved, initialFile }: { track: Track; o
       ) : null}
       <ActionError error={remove.error} />
 
+      {single ? <SingleDialog track={track} onClose={() => setSingle(false)} /> : null}
       {lyricsOpen ? <LyricsEditor track={track} onClose={() => setLyricsOpen(false)} onChange={onChange} /> : null}
       {editing ? <TrackDialog open onClose={() => setEditing(false)} track={track} nextPosition={track.position} onSaved={onChange} /> : null}
       <ConfirmDialog

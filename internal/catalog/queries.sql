@@ -162,3 +162,19 @@ WHERE t.id = $1 AND t.deleted_at IS NULL;
 -- name: SetTrackLyrics :execrows
 UPDATE tracks SET lyrics = sqlc.narg(lyrics)::jsonb
 WHERE id = sqlc.arg(id) AND artist_id = sqlc.arg(artist_id) AND deleted_at IS NULL;
+
+-- Release as single -----------------------------------------------------------
+
+-- name: LockTrackForSingle :one
+SELECT id, title, release_id, status, artwork_key FROM tracks
+WHERE id = sqlc.arg(id) AND artist_id = sqlc.arg(artist_id) AND deleted_at IS NULL FOR UPDATE;
+
+-- The track becomes the release's only track. Its own artwork, if any, moves
+-- to the release: the track shows it from there. The key is moved, never
+-- shared, because replacing artwork deletes the old image.
+-- name: MakeTrackSingle :exec
+UPDATE tracks SET release_id = sqlc.arg(release_id), position = 1, artwork_key = NULL
+WHERE id = sqlc.arg(id);
+
+-- name: SetNewReleaseArtwork :exec
+UPDATE releases SET artwork_key = sqlc.narg(artwork_key) WHERE id = sqlc.arg(id);
