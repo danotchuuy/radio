@@ -270,13 +270,9 @@ func (m *Module) artistPage(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	links := a.Links
-	if len(links) == 0 {
-		links = []byte("[]")
-	}
 	web.WriteJSON(w, http.StatusOK, ArtistPage{
 		ArtistCard: m.urls.Artist(a.ID, a.Slug, a.Name, a.ImageKey),
-		Bio:        a.Bio, Links: links, Releases: releases, Tracks: tracks,
+		Bio:        a.Bio, Links: profileLinks(a.Links), Releases: releases, Tracks: tracks,
 	})
 	return nil
 }

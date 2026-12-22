@@ -169,8 +169,13 @@ func TestPublicVisibility(t *testing.T) {
 	if len(page.Tracks) != 1 || page.Tracks[0].ID != single || page.Tracks[0].ArtworkURL != nil {
 		t.Fatalf("page standalone tracks = %+v", page.Tracks)
 	}
-	if string(page.Links) != "[]" {
-		t.Fatalf("links = %s", page.Links)
+	if page.Links == nil || len(page.Links) != 0 {
+		t.Fatalf("links = %#v", page.Links)
+	}
+	e.exec(`UPDATE artists SET links = '[{"label":"Twitch","url":"https://www.twitch.tv/alpha"},{"label":"Shop","url":"https://shop.example/"}]' WHERE id = $1`, a.ArtistID)
+	e.want(200, e.do(anon, "GET", "/api/artists/alpha", nil, &page), "page with links")
+	if len(page.Links) != 2 || page.Links[0].Platform != "twitch" || page.Links[1].Platform != "website" || page.Links[1].Label != "Shop" {
+		t.Fatalf("links = %+v", page.Links)
 	}
 	if got := tracks[0].PreviewURL; got == nil || *got != mediaBase+"/previews/"+live.String()+".mp3" {
 		t.Fatalf("previewUrl = %v", got)

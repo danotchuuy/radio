@@ -403,4 +403,3 @@ func (m *Module) refreshPatreonMemberships(w http.ResponseWriter, r *http.Reques
 	web.WriteJSON(w, http.StatusOK, out)
 	return nil
 }
-

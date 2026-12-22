@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"time"
 
 	"github.com/google/uuid"
@@ -306,6 +307,43 @@ func (m *Module) twitchSubscriptions(ctx context.Context, userID uuid.UUID) (twi
 	}
 	return out, nil
 }
+
+// GET /api/artist/twitch/channel
+//
+// The address of the artist's own Twitch channel, for their profile links.
+// The login is asked of Twitch each time: it can change, so it is not kept.
+func (m *Module) getTwitchChannel(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	c, err := m.clientFor(ctx, "twitch", web.IdentityFrom(ctx).UserID, "")
+	if errors.Is(err, errNoTokens) {
+		return conflict("Link your Twitch account on the Account page first.")
+	}
+	var body struct {
+		Data []struct {
+			Login       string `json:"login"`
+			DisplayName string `json:"display_name"`
+		} `json:"data"`
+	}
+	status := 0
+	if err == nil {
+		status, err = c.get(ctx, "/users", nil, &body)
+	}
+	if errors.Is(err, errNoTokens) {
+		return conflict("Link your Twitch account on the Account page first.")
+	}
+	if err != nil || status != http.StatusOK || len(body.Data) == 0 || !twitchLoginRE.MatchString(body.Data[0].Login) {
+		m.log.WarnContext(ctx, "accounts: twitch channel", "status", status, "err", err)
+		return web.Err(http.StatusBadGateway, "upstream_error", "Twitch could not be reached. Try again in a minute.")
+	}
+	d := body.Data[0]
+	web.WriteJSON(w, http.StatusOK, map[string]string{
+		"login": d.Login, "displayName": d.DisplayName, "url": "https://www.twitch.tv/" + d.Login,
+	})
+	return nil
+}
+
+// Twitch logins are up to 25 letters, digits and underscores.
+var twitchLoginRE = regexp.MustCompile(`^[a-zA-Z0-9_]{1,25}$`)
 
 // GET /api/me/twitch/subscriptions
 func (m *Module) getTwitchSubscriptions(w http.ResponseWriter, r *http.Request) error {

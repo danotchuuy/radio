@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/danotchuuy/radio/internal/links"
 	"github.com/danotchuuy/radio/internal/web"
 )
 
@@ -26,9 +27,28 @@ type ArtistCard struct {
 type ArtistPage struct {
 	ArtistCard
 	Bio      string          `json:"bio"`
-	Links    json.RawMessage `json:"links"`
+	Links    []Link          `json:"links"`
 	Releases []Release       `json:"releases"`
 	Tracks   []Track         `json:"tracks"` // live tracks that are in no release
+}
+
+// Link is a profile link; Platform comes from its address (internal/links).
+type Link struct {
+	Label    string `json:"label"`
+	URL      string `json:"url"`
+	Platform string `json:"platform"`
+}
+
+// profileLinks reads the stored links of an artist and names their platforms.
+func profileLinks(stored []byte) []Link {
+	var in []struct{ Label, URL string }
+	out := []Link{}
+	if json.Unmarshal(stored, &in) == nil {
+		for _, l := range in {
+			out = append(out, Link{Label: l.Label, URL: l.URL, Platform: links.Of(l.URL)})
+		}
+	}
+	return out
 }
 
 type Release struct {

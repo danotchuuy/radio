@@ -618,7 +618,8 @@ func newFakeProvider(t *testing.T, e *env) *fakeProvider {
 	mux.HandleFunc("GET /helix/users", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if r.Header.Get("Authorization") != "Bearer at-1" || r.Header.Get("Client-Id") != "t-client" {
+		auth := r.Header.Get("Authorization")
+		if (auth != "Bearer at-1" && auth != "Bearer "+f.twitchAccess) || r.Header.Get("Client-Id") != "t-client" {
 			http.Error(w, "{}", 401)
 			return
 		}
@@ -1569,6 +1570,23 @@ func TestArtistProfile(t *testing.T) {
 		t.Fatalf("partial patch lost fields: %+v", p)
 	}
 	c.want(422, "PATCH", "/api/artist", M{"links": []M{{"label": "x", "url": "javascript:alert(1)"}}}, nil)
+
+	// Platforms come from the address; a known one needs no label.
+	c.want(200, "PATCH", "/api/artist", M{"links": []M{
+		{"label": "", "url": "https://www.twitch.tv/theband"},
+		{"label": "Live sessions", "url": "https://youtube.com/@theband"},
+		{"label": "Shop", "url": "https://shop.example.test/"},
+	}}, &p)
+	if len(p.Links) != 3 || p.Links[0].Label != "Twitch" || p.Links[0].Platform != "twitch" ||
+		p.Links[1].Label != "Live sessions" || p.Links[1].Platform != "youtube" || p.Links[2].Platform != "website" {
+		t.Fatalf("platform links: %+v", p.Links)
+	}
+	if e.count(`SELECT count(*) FROM artists WHERE id = $1 AND links::text LIKE '%platform%'`, a.ID) != 0 {
+		t.Fatal("the platform was stored")
+	}
+	c.want(422, "PATCH", "/api/artist", M{"links": []M{{"label": "", "url": "https://shop.example.test/"}}}, nil)
+	c.want(422, "PATCH", "/api/artist", M{"links": []M{{"label": strings.Repeat("x", 41), "url": "https://bsky.app/profile/x"}}}, nil)
+	c.want(200, "PATCH", "/api/artist", M{"links": []M{{"label": "Site", "url": "https://example.test/band"}}}, &p)
 	c.want(422, "PATCH", "/api/artist", M{"name": ""}, nil)
 	c.want(400, "PATCH", "/api/artist", M{"slug": "new-slug"}, nil) // unknown field
 
@@ -1923,9 +1941,15 @@ func TestTwitchSubscriberAccess(t *testing.T) {
 		t.Fatalf("new artist: %+v", a)
 	}
 	art.want(409, "PATCH", "/api/artist", M{"twitchTier": 2}, nil)
+	art.want(409, "GET", "/api/artist/twitch/channel", nil, nil)
 	f.sub = "tw-artist"
 	if loc := f.finish(art, "twitch", f.begin(art, "twitch", "?link=1&next=/artist")); loc != "/artist" {
 		t.Fatalf("artist link: %q", loc)
+	}
+	var channel struct{ Login, DisplayName, URL string }
+	art.want(200, "GET", "/api/artist/twitch/channel", nil, &channel)
+	if channel.Login != "pat" || channel.URL != "https://www.twitch.tv/pat" {
+		t.Fatalf("channel: %+v", channel)
 	}
 	for _, bad := range []any{0, 4, "2", 1.5} {
 		art.want(422, "PATCH", "/api/artist", M{"twitchTier": bad}, nil)

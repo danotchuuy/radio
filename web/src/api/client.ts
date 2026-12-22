@@ -159,7 +159,7 @@ export function createApi(options: ApiOptions = {}) {
      * `twitchTier` null turns subscriber access off; 409 when no Twitch account is linked.
      * `patreonMinCents` null turns patron access off; 409 when Patreon is not linked or has no creator page.
      */
-    updateArtist: (body: { name?: string; bio?: string; links?: T.ArtistLink[]; twitchTier?: T.TwitchTier | null; patreonMinCents?: number | null }) =>
+    updateArtist: (body: { name?: string; bio?: string; links?: T.ProfileLinkInput[]; twitchTier?: T.TwitchTier | null; patreonMinCents?: number | null }) =>
       patch<T.ArtistProfile>('/api/artist', body),
     twitchSubscriptions: (signal?: AbortSignal) => get<T.TwitchSubscriptions>('/api/me/twitch/subscriptions', undefined, signal),
     /** Asks Twitch again (at most once a minute); 409 without the Twitch permission. */
@@ -169,6 +169,8 @@ export function createApi(options: ApiOptions = {}) {
     refreshPatreonMemberships: () => post<T.PatreonMemberships>('/api/me/patreon/memberships/refresh'),
     /** The tiers on the artist's Patreon page; 409 when Patreon is not linked or has no creator page, 502 when Patreon cannot be reached. */
     patreonTiers: (signal?: AbortSignal) => get<{ items: T.PatreonTier[] }>('/api/artist/patreon/tiers', undefined, signal),
+    /** The artist's own Twitch channel, asked of Twitch each time; 409 when Twitch is not linked with permission to ask, 502 when Twitch cannot be reached. */
+    twitchChannel: (signal?: AbortSignal) => get<T.TwitchChannel>('/api/artist/twitch/channel', undefined, signal),
     audit: (page?: Page, signal?: AbortSignal) => list<T.AuditEntry>('/api/admin/audit', page, signal),
 
     // Catalog

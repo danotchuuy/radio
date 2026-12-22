@@ -14,6 +14,7 @@ import (
 
 	"github.com/danotchuuy/radio/internal/accounts/store"
 	"github.com/danotchuuy/radio/internal/audit"
+	"github.com/danotchuuy/radio/internal/links"
 	"github.com/danotchuuy/radio/internal/web"
 )
 
@@ -29,9 +30,12 @@ const (
 // end with a letter or digit.
 var slugRE = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
+// linkJSON is one profile link. Platform is worked out from the URL when the
+// link is shown (internal/links) and never stored.
 type linkJSON struct {
-	Label string `json:"label"`
-	URL   string `json:"url"`
+	Label    string `json:"label"`
+	URL      string `json:"url"`
+	Platform string `json:"platform,omitempty"`
 }
 
 type artistJSON struct {
@@ -65,9 +69,11 @@ func (m *Module) artistJSON(a store.Artist) artistJSON {
 		TwitchTier:      a.TwitchDefaultTier,
 		PatreonMinCents: a.PatreonMinCents,
 	}
-	var links []linkJSON
-	if json.Unmarshal(a.Links, &links) == nil && links != nil {
-		out.Links = links
+	var stored []linkJSON
+	if json.Unmarshal(a.Links, &stored) == nil {
+		for _, l := range stored {
+			out.Links = append(out.Links, linkJSON{Label: l.Label, URL: l.URL, Platform: links.Of(l.URL)})
+		}
 	}
 	if a.ImageKey != nil && *a.ImageKey != "" {
 		u := m.artURL(*a.ImageKey)
@@ -93,14 +99,21 @@ func cleanLinks(in []linkJSON) ([]linkJSON, *web.Error) {
 	}
 	out := make([]linkJSON, 0, len(in))
 	for _, l := range in {
-		label, ok := cleanText(l.Label, maxLinkLabelLen, false)
-		if !ok || label == "" {
-			return nil, invalid("Each link needs a short label.")
-		}
 		raw := strings.TrimSpace(l.URL)
 		u, err := url.Parse(raw)
 		if err != nil || len(raw) > maxLinkURLLen || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 			return nil, invalid("Each link must be an http or https address.")
+		}
+		label, ok := cleanText(l.Label, maxLinkLabelLen, false)
+		if !ok {
+			return nil, invalid("A link's label is at most 40 characters.")
+		}
+		// A link to a known platform is labelled with its name unless the
+		// artist gives another; any other link needs a label.
+		if label == "" {
+			if label = links.Name(links.Of(u.String())); label == links.Name(links.Website) {
+				return nil, invalid("Each link to a website needs a short label.")
+			}
 		}
 		out = append(out, linkJSON{Label: label, URL: u.String()})
 	}
@@ -237,11 +250,11 @@ func (m *Module) patchArtist(w http.ResponseWriter, r *http.Request) error {
 		p.Bio = &bio
 	}
 	if in.Links != nil {
-		links, verr := cleanLinks(*in.Links)
+		cleaned, verr := cleanLinks(*in.Links)
 		if verr != nil {
 			return verr
 		}
-		b, err := json.Marshal(links)
+		b, err := json.Marshal(cleaned)
 		if err != nil {
 			return err
 		}

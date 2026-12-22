@@ -1,6 +1,7 @@
 import { useParams } from 'react-router'
 import { api } from '../api/client'
 import type { ArtistPage, Release } from '../api/types'
+import { PlatformIcon } from '../app/platformIcons'
 import { QueryView, Section, useTitle } from '../app/states'
 import { useQuery } from '../app/useQuery'
 import { formatDate, formatDuration } from '../lib/format'
@@ -24,14 +25,24 @@ function ArtistView({ artist }: { artist: ArtistPage }) {
           <span className="eyebrow">Artist</span>
           <h1>{artist.name}</h1>
           {artist.bio ? <p className="muted" style={{ whiteSpace: 'pre-line', margin: 0 }}>{artist.bio}</p> : null}
-          <div className="row">
-            {all.length ? <Button label="Play all" variant="primary" onClick={() => void player.playQueue(all, 0)} /> : null}
-            {artist.links.map((l) => (
-              <Link key={l.url} to={l.url} external>
-                {l.label}
-              </Link>
-            ))}
-          </div>
+          {all.length ? (
+            <div className="row">
+              <Button label="Play all" variant="primary" onClick={() => void player.playQueue(all, 0)} />
+            </div>
+          ) : null}
+          {artist.links.length ? (
+            <ul className="link-pills" aria-label={`${artist.name} elsewhere`}>
+              {artist.links.map((l, i) => (
+                <li key={`${i}:${l.url}`}>
+                  <a className="link-pill" href={l.url} target="_blank" rel="noopener noreferrer" data-platform={l.platform}>
+                    <PlatformIcon platform={l.platform} />
+                    <span>{l.label}</span>
+                    <span className="sr-only"> (opens in a new tab)</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </div>
       </header>
       <Section title="Releases">

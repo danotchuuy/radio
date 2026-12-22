@@ -1,10 +1,13 @@
 import { useState, type FormEvent } from 'react'
 import { api, ApiError, isApiError } from '../../api/client'
-import type { ArtistLink, ArtistProfile } from '../../api/types'
+import type { ArtistProfile } from '../../api/types'
+import { CloseIcon, DownIcon, UpIcon } from '../../app/icons'
+import { PlatformIcon } from '../../app/platformIcons'
 import { useMoney } from '../../app/site'
-import { ActionError, Page, QueryView, Section } from '../../app/states'
+import { ActionError, errorMessage, Page, QueryView, Section } from '../../app/states'
 import { useAction, useQuery } from '../../app/useQuery'
 import { ANY_PATRON, dollarsOf, parseDollars, pledgeTiers, tierAt, tierLabel } from '../../lib/patreon'
+import { PLATFORM_NAMES, platformOf } from '../../lib/platforms'
 import { Button, Checkbox, Dialog, Link, Notice, Progress, Select, TextArea, TextField, useToast } from '../../ui'
 import { ArtistNav, contentTypeOf, IMAGE_ACCEPT, TWITCH_TIERS, tierOf, type TierValue, useUpload } from './common'
 import { PictureEditor } from './PictureEditor'
@@ -45,47 +48,172 @@ function ImageUpload({ profile, onChanged }: { profile: ArtistProfile; onChanged
   )
 }
 
+/** The most links a page may have, as the server allows. */
+const MAX_LINKS = 10
+
+/** A link being edited, with an id that stays with it when the rows are reordered. */
+type LinkRow = { id: number; label: string; url: string }
+
+let nextRowId = 1
+const rowOf = (l: { label: string; url: string }): LinkRow => ({ id: nextRowId++, label: l.label, url: l.url })
+const blank = (l: LinkRow) => !l.label.trim() && !l.url.trim()
+
+/** What is wrong with a link, field by field, matching the server's rules. */
+function linkProblems(l: LinkRow): { url?: string; label?: string } {
+  if (blank(l)) return {}
+  const url = l.url.trim()
+  const label = l.label.trim()
+  const out: { url?: string; label?: string } = {}
+  if (!url) out.url = 'Enter the address, or remove this link.'
+  else if (!/^https?:\/\//i.test(url)) out.url = 'Start the address with https:// or http://'
+  else if (url.length > 500) out.url = 'Use an address of 500 characters or fewer.'
+  if (label.length > 40) out.label = 'Use a label of 40 characters or fewer.'
+  else if (!label && url && platformOf(url) === 'website') out.label = 'Add a label. Only links to known platforms can go without one.'
+  return out
+}
+
+function TwitchChannelButton({ disabled, onAdd }: { disabled: boolean; onAdd: (url: string) => void }) {
+  const add = useAction(async () => onAdd((await api.twitchChannel()).url))
+  const err = add.error
+  return (
+    <>
+      <Button label="Add my Twitch channel" size="sm" icon={<PlatformIcon platform="twitch" />} loading={add.pending} disabled={disabled} onClick={() => void add.run()} />
+      {!err ? null : isApiError(err, 'conflict') ? (
+        <div role="alert" style={{ flexBasis: '100%' }}>
+          <Notice tone="warning" title="We can’t read your Twitch channel">
+            Link Twitch again on your <Link to="/account">Account page</Link> to let us read it, then come back here.
+          </Notice>
+        </div>
+      ) : (
+        <div role="alert" style={{ flexBasis: '100%' }}>
+          <Notice tone="error" title={err instanceof ApiError && err.status === 502 ? 'Twitch can’t be reached right now. Try again in a moment.' : errorMessage(err)} />
+        </div>
+      )}
+    </>
+  )
+}
+
+function LinksEditor({ profile, links, setLinks, tried }: { profile: ArtistProfile; links: LinkRow[]; setLinks: (f: (ls: LinkRow[]) => LinkRow[]) => void; tried: boolean }) {
+  const [added, setAdded] = useState<string | null>(null)
+  const setLink = (id: number, patch: Partial<LinkRow>) => setLinks((ls) => ls.map((l) => (l.id === id ? { ...l, ...patch } : l)))
+  const move = (i: number, by: -1 | 1, control: 'up' | 'down') => {
+    const id = links[i]!.id
+    setLinks((ls) => {
+      const next = [...ls]
+      const [row] = next.splice(i, 1)
+      next.splice(i + by, 0, row!)
+      return next
+    })
+    // Keep focus on the moved row: on the same button, or the other one once it reaches an end.
+    requestAnimationFrame(() => {
+      const row = document.querySelector(`[data-link-row="${id}"]`)
+      const btn = row?.querySelector<HTMLButtonElement>(`[data-control="${control}"]:not(:disabled)`) ?? row?.querySelector<HTMLButtonElement>('[data-control="up"]:not(:disabled), [data-control="down"]:not(:disabled)')
+      btn?.focus()
+    })
+  }
+  const hasTwitch = links.some((l) => platformOf(l.url) === 'twitch')
+  const full = links.length >= MAX_LINKS
+  return (
+    <fieldset style={{ border: 0, padding: 0, margin: 0 }} className="stack tight">
+      <legend style={{ padding: 0, fontWeight: 600 }}>Links</legend>
+      <p className="muted" style={{ margin: 0 }}>
+        Up to {MAX_LINKS}, shown on your page in this order. Links to Twitch, YouTube, Instagram, TikTok, Bandcamp, SoundCloud, Spotify and Bluesky get their icon and
+        can go without a label.
+      </p>
+      {links.length ? (
+        <ol className="link-rows">
+          {links.map((l, i) => {
+            const platform = platformOf(l.url)
+            const known = platform !== 'website'
+            const problems = tried ? linkProblems(l) : {}
+            const n = i + 1
+            return (
+              <li key={l.id} className="link-row" data-link-row={l.id}>
+                <div className="link-row-head">
+                  <span className="link-platform" data-detected={platform}>
+                    <PlatformIcon platform={platform} />
+                    {PLATFORM_NAMES[platform]}
+                  </span>
+                  <span className="link-row-tools">
+                    <button type="button" className="icon-button" data-control="up" aria-label={`Move link ${n} up`} disabled={i === 0} onClick={() => move(i, -1, 'up')}>
+                      <UpIcon />
+                    </button>
+                    <button type="button" className="icon-button" data-control="down" aria-label={`Move link ${n} down`} disabled={i === links.length - 1} onClick={() => move(i, 1, 'down')}>
+                      <DownIcon />
+                    </button>
+                    <button type="button" className="icon-button" data-control="remove" aria-label={`Remove link ${n}`} onClick={() => setLinks((ls) => ls.filter((x) => x.id !== l.id))}>
+                      <CloseIcon />
+                    </button>
+                  </span>
+                </div>
+                <div className="link-row-fields">
+                  <div style={{ flex: '2 1 240px' }}>
+                    <TextField label={`Link ${n} address`} type="url" value={l.url} onChange={(v) => setLink(l.id, { url: v })} placeholder="https://" error={problems.url} />
+                  </div>
+                  <div style={{ flex: '1 1 160px' }}>
+                    <TextField
+                      label={`Link ${n} label`}
+                      value={l.label}
+                      onChange={(v) => setLink(l.id, { label: v })}
+                      placeholder={known ? PLATFORM_NAMES[platform] : 'For example, Shop'}
+                      optional={known}
+                      required={!known && !!l.url.trim()}
+                      error={problems.label}
+                    />
+                  </div>
+                </div>
+              </li>
+            )
+          })}
+        </ol>
+      ) : null}
+      <div className="row">
+        <Button label="Add a link" size="sm" disabled={full} onClick={() => { setAdded(null); setLinks((ls) => [...ls, rowOf({ label: '', url: '' })]) }} />
+        {profile.twitchLinked && !hasTwitch ? (
+          <TwitchChannelButton
+            disabled={full}
+            onAdd={(url) => {
+              setLinks((ls) => [...ls.filter((x) => !blank(x)), rowOf({ label: '', url })].slice(0, MAX_LINKS))
+              setAdded('Your Twitch channel is added. Save your profile to keep it.')
+            }}
+          />
+        ) : null}
+        {full ? <span className="muted">You have {MAX_LINKS} links, the most a page can have.</span> : null}
+      </div>
+      <p className="muted" role="status" style={{ margin: 0 }}>{added && hasTwitch ? added : null}</p>
+    </fieldset>
+  )
+}
+
 function ProfileForm({ profile, onSaved }: { profile: ArtistProfile; onSaved: (p: ArtistProfile) => void }) {
   const toast = useToast()
   const [name, setName] = useState(profile.name)
   const [bio, setBio] = useState(profile.bio)
-  const [links, setLinks] = useState<ArtistLink[]>(profile.links)
-  const [linkError, setLinkError] = useState<string | null>(null)
+  const [links, setLinks] = useState<LinkRow[]>(() => profile.links.map(rowOf))
+  const [tried, setTried] = useState(false)
+  // Counts saves, so the links editor starts fresh (without its "press Save" note) after each one.
+  const [saves, setSaves] = useState(0)
   const save = useAction(async () => {
-    onSaved(await api.updateArtist({ name: name.trim(), bio, links: links.filter((l) => l.label.trim() && l.url.trim()) }))
+    const p = await api.updateArtist({ name: name.trim(), bio, links: links.filter((l) => !blank(l)).map((l) => ({ label: l.label.trim(), url: l.url.trim() })) })
+    onSaved(p)
+    setLinks(p.links.map(rowOf))
+    setTried(false)
+    setSaves((n) => n + 1)
     toast('Profile saved')
   })
-  const setLink = (i: number, patch: Partial<ArtistLink>) => setLinks((ls) => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)))
+  const bad = links.some((l) => Object.keys(linkProblems(l)).length > 0)
   const submit = (e: FormEvent) => {
     e.preventDefault()
-    const bad = links.find((l) => l.url.trim() && !/^https?:\/\//i.test(l.url.trim()))
-    if (bad) return setLinkError('Links must start with https:// or http://')
-    setLinkError(null)
-    if (name.trim()) void save.run()
+    setTried(true)
+    if (name.trim() && !bad) void save.run()
   }
   return (
     <Section title="Page details">
       <form className="form" onSubmit={submit} noValidate>
         <TextField label="Artist name" value={name} onChange={setName} required error={name.trim() ? null : 'Enter a name.'} />
         <TextArea label="About" value={bio} onChange={setBio} rows={6} optional description="Shown on your public page." />
-        <fieldset style={{ border: 0, padding: 0, margin: 0 }} className="stack tight">
-          <legend style={{ padding: 0, fontWeight: 600 }}>Links</legend>
-          {links.map((l, i) => (
-            <div key={i} className="row" style={{ alignItems: 'flex-end' }}>
-              <div style={{ flex: '1 1 140px' }}>
-                <TextField label={`Link ${i + 1} label`} value={l.label} onChange={(v) => setLink(i, { label: v })} placeholder="Website" />
-              </div>
-              <div style={{ flex: '2 1 220px' }}>
-                <TextField label={`Link ${i + 1} address`} type="url" value={l.url} onChange={(v) => setLink(i, { url: v })} placeholder="https://" />
-              </div>
-              <Button label={`Remove link ${i + 1}`} size="sm" variant="ghost" onClick={() => setLinks((ls) => ls.filter((_, j) => j !== i))} />
-            </div>
-          ))}
-          {linkError ? <p role="alert" style={{ color: 'var(--color-text-error)', margin: 0 }}>{linkError}</p> : null}
-          <div className="row">
-            <Button label="Add a link" size="sm" disabled={links.length >= 8} onClick={() => setLinks((ls) => [...ls, { label: '', url: '' }])} />
-          </div>
-        </fieldset>
+        <LinksEditor key={saves} profile={profile} links={links} setLinks={setLinks} tried={tried} />
+        {tried && bad ? <p role="alert" style={{ color: 'var(--color-text-error)', margin: 0 }}>Check the links marked above.</p> : null}
         <ActionError error={save.error} />
         <div className="row">
           <Button label="Save profile" variant="primary" type="submit" loading={save.pending} />
