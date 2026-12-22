@@ -287,6 +287,15 @@ WHERE artist_id = sqlc.arg(artist_id)
   AND started_at < sqlc.arg(month_end)::timestamptz
   AND credited_seconds > 0;
 
+-- Plays of 30 seconds or more by listeners let in by a Twitch subscription.
+-- They are not paid from memberships, so they are counted on their own.
+-- name: ArtistMonthSubscriberPlays :one
+SELECT COUNT(*)::bigint FROM play_sessions
+WHERE artist_id = sqlc.arg(artist_id)
+  AND started_at >= sqlc.arg(month_start)::timestamptz
+  AND started_at < sqlc.arg(month_end)::timestamptz
+  AND via_twitch AND seconds_listened >= 30;
+
 -- name: ArtistMonthTracks :many
 SELECT t.id, t.title, COUNT(*)::bigint AS plays, SUM(ps.credited_seconds)::bigint AS total_seconds
 FROM play_sessions ps

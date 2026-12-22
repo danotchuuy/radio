@@ -120,6 +120,29 @@ func (q *Queries) ArtistMonthMoney(ctx context.Context, arg ArtistMonthMoneyPara
 	return i, err
 }
 
+const artistMonthSubscriberPlays = `-- name: ArtistMonthSubscriberPlays :one
+SELECT COUNT(*)::bigint FROM play_sessions
+WHERE artist_id = $1
+  AND started_at >= $2::timestamptz
+  AND started_at < $3::timestamptz
+  AND via_twitch AND seconds_listened >= 30
+`
+
+type ArtistMonthSubscriberPlaysParams struct {
+	ArtistID   uuid.UUID
+	MonthStart time.Time
+	MonthEnd   time.Time
+}
+
+// Plays of 30 seconds or more by listeners let in by a Twitch subscription.
+// They are not paid from memberships, so they are counted on their own.
+func (q *Queries) ArtistMonthSubscriberPlays(ctx context.Context, arg ArtistMonthSubscriberPlaysParams) (int64, error) {
+	row := q.db.QueryRow(ctx, artistMonthSubscriberPlays, arg.ArtistID, arg.MonthStart, arg.MonthEnd)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const artistMonthTracks = `-- name: ArtistMonthTracks :many
 SELECT t.id, t.title, COUNT(*)::bigint AS plays, SUM(ps.credited_seconds)::bigint AS total_seconds
 FROM play_sessions ps

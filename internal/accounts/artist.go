@@ -2,6 +2,7 @@ package accounts
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/danotchuuy/radio/internal/accounts/store"
 	"github.com/danotchuuy/radio/internal/audit"
@@ -43,6 +45,8 @@ type artistJSON struct {
 	StripeConnected bool       `json:"stripeConnected"`
 	PayoutsEnabled  bool       `json:"payoutsEnabled"`
 	PayoutsPaused   bool       `json:"payoutsPaused"`
+	TwitchLinked    bool       `json:"twitchLinked"`
+	TwitchTier      *int16     `json:"twitchTier"` // nil: subscriber access off
 }
 
 func (m *Module) artistJSON(a store.Artist) artistJSON {
@@ -56,6 +60,7 @@ func (m *Module) artistJSON(a store.Artist) artistJSON {
 		StripeConnected: a.StripeAccountID != nil && *a.StripeAccountID != "",
 		PayoutsEnabled:  a.PayoutsEnabled,
 		PayoutsPaused:   a.PayoutsPaused,
+		TwitchTier:      a.TwitchDefaultTier,
 	}
 	var links []linkJSON
 	if json.Unmarshal(a.Links, &links) == nil && links != nil {
@@ -163,8 +168,7 @@ func (m *Module) createArtist(w http.ResponseWriter, r *http.Request) error {
 	if err := tx.Commit(r.Context()); err != nil {
 		return err
 	}
-	web.WriteJSON(w, http.StatusOK, m.artistJSON(a))
-	return nil
+	return m.writeArtist(w, r, a)
 }
 
 func (m *Module) getArtist(w http.ResponseWriter, r *http.Request) error {
@@ -173,7 +177,21 @@ func (m *Module) getArtist(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	web.WriteJSON(w, http.StatusOK, m.artistJSON(a))
+	return m.writeArtist(w, r, a)
+}
+
+// writeArtist answers with the profile, noting whether the account has a
+// Twitch account to use as the subscriber-access channel.
+func (m *Module) writeArtist(w http.ResponseWriter, r *http.Request, a store.Artist) error {
+	out := m.artistJSON(a)
+	_, err := m.q.GetTwitchIdentity(r.Context(), a.UserID)
+	switch {
+	case err == nil:
+		out.TwitchLinked = true
+	case !errors.Is(err, pgx.ErrNoRows):
+		return err
+	}
+	web.WriteJSON(w, http.StatusOK, out)
 	return nil
 }
 
@@ -183,6 +201,9 @@ func (m *Module) patchArtist(w http.ResponseWriter, r *http.Request) error {
 		Name  *string     `json:"name"`
 		Bio   *string     `json:"bio"`
 		Links *[]linkJSON `json:"links"`
+		// Lowest Twitch tier that unlocks the music, or null to turn
+		// subscriber access off.
+		TwitchTier json.RawMessage `json:"twitchTier"`
 	}
 	if err := web.DecodeJSON(w, r, &in); err != nil {
 		return err
@@ -213,10 +234,55 @@ func (m *Module) patchArtist(w http.ResponseWriter, r *http.Request) error {
 		}
 		p.Links = b
 	}
-	a, err := m.q.UpdateArtist(r.Context(), p)
+	setTwitch := len(in.TwitchTier) > 0
+	var tier *int16
+	if setTwitch && string(in.TwitchTier) != "null" {
+		var t int16
+		if json.Unmarshal(in.TwitchTier, &t) != nil || t < 1 || t > 3 {
+			return invalid("The Twitch tier must be 1, 2 or 3.")
+		}
+		tier = &t
+	}
+	ctx := r.Context()
+	tx, err := m.d.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	web.WriteJSON(w, http.StatusOK, m.artistJSON(a))
-	return nil
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	q := m.q.WithTx(tx)
+	a, err := q.UpdateArtist(ctx, p)
+	if err != nil {
+		return err
+	}
+	if setTwitch {
+		sp := store.SetArtistTwitchAccessParams{ID: a.ID, Tier: tier}
+		if tier != nil {
+			channel, err := q.GetTwitchIdentity(ctx, a.UserID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return conflict("Link your Twitch account on the Account page first.")
+			}
+			if err != nil {
+				return err
+			}
+			sp.BroadcasterID = &channel
+		}
+		before := a.TwitchDefaultTier
+		if a, err = q.SetArtistTwitchAccess(ctx, sp); err != nil {
+			return err
+		}
+		if (before == nil) != (tier == nil) || (before != nil && *before != *tier) {
+			err = audit.Write(ctx, tx, audit.Entry{
+				ActorUserID: id.UserID, Actor: "user", Action: "artist.twitch_access",
+				SubjectType: "artist", SubjectID: a.ID.String(),
+				Details: map[string]any{"tier": tier},
+			})
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	return m.writeArtist(w, r, a)
 }

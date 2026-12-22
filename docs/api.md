@@ -40,7 +40,9 @@ address creates the account.
 | `DELETE /api/me/sessions/{id}` | user | → 204 |
 | `POST /api/artist` | user | `{name,slug,acceptTerms:true}` → `ArtistProfile` (creates the artist role) |
 | `GET /api/artist` | artist | → `ArtistProfile` |
-| `PATCH /api/artist` | artist | `{name?,bio?,links?}` → `ArtistProfile` |
+| `PATCH /api/artist` | artist | `{name?,bio?,links?,twitchTier?}` → `ArtistProfile`; 409 when `twitchTier` is set with no Twitch account linked |
+| `GET /api/me/twitch/subscriptions` | user | → `TwitchSubscriptions` (as last checked) |
+| `POST /api/me/twitch/subscriptions/refresh` | user | → `TwitchSubscriptions`, checked again now (at most once a minute; sooner returns the last check); 409 without Twitch permission |
 | `GET /api/admin/audit` | admin | list of `AuditEntry` |
 | `POST /api/ses/notifications` | public | SNS-signed bounce and complaint notifications; no CSRF header |
 
@@ -79,6 +81,18 @@ existing account.
 Twitch never creates or matches an account: it signs in only to an account it was linked to,
 otherwise the callback redirects to `/auth/error?code=not_linked`.
 
+Twitch subscriber access: linking or signing in with Twitch asks for `user:read:subscriptions` and
+`user:read:follows`, and keeps the Twitch tokens (encrypted) so the site can ask Twitch whether the
+listener subscribes to an artist's channel. `Me.user.twitch.canCheckSubscriptions` is false for an
+account linked before this, or whose tokens stopped working: linking Twitch again
+(`start?link=1`) grants the permissions. An artist turns access on with `PATCH /api/artist
+{twitchTier: 1|2|3}`, the lowest Twitch tier that unlocks their music; the channel is the Twitch
+account linked to the artist's own account. `null` turns it off, and so does unlinking Twitch.
+A release can override it: `twitchTier` 1–3, or 0 for members only; `null` uses the artist's
+default. A track in no release uses the default. After a link or sign-in the site checks the channels
+the listener follows on Twitch; `TwitchSubscriptions` lists the artists found. At play time a
+check older than an hour is made again for that artist.
+
 ```ts
 type Site = { name: string; tagline: string; baseUrl: string; supportEmail: string;
   copyrightEmail: string; legalEntityName: string; accentColor: string;
@@ -87,14 +101,19 @@ type Site = { name: string; tagline: string; baseUrl: string; supportEmail: stri
   lyricsAutoSync: boolean;    // LYRICS_SYNC_MODEL is set: artists may sync lyrics automatically
   membershipPriceCents: number | null; currency: string }
 type Me = { user: null | { id: string; email: string; displayName: string; isAdmin: boolean;
-  artistId: string | null; membership: Membership | null; freshUntil: string | null } }
+  artistId: string | null; membership: Membership | null; freshUntil: string | null;
+  twitch: null | { canCheckSubscriptions: boolean } } }  // null: no Twitch account linked
 type Membership = { status: 'incomplete'|'active'|'past_due'|'canceled'; active: boolean;
   currentPeriodEnd: string | null; cancelAtPeriodEnd: boolean }
 type Identity = { provider: 'email'|'google'|'discord'|'twitch'; linkedAt: string }
 type Session = { id: string; device: string; createdAt: string; lastUsedAt: string; current: boolean }
 type ArtistProfile = { id: string; slug: string; name: string; bio: string;
   links: {label: string; url: string}[]; imageUrl: string | null; termsAcceptedAt: string | null;
-  stripeConnected: boolean; payoutsEnabled: boolean; payoutsPaused: boolean }
+  stripeConnected: boolean; payoutsEnabled: boolean; payoutsPaused: boolean;
+  twitchLinked: boolean;          // the account has a Twitch account linked
+  twitchTier: 1 | 2 | 3 | null }  // lowest tier that unlocks the music; null: subscriber access off
+type TwitchSubscriptions = { items: { artist: ArtistCard; tier: 1 | 2 | 3 }[];
+  checkedAt: string | null }  // the latest check, null before the first
 type AuditEntry = { id: number; actor: string; actorUserId: string | null; action: string;
   subjectType: string; subjectId: string; details: object; createdAt: string }
 ```
@@ -110,8 +129,8 @@ type AuditEntry = { id: number; actor: string; actorUserId: string | null; actio
 | `GET /api/tracks/{id}/lyrics` | public | → `Lyrics`; 404 `not_found` when the track has none or the public cannot see it |
 | `GET /api/browse/recent` | public | list of `Release` |
 | `GET /api/artist/releases` | artist | list of `Release` (own, including non-live tracks) |
-| `POST /api/artist/releases` | artist | `{title,kind,releaseDate?}` → `Release` |
-| `PATCH /api/artist/releases/{id}` | artist | `{title?,kind?,releaseDate?}` → `Release` |
+| `POST /api/artist/releases` | artist | `{title,kind,releaseDate?,twitchTier?}` → `Release` |
+| `PATCH /api/artist/releases/{id}` | artist | `{title?,kind?,releaseDate?,twitchTier?}` → `Release` |
 | `DELETE /api/artist/releases/{id}` | artist, fresh | → 204 |
 | `GET /api/artist/tracks` | artist | list of `Track` (own, every status, including tracks with no release) |
 | `GET /api/artist/tracks/{id}` | artist | → `Track` (own, any status; used to poll conversion) |
@@ -124,7 +143,8 @@ type ArtistCard = { id: string; slug: string; name: string; imageUrl: string | n
 type ArtistPage = ArtistCard & { bio: string; links: {label: string; url: string}[]; releases: Release[];
   tracks: Track[] }  // tracks: live tracks that are in no release
 type Release = { id: string; artist: ArtistCard; title: string; kind: 'album'|'ep'|'single';
-  artworkUrl: string | null; releaseDate: string | null; tracks: Track[] }
+  artworkUrl: string | null; releaseDate: string | null; tracks: Track[];
+  twitchTier: 0 | 1 | 2 | 3 | null }  // Twitch subscriber access: 0 members only, null the artist's default
 type Track = { id: string; artist: ArtistCard; releaseId: string | null; title: string; position: number;
   durationMs: number; credits: {role: string; name: string}[];
   status: 'pending_upload'|'processing'|'live'|'failed'|'taken_down';
@@ -181,9 +201,9 @@ is kept for the ledger and hidden from every route.
 | `DELETE /api/artist/tracks/{id}/artwork` | artist | → `Track`, showing its release's artwork again |
 | `POST /api/artist/image` | artist | `{contentType,sizeBytes}` → upload link as above, plus `key` |
 | `POST /api/artist/image/complete` | artist | `{key}` → `{imageUrl}` |
-| `POST /api/play/{trackId}` | member, or the track's artist | `{device?}` → `PlayGrant` (402 for anyone else) |
-| `POST /api/play/sessions/{id}/heartbeat` | member, or the track's artist | `{positionMs,segment}` → `{token?,expiresAt?}` (new token when near expiry) |
-| `POST /api/play/sessions/{id}/end` | member, or the track's artist | → 204 |
+| `POST /api/play/{trackId}` | member, the track's artist, or a Twitch subscriber at the release's tier | `{device?}` → `PlayGrant` (402 for anyone else) |
+| `POST /api/play/sessions/{id}/heartbeat` | as for play | `{positionMs,segment}` → `{token?,expiresAt?}` (new token when near expiry) |
+| `POST /api/play/sessions/{id}/end` | as for play | → 204 |
 
 ```ts
 type PlayGrant = { sessionId: string; playlistUrl: string; token: string; expiresAt: string;
@@ -192,6 +212,10 @@ type PlayGrant = { sessionId: string; playlistUrl: string; token: string; expire
 Own music: an artist may play their own live tracks in full without a membership. Those
 sessions are recorded like any other but credit nothing (`credited_seconds` stays 0), whether
 or not the artist is also a member, so they never move money between artists.
+Twitch subscribers: a listener with no active membership may play an artist's track when their
+Twitch subscription to the artist's channel meets the tier for that track's release. Those
+sessions credit nothing either: the artist is paid by Twitch. A listener who is a member plays
+as a member, and is paid out as usual.
 Uploads: the PUT must send every header in `headers` and a body of exactly `sizeBytes`; the link lasts
 15 minutes. Upload routes answer 503 when storage is not configured, 404 for a withdrawn track and
 409 for a taken-down one.
@@ -247,6 +271,8 @@ type MemberMonth = { month: string; closed: boolean; feeCents: number; processin
   artists: { artist: ArtistCard; seconds: number; amountCents: number }[] }
 type ArtistDashboard = { month: string; closed: boolean; plays: number; listeners: number;
   seconds: number; earnedCents: number; heldCents: number; balanceCents: number;
+  subscriberPlays: number;  // plays of 30 s or more by Twitch subscribers without a membership:
+                            // not paid, and not in plays, listeners or seconds
   tracks: { trackId: string; title: string; plays: number; seconds: number }[];
   history: { month: string; earnedCents: number; listeners: number }[] }
 type Payout = { id: string; month: string; amountCents: number; status: 'pending'|'paid'|'failed'; paidAt: string | null }

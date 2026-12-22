@@ -100,6 +100,7 @@ function ChangeEmail() {
 }
 
 function SignInMethods() {
+  const { user } = useSession()
   const site = useSite()
   const location = useLocation()
   const toast = useToast()
@@ -130,6 +131,15 @@ function SignInMethods() {
                 ))}
               </ul>
               {last ? <p className="muted" style={{ margin: 0 }}>This is your only way to sign in, so it cannot be removed. Link another one first.</p> : null}
+              {linked.has('twitch') && user?.twitch && !user.twitch.canCheckSubscriptions ? (
+                <Notice
+                  tone="info"
+                  title="Let us check your Twitch subscriptions"
+                  action={<Button label="Link Twitch again" size="sm" href={oauthStartUrl('twitch', { next: location.pathname, link: true })} />}
+                >
+                  Artists you subscribe to on Twitch can unlock their music for you. Link Twitch again and allow it to share your subscriptions.
+                </Notice>
+              ) : null}
               <ActionError error={isApiError(unlink.error, 'conflict') ? new Error('That is your last way to sign in, so it cannot be removed.') : unlink.error} />
               {linkable.length ? (
                 <div className="row">

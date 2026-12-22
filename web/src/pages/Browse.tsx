@@ -1,10 +1,13 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
-import { api } from '../api/client'
+import { api, isApiError } from '../api/client'
 import type { ArtistCard, Release } from '../api/types'
-import { Page, QueryView, Section } from '../app/states'
-import { useQuery } from '../app/useQuery'
+import { useSession } from '../app/session'
+import { ActionError, Page, QueryView, Section } from '../app/states'
+import { canUseTwitch, useTwitchSubscriptions } from '../app/twitch'
+import { useAction, useQuery } from '../app/useQuery'
 import { useSite } from '../app/site'
+import { formatDateTime } from '../lib/format'
 import { Button, EmptyState, TextField } from '../ui'
 
 export function ReleaseTile({ release, index = 0 }: { release: Release; index?: number }) {
@@ -39,7 +42,42 @@ function useDebounced<T>(value: T, ms: number): T {
   return v
 }
 
+/** Artists the listener subscribes to on Twitch. Shown only when the server may check their subscriptions. */
+function TwitchArtists() {
+  const { user } = useSession()
+  const q = useTwitchSubscriptions(user)
+  const refresh = useAction(async () => q.setData(await api.refreshTwitchSubscriptions()))
+  const data = q.data
+  if (!data) return null
+  const checkAgain = <Button label="Check again" size="sm" loading={refresh.pending} onClick={() => void refresh.run()} />
+  const error = isApiError(refresh.error, 'conflict') ? new Error('We cannot check your Twitch subscriptions. Link Twitch again on your Account page.') : refresh.error
+  const checked = data.checkedAt ? `Checked ${formatDateTime(data.checkedAt)}.` : 'Not checked yet.'
+  if (!data.items.length) {
+    return (
+      <div className="stack tight">
+        <div className="row">
+          <p className="muted" style={{ margin: 0 }}>No artists here that you subscribe to on Twitch. {checked}</p>
+          {checkAgain}
+        </div>
+        <ActionError error={error} />
+      </div>
+    )
+  }
+  return (
+    <Section title="Artists you subscribe to on Twitch" actions={checkAgain}>
+      <p className="muted" style={{ margin: 0 }}>Your Twitch subscription can unlock their music. {checked}</p>
+      <ActionError error={error} />
+      <ul className="grid t-stagger">
+        {data.items.map((s, i) => (
+          <ArtistTile key={s.artist.id} artist={s.artist} index={i} />
+        ))}
+      </ul>
+    </Section>
+  )
+}
+
 export function Browse() {
+  const { user } = useSession()
   const site = useSite()
   const [q, setQ] = useState('')
   const term = useDebounced(q.trim(), 250)
@@ -82,6 +120,7 @@ export function Browse() {
         </Section>
       ) : (
         <>
+          {canUseTwitch(user) ? <TwitchArtists /> : null}
           <Section title="Recent releases">
             <QueryView query={recent} label="Loading releases">
               {(data) => {

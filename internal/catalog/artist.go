@@ -47,6 +47,19 @@ func (o *opt[T]) UnmarshalJSON(b []byte) error {
 	return json.Unmarshal(b, &o.Value)
 }
 
+// twitchTier checks a release's Twitch rule: absent or null is the artist's
+// default, 0 members only, 1-3 the lowest tier.
+func twitchTier(o opt[int16]) (*int16, error) {
+	if !o.Set || o.Null {
+		return nil, nil
+	}
+	if o.Value < 0 || o.Value > 3 {
+		return nil, invalid("The Twitch tier must be 0 (members only), 1, 2 or 3.")
+	}
+	v := o.Value
+	return &v, nil
+}
+
 func cleanTitle(s string) (string, error) {
 	s = strings.TrimSpace(s)
 	if s == "" || utf8.RuneCountInString(s) > maxTitleLen {
@@ -108,6 +121,7 @@ func (m *Module) createRelease(w http.ResponseWriter, r *http.Request) error {
 		Title       string      `json:"title"`
 		Kind        string      `json:"kind"`
 		ReleaseDate opt[string] `json:"releaseDate"`
+		TwitchTier  opt[int16]  `json:"twitchTier"`
 	}
 	if err := web.DecodeJSON(w, r, &in); err != nil {
 		return err
@@ -120,6 +134,9 @@ func (m *Module) createRelease(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	p := store.InsertReleaseParams{ArtistID: me, Title: title, Kind: in.Kind}
+	if p.TwitchTier, err = twitchTier(in.TwitchTier); err != nil {
+		return err
+	}
 	if in.ReleaseDate.Set && !in.ReleaseDate.Null {
 		if p.ReleaseDate, err = parseDate(in.ReleaseDate.Value); err != nil {
 			return err
@@ -147,11 +164,15 @@ func (m *Module) updateRelease(w http.ResponseWriter, r *http.Request) error {
 		Title       *string     `json:"title"`
 		Kind        *string     `json:"kind"`
 		ReleaseDate opt[string] `json:"releaseDate"`
+		TwitchTier  opt[int16]  `json:"twitchTier"`
 	}
 	if err := web.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	p := store.UpdateReleaseParams{ID: id, ArtistID: me, Kind: in.Kind}
+	p := store.UpdateReleaseParams{ID: id, ArtistID: me, Kind: in.Kind, SetTwitchTier: in.TwitchTier.Set}
+	if p.TwitchTier, err = twitchTier(in.TwitchTier); err != nil {
+		return err
+	}
 	if in.Title != nil {
 		t, err := cleanTitle(*in.Title)
 		if err != nil {

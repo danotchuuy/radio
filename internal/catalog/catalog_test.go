@@ -326,6 +326,31 @@ func TestReleaseCRUDAndOwnership(t *testing.T) {
 		t.Fatalf("patched = %+v", rel)
 	}
 
+	// Twitch subscriber rule: absent keeps it, a number sets it, null is the default again.
+	if rel.TwitchTier != nil {
+		t.Fatalf("new release tier = %v", *rel.TwitchTier)
+	}
+	for _, bad := range []any{-1, 4} {
+		e.want(422, e.do(a, "PATCH", path, obj{"twitchTier": bad}, nil), "bad tier")
+	}
+	e.want(200, e.do(a, "PATCH", path, obj{"twitchTier": 0}, &rel), "members only")
+	if rel.TwitchTier == nil || *rel.TwitchTier != 0 {
+		t.Fatalf("members only = %+v", rel)
+	}
+	e.want(200, e.do(a, "PATCH", path, obj{"title": "Renamed"}, &rel), "untouched tier")
+	if rel.TwitchTier == nil || *rel.TwitchTier != 0 {
+		t.Fatalf("tier after a title change = %+v", rel.TwitchTier)
+	}
+	e.want(200, e.do(a, "PATCH", path, obj{"twitchTier": nil}, &rel), "default tier")
+	if rel.TwitchTier != nil {
+		t.Fatalf("default = %v", *rel.TwitchTier)
+	}
+	var made Release
+	e.want(200, e.do(a, "POST", "/api/artist/releases", obj{"title": "Tiered", "kind": "single", "twitchTier": 3}, &made), "create with tier")
+	if made.TwitchTier == nil || *made.TwitchTier != 3 {
+		t.Fatalf("created tier = %+v", made.TwitchTier)
+	}
+
 	// Artist B cannot see, edit or delete it.
 	e.want(404, e.do(b, "PATCH", path, obj{"title": "Stolen"}, nil), "foreign patch")
 	e.want(404, e.do(fresh(b), "DELETE", path, nil, nil), "foreign delete")

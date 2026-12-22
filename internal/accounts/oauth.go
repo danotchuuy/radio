@@ -28,6 +28,7 @@ type providerEndpoints struct {
 	AuthURL  string
 	TokenURL string
 	UserURL  string   // Discord and Twitch: the current-user endpoint
+	APIURL   string   // Twitch: the Helix API base
 	Issuers  []string // Google: accepted iss values of the ID token
 }
 
@@ -47,6 +48,7 @@ var twitchEndpoints = providerEndpoints{
 	AuthURL:  "https://id.twitch.tv/oauth2/authorize",
 	TokenURL: "https://id.twitch.tv/oauth2/token",
 	UserURL:  "https://api.twitch.tv/helix/users",
+	APIURL:   "https://api.twitch.tv/helix",
 }
 
 // providerNames are how providers are named to people.
@@ -68,8 +70,9 @@ func (m *Module) provider(name string) (oauthProvider, bool) {
 	case name == "discord" && c.DiscordEnabled():
 		return oauthProvider{name, c.DiscordClientID, c.DiscordClientSecret, "identify email", m.discord}, true
 	case name == "twitch" && c.TwitchEnabled():
-		// No scope: the user's id is all that linking and signing in need.
-		return oauthProvider{name, c.TwitchClientID, c.TwitchClientSecret, "", m.twitch}, true
+		// Linking and signing in need only the user's id; the scopes let the
+		// site check the person's channel subscriptions for subscriber access.
+		return oauthProvider{name, c.TwitchClientID, c.TwitchClientSecret, twitchScopes, m.twitch}, true
 	}
 	return oauthProvider{}, false
 }
@@ -249,7 +252,7 @@ func (m *Module) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		authError(w, r, "provider_denied")
 		return
 	}
-	p, err := m.fetchProfile(ctx, prov, q.Get("code"), st)
+	p, tok, err := m.fetchProfile(ctx, prov, q.Get("code"), st)
 	if err != nil {
 		m.log.WarnContext(ctx, "accounts: provider sign-in failed", "provider", prov.name, "err", err)
 		authError(w, r, "provider_error")
@@ -273,6 +276,7 @@ func (m *Module) oauthCallback(w http.ResponseWriter, r *http.Request) {
 			m.log.ErrorContext(ctx, "accounts: link provider", "err", err)
 			authError(w, r, "server_error")
 		default:
+			m.keepTwitchTokens(ctx, prov.name, id.UserID, tok)
 			http.Redirect(w, r, st.Next, http.StatusFound)
 		}
 		return
@@ -282,7 +286,11 @@ func (m *Module) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	if prov.name == "twitch" {
 		// Twitch only signs in to accounts it was linked to; it never creates
 		// or matches one by address.
-		token, err = m.signInByIdentity(ctx, r, prov.name, p.Subject)
+		var userID uuid.UUID
+		token, userID, err = m.signInByIdentity(ctx, r, prov.name, p.Subject)
+		if err == nil {
+			m.keepTwitchTokens(ctx, prov.name, userID, tok)
+		}
 	} else {
 		email, okEmail := normalizeEmail(p.Email)
 		if !p.Verified || !okEmail {
@@ -320,26 +328,37 @@ var (
 	errNotLinked     = errors.New("accounts: provider identity is not linked to an account")
 )
 
+// keepTwitchTokens stores Twitch tokens after a link or sign-in. A failure
+// only costs subscriber access, so it is logged and the sign-in goes on.
+func (m *Module) keepTwitchTokens(ctx context.Context, provider string, userID uuid.UUID, tok twitchTokenSet) {
+	if provider != "twitch" {
+		return
+	}
+	if err := m.saveTwitchTokens(ctx, userID, tok); err != nil {
+		m.log.ErrorContext(ctx, "accounts: save twitch tokens", "err", err)
+	}
+}
+
 // signInByIdentity signs in to the account a provider identity is linked to.
-func (m *Module) signInByIdentity(ctx context.Context, r *http.Request, provider, subject string) (string, error) {
+func (m *Module) signInByIdentity(ctx context.Context, r *http.Request, provider, subject string) (string, uuid.UUID, error) {
 	tx, err := m.d.Pool.Begin(ctx)
 	if err != nil {
-		return "", err
+		return "", uuid.Nil, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
 	q := m.q.WithTx(tx)
 	userID, err := q.GetIdentityUser(ctx, store.GetIdentityUserParams{Provider: provider, ProviderUserID: subject})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", errNotLinked
+		return "", uuid.Nil, errNotLinked
 	}
 	if err != nil {
-		return "", err
+		return "", uuid.Nil, err
 	}
 	token, err := m.newSession(ctx, q, r, userID)
 	if err != nil {
-		return "", err
+		return "", uuid.Nil, err
 	}
-	return token, tx.Commit(ctx)
+	return token, userID, tx.Commit(ctx)
 }
 
 // linkProvider attaches a provider identity to the signed-in account.
@@ -418,8 +437,9 @@ func (m *Module) signInByProvider(ctx context.Context, r *http.Request, provider
 }
 
 // fetchProfile exchanges the code (with the PKCE verifier) and reads the
-// person's identity from the provider.
-func (m *Module) fetchProfile(ctx context.Context, prov oauthProvider, code string, st oauthState) (profile, error) {
+// person's identity from the provider. For Twitch it also returns the tokens.
+func (m *Module) fetchProfile(ctx context.Context, prov oauthProvider, code string, st oauthState) (profile, twitchTokenSet, error) {
+	var none twitchTokenSet
 	form := url.Values{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
@@ -430,26 +450,30 @@ func (m *Module) fetchProfile(ctx context.Context, prov oauthProvider, code stri
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, prov.ep.TokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return profile{}, err
+		return profile{}, none, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 	var tok struct {
-		AccessToken string `json:"access_token"`
-		IDToken     string `json:"id_token"`
+		AccessToken  string          `json:"access_token"`
+		IDToken      string          `json:"id_token"`
+		RefreshToken string          `json:"refresh_token"`
+		ExpiresIn    int             `json:"expires_in"`
+		Scope        json.RawMessage `json:"scope"` // Twitch: a list; others: a string
 	}
 	if err := m.doJSON(req, &tok); err != nil {
-		return profile{}, fmt.Errorf("token exchange: %w", err)
+		return profile{}, none, fmt.Errorf("token exchange: %w", err)
 	}
 	if prov.name == "google" {
-		return m.googleProfile(tok.IDToken, prov, st.Nonce)
+		p, err := m.googleProfile(tok.IDToken, prov, st.Nonce)
+		return p, none, err
 	}
 	if tok.AccessToken == "" {
-		return profile{}, errors.New("token exchange: no access token")
+		return profile{}, none, errors.New("token exchange: no access token")
 	}
 	req, err = http.NewRequestWithContext(ctx, http.MethodGet, prov.ep.UserURL, nil)
 	if err != nil {
-		return profile{}, err
+		return profile{}, none, err
 	}
 	req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
 	req.Header.Set("Accept", "application/json")
@@ -463,13 +487,15 @@ func (m *Module) fetchProfile(ctx context.Context, prov oauthProvider, code stri
 			} `json:"data"`
 		}
 		if err := m.doJSON(req, &tw); err != nil {
-			return profile{}, fmt.Errorf("user lookup: %w", err)
+			return profile{}, none, fmt.Errorf("user lookup: %w", err)
 		}
 		if len(tw.Data) != 1 {
-			return profile{}, errors.New("user lookup: no user")
+			return profile{}, none, errors.New("user lookup: no user")
 		}
+		set := twitchTokenSet{AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken, ExpiresIn: tok.ExpiresIn}
+		_ = json.Unmarshal(tok.Scope, &set.Scope) // absent or malformed: no scopes, so no checks
 		// No email: Twitch is never matched to an account by address.
-		return profile{Subject: tw.Data[0].ID, Name: tw.Data[0].DisplayName}, nil
+		return profile{Subject: tw.Data[0].ID, Name: tw.Data[0].DisplayName}, set, nil
 	}
 	var u struct {
 		ID         string `json:"id"`
@@ -479,13 +505,13 @@ func (m *Module) fetchProfile(ctx context.Context, prov oauthProvider, code stri
 		Username   string `json:"username"`
 	}
 	if err := m.doJSON(req, &u); err != nil {
-		return profile{}, fmt.Errorf("user lookup: %w", err)
+		return profile{}, none, fmt.Errorf("user lookup: %w", err)
 	}
 	name := u.GlobalName
 	if name == "" {
 		name = u.Username
 	}
-	return profile{Subject: u.ID, Email: u.Email, Verified: u.Verified, Name: name}, nil
+	return profile{Subject: u.ID, Email: u.Email, Verified: u.Verified, Name: name}, none, nil
 }
 
 func (m *Module) doJSON(req *http.Request, out any) error {

@@ -6,7 +6,7 @@ import { PlaybackUnsupportedError, type HlsCallbacks } from './hls'
 
 const artist = { id: 'a1', slug: 'a', name: 'A', imageUrl: null }
 const track = (n: number): Track => ({ id: `t${n}`, artist, releaseId: 'r1', title: `Track ${n}`, position: n, durationMs: 180_000, credits: [], status: 'live', previewUrl: `https://media.test/previews/t${n}.mp3`, artworkUrl: null })
-const member: User = { id: 'u1', email: 'm@x.y', displayName: 'M', isAdmin: false, artistId: null, freshUntil: null, membership: { status: 'active', active: true, currentPeriodEnd: null, cancelAtPeriodEnd: false } }
+const member: User = { id: 'u1', email: 'm@x.y', displayName: 'M', isAdmin: false, artistId: null, freshUntil: null, twitch: null, membership: { status: 'active', active: true, currentPeriodEnd: null, cancelAtPeriodEnd: false } }
 const visitor: User = { ...member, membership: null }
 
 /** A stand-in for HTMLAudioElement that lets the test fire media events. */
@@ -180,6 +180,32 @@ describe('PlayerController', () => {
   it('gives signed-in non-members the preview and a prompt to join', async () => {
     const { player } = setup(visitor)
     await player.playQueue([track(1)], 0)
+    expect(player.getState()).toMatchObject({ mode: 'preview', notice: { kind: 'join' } })
+  })
+
+  it('asks for a grant for a non-member who lets us check Twitch subscriptions, and plays in full when given one', async () => {
+    const subscriber: User = { ...visitor, twitch: { canCheckSubscriptions: true } }
+    const { player, api, attach } = setup(subscriber)
+    await player.playQueue([track(1)], 0)
+    expect(api.play).toHaveBeenCalledWith('t1', { device: 'web' })
+    expect(attach).toHaveBeenCalledTimes(1)
+    expect(player.getState()).toMatchObject({ status: 'playing', mode: 'full', notice: null })
+  })
+
+  it('gives a Twitch-linked non-member the preview and a join prompt when the server says 402', async () => {
+    const subscriber: User = { ...visitor, twitch: { canCheckSubscriptions: true } }
+    const { player, api, audio } = setup(subscriber, [new ApiError(402, 'membership_required', 'not subscribed')])
+    await player.playQueue([track(1)], 0)
+    expect(api.play).toHaveBeenCalledTimes(1)
+    expect(audio.src).toBe('https://media.test/previews/t1.mp3')
+    expect(player.getState()).toMatchObject({ mode: 'preview', notice: { kind: 'join' } })
+  })
+
+  it('does not ask for a grant when Twitch is linked without permission to check subscriptions', async () => {
+    const linkedOnly: User = { ...visitor, twitch: { canCheckSubscriptions: false } }
+    const { player, api } = setup(linkedOnly)
+    await player.playQueue([track(1)], 0)
+    expect(api.play).not.toHaveBeenCalled()
     expect(player.getState()).toMatchObject({ mode: 'preview', notice: { kind: 'join' } })
   })
 

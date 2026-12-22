@@ -40,7 +40,15 @@ export type User = {
   membership: Membership | null
   /** Until when this session counts as freshly confirmed (see "fresh" routes), or null. */
   freshUntil: string | null
+  /** Null when no Twitch account is linked. */
+  twitch: null | TwitchLink
 }
+
+/** `canCheckSubscriptions` is false when Twitch was linked before subscriber access: linking again grants it. */
+export type TwitchLink = { canCheckSubscriptions: boolean }
+
+/** The lowest Twitch subscription tier that unlocks an artist's music. */
+export type TwitchTier = 1 | 2 | 3
 
 export type Me = { user: null | User }
 
@@ -69,7 +77,14 @@ export type ArtistProfile = {
   stripeConnected: boolean
   payoutsEnabled: boolean
   payoutsPaused: boolean
+  /** The account has a Twitch account linked. */
+  twitchLinked: boolean
+  /** Lowest Twitch tier that unlocks the music; null: subscriber access off. */
+  twitchTier: TwitchTier | null
 }
+
+/** Artists the listener subscribes to on Twitch, as last checked (`checkedAt` null before the first check). */
+export type TwitchSubscriptions = { items: { artist: ArtistCard; tier: TwitchTier }[]; checkedAt: string | null }
 
 export type AuditEntry = {
   id: number
@@ -98,6 +113,8 @@ export type Release = {
   /** `YYYY-MM-DD` */
   releaseDate: string | null
   tracks: Track[]
+  /** Twitch subscriber access: 0 members only, null the artist's default. */
+  twitchTier: 0 | TwitchTier | null
 }
 
 export type TrackStatus = 'pending_upload' | 'processing' | 'live' | 'failed' | 'taken_down'
@@ -172,6 +189,8 @@ export type ArtistDashboard = {
   plays: number
   listeners: number
   seconds: number
+  /** Plays of 30 s or more by Twitch subscribers without a membership; not paid from memberships. */
+  subscriberPlays: number
   earnedCents: number
   heldCents: number
   balanceCents: number

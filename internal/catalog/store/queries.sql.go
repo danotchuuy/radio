@@ -175,8 +175,8 @@ func (q *Queries) GetTrackLyrics(ctx context.Context, id uuid.UUID) (GetTrackLyr
 }
 
 const insertRelease = `-- name: InsertRelease :one
-INSERT INTO releases (artist_id, title, kind, release_date)
-VALUES ($1, $2, $3, $4)
+INSERT INTO releases (artist_id, title, kind, release_date, twitch_tier)
+VALUES ($1, $2, $3, $4, $5)
 RETURNING id
 `
 
@@ -185,6 +185,7 @@ type InsertReleaseParams struct {
 	Title       string
 	Kind        string
 	ReleaseDate pgtype.Date
+	TwitchTier  *int16
 }
 
 func (q *Queries) InsertRelease(ctx context.Context, arg InsertReleaseParams) (uuid.UUID, error) {
@@ -193,6 +194,7 @@ func (q *Queries) InsertRelease(ctx context.Context, arg InsertReleaseParams) (u
 		arg.Title,
 		arg.Kind,
 		arg.ReleaseDate,
+		arg.TwitchTier,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)
@@ -293,7 +295,7 @@ func (q *Queries) ListArtists(ctx context.Context, arg ListArtistsParams) ([]Lis
 }
 
 const listReleases = `-- name: ListReleases :many
-SELECT r.id, r.artist_id, r.title, r.kind, r.artwork_key, r.release_date, r.created_at,
+SELECT r.id, r.artist_id, r.title, r.kind, r.artwork_key, r.release_date, r.created_at, r.twitch_tier,
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key
 FROM releases r
 JOIN artists a ON a.id = r.artist_id
@@ -328,6 +330,7 @@ type ListReleasesRow struct {
 	ArtworkKey     *string
 	ReleaseDate    pgtype.Date
 	CreatedAt      time.Time
+	TwitchTier     *int16
 	ArtistSlug     string
 	ArtistName     string
 	ArtistImageKey *string
@@ -358,6 +361,7 @@ func (q *Queries) ListReleases(ctx context.Context, arg ListReleasesParams) ([]L
 			&i.ArtworkKey,
 			&i.ReleaseDate,
 			&i.CreatedAt,
+			&i.TwitchTier,
 			&i.ArtistSlug,
 			&i.ArtistName,
 			&i.ArtistImageKey,
@@ -661,8 +665,10 @@ UPDATE releases SET
     title = COALESCE($1::text, title),
     kind = COALESCE($2::text, kind),
     release_date = CASE WHEN $3::bool
-                        THEN $4::date ELSE release_date END
-WHERE id = $5 AND artist_id = $6 AND deleted_at IS NULL
+                        THEN $4::date ELSE release_date END,
+    twitch_tier = CASE WHEN $5::bool
+                       THEN $6::smallint ELSE twitch_tier END
+WHERE id = $7 AND artist_id = $8 AND deleted_at IS NULL
 `
 
 type UpdateReleaseParams struct {
@@ -670,6 +676,8 @@ type UpdateReleaseParams struct {
 	Kind           *string
 	SetReleaseDate bool
 	ReleaseDate    pgtype.Date
+	SetTwitchTier  bool
+	TwitchTier     *int16
 	ID             uuid.UUID
 	ArtistID       uuid.UUID
 }
@@ -680,6 +688,8 @@ func (q *Queries) UpdateRelease(ctx context.Context, arg UpdateReleaseParams) (i
 		arg.Kind,
 		arg.SetReleaseDate,
 		arg.ReleaseDate,
+		arg.SetTwitchTier,
+		arg.TwitchTier,
 		arg.ID,
 		arg.ArtistID,
 	)

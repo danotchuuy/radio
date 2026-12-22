@@ -163,7 +163,7 @@ func TestArtistDashboard(t *testing.T) {
 	}
 	want := map[string]any{
 		"month": "2026-10", "closed": true, "plays": 3.0, "listeners": 2.0, "seconds": 25200.0,
-		"earnedCents": 677.0, "heldCents": 0.0, "balanceCents": 0.0,
+		"earnedCents": 677.0, "heldCents": 0.0, "balanceCents": 0.0, "subscriberPlays": 0.0,
 	}
 	for k, v := range want {
 		if got[k] != v {
@@ -209,6 +209,17 @@ func TestArtistDashboard(t *testing.T) {
 	_, got, _ = w.request(artistIdentity(w.b), "GET", "/api/artist/dashboard?month=2026-10", "")
 	if got["earnedCents"] != 97.0 || got["listeners"] != 1.0 || got["plays"] != 1.0 {
 		t.Fatalf("B october: %v", got)
+	}
+
+	// Twitch subscribers' plays (30 s or more) are counted on their own and
+	// change nothing else.
+	for _, secs := range []int{45, 20, 300} {
+		w.exec(`INSERT INTO play_sessions (user_id, track_id, artist_id, started_at, seconds_listened, credited_seconds, via_twitch)
+		        VALUES ($1, $2, $3, $4, $5, 0, true)`, w.m1, w.a.Track, w.a.ID, month("2026-10").Add(200*time.Hour), secs)
+	}
+	_, got, _ = w.request(artistIdentity(w.a), "GET", "/api/artist/dashboard?month=2026-10", "")
+	if got["subscriberPlays"] != 2.0 || got["plays"] != 3.0 || got["listeners"] != 2.0 || got["earnedCents"] != 677.0 {
+		t.Fatalf("with subscriber plays: %v", got)
 	}
 }
 

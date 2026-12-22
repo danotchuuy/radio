@@ -1,10 +1,10 @@
 import { useState, type FormEvent } from 'react'
-import { api } from '../../api/client'
+import { api, isApiError } from '../../api/client'
 import type { ArtistLink, ArtistProfile } from '../../api/types'
 import { ActionError, Page, QueryView, Section } from '../../app/states'
 import { useAction, useQuery } from '../../app/useQuery'
-import { Button, Dialog, Link, Notice, Progress, TextArea, TextField, useToast } from '../../ui'
-import { ArtistNav, contentTypeOf, IMAGE_ACCEPT, useUpload } from './common'
+import { Button, Checkbox, Dialog, Link, Notice, Progress, Select, TextArea, TextField, useToast } from '../../ui'
+import { ArtistNav, contentTypeOf, IMAGE_ACCEPT, TWITCH_TIERS, tierOf, type TierValue, useUpload } from './common'
 import { PictureEditor } from './PictureEditor'
 
 function ImageUpload({ profile, onChanged }: { profile: ArtistProfile; onChanged: (imageUrl: string) => void }) {
@@ -94,6 +94,47 @@ function ProfileForm({ profile, onSaved }: { profile: ArtistProfile; onSaved: (p
   )
 }
 
+function TwitchAccess({ profile, onSaved }: { profile: ArtistProfile; onSaved: (p: ArtistProfile) => void }) {
+  const toast = useToast()
+  const [on, setOn] = useState(profile.twitchTier !== null)
+  const [tier, setTier] = useState<TierValue>(String(profile.twitchTier ?? 1) as TierValue)
+  const save = useAction(async () => {
+    const p = await api.updateArtist({ twitchTier: on ? tierOf(tier) : null })
+    onSaved(p)
+    toast(p.twitchTier === null ? 'Twitch subscriber access is off' : 'Twitch subscriber access is on')
+  })
+  const changed = on ? profile.twitchTier !== tierOf(tier) : profile.twitchTier !== null
+  return (
+    <Section title="Twitch subscribers">
+      <p className="muted" style={{ margin: 0 }}>
+        People who subscribe to your Twitch channel can play your music in full without a membership. These plays are not paid from memberships: Twitch pays you
+        for the subscription.
+      </p>
+      {!profile.twitchLinked ? (
+        <Notice tone="info" title="Link your Twitch account first">
+          Link Twitch on your <Link to="/account">Account page</Link>. The Twitch account linked there is the channel we check.
+        </Notice>
+      ) : (
+        <form
+          className="form"
+          onSubmit={(e: FormEvent) => {
+            e.preventDefault()
+            void save.run()
+          }}
+        >
+          <Checkbox label="Let my Twitch subscribers play my music" checked={on} onChange={setOn} />
+          {on ? <Select<TierValue> label="Lowest Twitch tier" value={tier} onChange={setTier} options={TWITCH_TIERS} width={220} /> : null}
+          {on ? <p className="muted" style={{ margin: 0 }}>Subscribers at this tier or higher can play. You can choose another tier for a release, or keep it for members only, on the release’s page.</p> : null}
+          <ActionError error={isApiError(save.error, 'conflict') ? new Error('Link your Twitch account on the Account page first.') : save.error} />
+          <div className="row">
+            <Button label="Save Twitch settings" variant="primary" type="submit" loading={save.pending} disabled={!changed} />
+          </div>
+        </form>
+      )}
+    </Section>
+  )
+}
+
 export function ArtistProfilePage() {
   const q = useQuery('artist-profile', (signal) => api.artistProfile(signal))
   return (
@@ -105,6 +146,7 @@ export function ArtistProfilePage() {
             {profile.payoutsPaused ? <Notice tone="warning" title="Your payouts are paused">Write to support to find out why and what to do next.</Notice> : null}
             <ProfileForm key={profile.id} profile={profile} onSaved={(p) => q.setData(p)} />
             <ImageUpload profile={profile} onChanged={(imageUrl) => q.setData({ ...profile, imageUrl })} />
+            <TwitchAccess key={`twitch:${profile.id}`} profile={profile} onSaved={(p) => q.setData(p)} />
           </>
         )}
       </QueryView>

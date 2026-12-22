@@ -155,8 +155,12 @@ export function createApi(options: ApiOptions = {}) {
     endLoginSession: (sessionId: string) => del(`/api/me/sessions/${id(sessionId)}`),
     createArtist: (body: { name: string; slug: string; acceptTerms: true }) => post<T.ArtistProfile>('/api/artist', body),
     artistProfile: (signal?: AbortSignal) => get<T.ArtistProfile>('/api/artist', undefined, signal),
-    updateArtist: (body: { name?: string; bio?: string; links?: T.ArtistLink[] }) =>
+    /** `twitchTier` null turns subscriber access off; 409 when no Twitch account is linked. */
+    updateArtist: (body: { name?: string; bio?: string; links?: T.ArtistLink[]; twitchTier?: T.TwitchTier | null }) =>
       patch<T.ArtistProfile>('/api/artist', body),
+    twitchSubscriptions: (signal?: AbortSignal) => get<T.TwitchSubscriptions>('/api/me/twitch/subscriptions', undefined, signal),
+    /** Asks Twitch again (at most once a minute); 409 without the Twitch permission. */
+    refreshTwitchSubscriptions: () => post<T.TwitchSubscriptions>('/api/me/twitch/subscriptions/refresh'),
     audit: (page?: Page, signal?: AbortSignal) => list<T.AuditEntry>('/api/admin/audit', page, signal),
 
     // Catalog
@@ -167,9 +171,10 @@ export function createApi(options: ApiOptions = {}) {
     track: (trackId: string, signal?: AbortSignal) => get<T.Track>(`/api/tracks/${id(trackId)}`, undefined, signal),
     recent: (page?: Page, signal?: AbortSignal) => list<T.Release>('/api/browse/recent', page, signal),
     myReleases: (page?: Page, signal?: AbortSignal) => list<T.Release>('/api/artist/releases', page, signal),
-    createRelease: (body: { title: string; kind: T.ReleaseKind; releaseDate?: string }) =>
+    createRelease: (body: { title: string; kind: T.ReleaseKind; releaseDate?: string; twitchTier?: T.Release['twitchTier'] }) =>
       post<T.Release>('/api/artist/releases', body),
-    updateRelease: (releaseId: string, body: { title?: string; kind?: T.ReleaseKind; releaseDate?: string }) =>
+    /** `twitchTier: null` goes back to the artist's default. */
+    updateRelease: (releaseId: string, body: { title?: string; kind?: T.ReleaseKind; releaseDate?: string; twitchTier?: T.Release['twitchTier'] }) =>
       patch<T.Release>(`/api/artist/releases/${id(releaseId)}`, body),
     deleteRelease: (releaseId: string) => del(`/api/artist/releases/${id(releaseId)}`),
     createTrack: (body: { title: string; releaseId?: string; position?: number; credits?: T.Credit[] }) =>

@@ -134,6 +134,7 @@ func run(log *slog.Logger) error {
 	accountsMod.SetSender(mailMod.Sender())
 	accountsMod.SetPriceLookup(billingMod.MembershipPrice)
 	accountsMod.SetDeletionHook(billingMod.CancelMembershipForUser)
+	mediaMod.SetSubscriberChecker(accountsMod)
 	billingMod.SetNotifier(notices)
 	payoutsMod.SetNotifier(notices)
 	payoutsMod.SetFeeBackfiller(billingMod)

@@ -36,6 +36,12 @@ type userJSON struct {
 	ArtistID    *uuid.UUID      `json:"artistId"`
 	Membership  *membershipJSON `json:"membership"`
 	FreshUntil  *time.Time      `json:"freshUntil"`
+	Twitch      *twitchMeJSON   `json:"twitch"`
+}
+
+// twitchMeJSON is present when a Twitch account is linked.
+type twitchMeJSON struct {
+	CanCheckSubscriptions bool `json:"canCheckSubscriptions"`
 }
 
 type meJSON struct {
@@ -67,6 +73,9 @@ func (m *Module) loadMe(ctx context.Context, userID uuid.UUID, confirmedAt time.
 			CurrentPeriodEnd:  utcPtr(row.CurrentPeriodEnd),
 			CancelAtPeriodEnd: row.CancelAtPeriodEnd != nil && *row.CancelAtPeriodEnd,
 		}
+	}
+	if row.TwitchLinked {
+		u.Twitch = &twitchMeJSON{CanCheckSubscriptions: row.TwitchCanCheck}
 	}
 	if !confirmedAt.IsZero() {
 		if until := confirmedAt.Add(m.freshWindow()).UTC(); until.After(now) {
@@ -194,6 +203,9 @@ func (m *Module) deleteMe(w http.ResponseWriter, r *http.Request) error {
 	if err := q.DeleteUserIdentities(ctx, id.UserID); err != nil {
 		return err
 	}
+	if err := forgetTwitch(ctx, q, id.UserID); err != nil {
+		return err
+	}
 	if _, err := q.SoftDeleteUser(ctx, id.UserID); err != nil {
 		return err
 	}
@@ -277,6 +289,11 @@ func (m *Module) deleteIdentity(w http.ResponseWriter, r *http.Request) error {
 	}
 	if _, err := q.DeleteIdentity(ctx, store.DeleteIdentityParams{UserID: id.UserID, Provider: provider}); err != nil {
 		return err
+	}
+	if provider == "twitch" {
+		if err := forgetTwitch(ctx, q, id.UserID); err != nil {
+			return err
+		}
 	}
 	err = audit.Write(ctx, tx, audit.Entry{
 		ActorUserID: id.UserID, Actor: "user", Action: "account.identity.remove",

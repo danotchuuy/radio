@@ -39,6 +39,9 @@ type Release struct {
 	ArtworkURL  *string    `json:"artworkUrl"`
 	ReleaseDate *string    `json:"releaseDate"` // YYYY-MM-DD
 	Tracks      []Track    `json:"tracks"`
+	// Twitch subscriber access: 0 members only, 1-3 the lowest tier, nil
+	// the artist's default.
+	TwitchTier *int16 `json:"twitchTier"`
 }
 
 type Credit struct {

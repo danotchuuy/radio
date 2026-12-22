@@ -12,6 +12,37 @@ import (
 	"github.com/google/uuid"
 )
 
+const claimTwitchCheck = `-- name: ClaimTwitchCheck :execrows
+UPDATE users SET twitch_checked_at = $1::timestamptz
+WHERE id = $2
+  AND (twitch_checked_at IS NULL OR twitch_checked_at < $3::timestamptz)
+`
+
+type ClaimTwitchCheckParams struct {
+	Now       time.Time
+	ID        uuid.UUID
+	NotBefore time.Time
+}
+
+// Claims a whole check for the listener unless one started after not_before.
+func (q *Queries) ClaimTwitchCheck(ctx context.Context, arg ClaimTwitchCheckParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimTwitchCheck, arg.Now, arg.ID, arg.NotBefore)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const clearArtistTwitchAccess = `-- name: ClearArtistTwitchAccess :exec
+UPDATE artists SET twitch_broadcaster_id = NULL, twitch_default_tier = NULL
+WHERE user_id = $1 AND twitch_broadcaster_id IS NOT NULL
+`
+
+func (q *Queries) ClearArtistTwitchAccess(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, clearArtistTwitchAccess, userID)
+	return err
+}
+
 const confirmSession = `-- name: ConfirmSession :execrows
 UPDATE sessions SET confirmed_at = now()
 WHERE id = $1 AND user_id = $2 AND expires_at > now()
@@ -115,7 +146,7 @@ const createArtist = `-- name: CreateArtist :one
 
 INSERT INTO artists (user_id, slug, name, terms_version, terms_accepted_at)
 VALUES ($1, $2, $3, $4, now())
-RETURNING id, user_id, slug, name, bio, links, image_key, terms_version, terms_accepted_at, stripe_account_id, payouts_enabled, payouts_paused, strikes, suspended_at, created_at
+RETURNING id, user_id, slug, name, bio, links, image_key, terms_version, terms_accepted_at, stripe_account_id, payouts_enabled, payouts_paused, strikes, suspended_at, created_at, twitch_broadcaster_id, twitch_default_tier
 `
 
 type CreateArtistParams struct {
@@ -150,6 +181,8 @@ func (q *Queries) CreateArtist(ctx context.Context, arg CreateArtistParams) (Art
 		&i.Strikes,
 		&i.SuspendedAt,
 		&i.CreatedAt,
+		&i.TwitchBroadcasterID,
+		&i.TwitchDefaultTier,
 	)
 	return i, err
 }
@@ -319,6 +352,24 @@ func (q *Queries) DeleteSession(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const deleteTwitchSubscriptions = `-- name: DeleteTwitchSubscriptions :exec
+DELETE FROM twitch_subscriptions WHERE user_id = $1
+`
+
+func (q *Queries) DeleteTwitchSubscriptions(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteTwitchSubscriptions, userID)
+	return err
+}
+
+const deleteTwitchTokens = `-- name: DeleteTwitchTokens :exec
+DELETE FROM twitch_tokens WHERE user_id = $1
+`
+
+func (q *Queries) DeleteTwitchTokens(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteTwitchTokens, userID)
+	return err
+}
+
 const deleteUnusedUserLinks = `-- name: DeleteUnusedUserLinks :exec
 DELETE FROM sign_in_links WHERE user_id = $1 AND used_at IS NULL
 `
@@ -380,7 +431,7 @@ func (q *Queries) EnsureIdentity(ctx context.Context, arg EnsureIdentityParams) 
 }
 
 const getArtist = `-- name: GetArtist :one
-SELECT id, user_id, slug, name, bio, links, image_key, terms_version, terms_accepted_at, stripe_account_id, payouts_enabled, payouts_paused, strikes, suspended_at, created_at FROM artists WHERE id = $1
+SELECT id, user_id, slug, name, bio, links, image_key, terms_version, terms_accepted_at, stripe_account_id, payouts_enabled, payouts_paused, strikes, suspended_at, created_at, twitch_broadcaster_id, twitch_default_tier FROM artists WHERE id = $1
 `
 
 func (q *Queries) GetArtist(ctx context.Context, id uuid.UUID) (Artist, error) {
@@ -402,6 +453,8 @@ func (q *Queries) GetArtist(ctx context.Context, id uuid.UUID) (Artist, error) {
 		&i.Strikes,
 		&i.SuspendedAt,
 		&i.CreatedAt,
+		&i.TwitchBroadcasterID,
+		&i.TwitchDefaultTier,
 	)
 	return i, err
 }
@@ -431,7 +484,12 @@ SELECT u.id, u.email, u.display_name, u.is_admin,
        m.status AS membership_status,
        m.current_period_end,
        m.grace_until,
-       m.cancel_at_period_end
+       m.cancel_at_period_end,
+       EXISTS (SELECT 1 FROM sign_in_identities i
+               WHERE i.user_id = u.id AND i.provider = 'twitch')::boolean AS twitch_linked,
+       EXISTS (SELECT 1 FROM twitch_tokens tt
+               WHERE tt.user_id = u.id
+                 AND tt.scopes @> ARRAY['user:read:subscriptions']::text[])::boolean AS twitch_can_check
 FROM users u
 LEFT JOIN artists a ON a.user_id = u.id
 LEFT JOIN memberships m ON m.user_id = u.id
@@ -448,6 +506,8 @@ type GetMeRow struct {
 	CurrentPeriodEnd  *time.Time
 	GraceUntil        *time.Time
 	CancelAtPeriodEnd *bool
+	TwitchLinked      bool
+	TwitchCanCheck    bool
 }
 
 func (q *Queries) GetMe(ctx context.Context, id uuid.UUID) (GetMeRow, error) {
@@ -463,6 +523,8 @@ func (q *Queries) GetMe(ctx context.Context, id uuid.UUID) (GetMeRow, error) {
 		&i.CurrentPeriodEnd,
 		&i.GraceUntil,
 		&i.CancelAtPeriodEnd,
+		&i.TwitchLinked,
+		&i.TwitchCanCheck,
 	)
 	return i, err
 }
@@ -505,6 +567,71 @@ func (q *Queries) GetSessionIdentity(ctx context.Context, tokenHash []byte) (Get
 		&i.ArtistID,
 		&i.MembershipStatus,
 		&i.GraceUntil,
+	)
+	return i, err
+}
+
+const getTwitchCheckedAt = `-- name: GetTwitchCheckedAt :one
+SELECT twitch_checked_at FROM users WHERE id = $1
+`
+
+func (q *Queries) GetTwitchCheckedAt(ctx context.Context, id uuid.UUID) (*time.Time, error) {
+	row := q.db.QueryRow(ctx, getTwitchCheckedAt, id)
+	var twitch_checked_at *time.Time
+	err := row.Scan(&twitch_checked_at)
+	return twitch_checked_at, err
+}
+
+const getTwitchIdentity = `-- name: GetTwitchIdentity :one
+
+SELECT provider_user_id FROM sign_in_identities WHERE user_id = $1 AND provider = 'twitch'
+`
+
+// Twitch subscriber access ---------------------------------------------------
+func (q *Queries) GetTwitchIdentity(ctx context.Context, userID uuid.UUID) (string, error) {
+	row := q.db.QueryRow(ctx, getTwitchIdentity, userID)
+	var provider_user_id string
+	err := row.Scan(&provider_user_id)
+	return provider_user_id, err
+}
+
+const getTwitchSubscription = `-- name: GetTwitchSubscription :one
+SELECT broadcaster_id, tier, checked_at FROM twitch_subscriptions
+WHERE user_id = $1 AND artist_id = $2
+`
+
+type GetTwitchSubscriptionParams struct {
+	UserID   uuid.UUID
+	ArtistID uuid.UUID
+}
+
+type GetTwitchSubscriptionRow struct {
+	BroadcasterID string
+	Tier          int16
+	CheckedAt     time.Time
+}
+
+func (q *Queries) GetTwitchSubscription(ctx context.Context, arg GetTwitchSubscriptionParams) (GetTwitchSubscriptionRow, error) {
+	row := q.db.QueryRow(ctx, getTwitchSubscription, arg.UserID, arg.ArtistID)
+	var i GetTwitchSubscriptionRow
+	err := row.Scan(&i.BroadcasterID, &i.Tier, &i.CheckedAt)
+	return i, err
+}
+
+const getTwitchTokens = `-- name: GetTwitchTokens :one
+SELECT user_id, access_token, refresh_token, scopes, expires_at, updated_at FROM twitch_tokens WHERE user_id = $1
+`
+
+func (q *Queries) GetTwitchTokens(ctx context.Context, userID uuid.UUID) (TwitchToken, error) {
+	row := q.db.QueryRow(ctx, getTwitchTokens, userID)
+	var i TwitchToken
+	err := row.Scan(
+		&i.UserID,
+		&i.AccessToken,
+		&i.RefreshToken,
+		&i.Scopes,
+		&i.ExpiresAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -660,6 +787,133 @@ func (q *Queries) ListSessions(ctx context.Context, userID uuid.UUID) ([]ListSes
 	return items, nil
 }
 
+const listTwitchArtistsByChannel = `-- name: ListTwitchArtistsByChannel :many
+SELECT id, twitch_broadcaster_id::text AS broadcaster_id FROM artists
+WHERE twitch_broadcaster_id = ANY($1::text[]) AND suspended_at IS NULL
+`
+
+type ListTwitchArtistsByChannelRow struct {
+	ID            uuid.UUID
+	BroadcasterID string
+}
+
+// Artists with subscriber access whose channel is one of ids.
+func (q *Queries) ListTwitchArtistsByChannel(ctx context.Context, ids []string) ([]ListTwitchArtistsByChannelRow, error) {
+	rows, err := q.db.Query(ctx, listTwitchArtistsByChannel, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTwitchArtistsByChannelRow
+	for rows.Next() {
+		var i ListTwitchArtistsByChannelRow
+		if err := rows.Scan(&i.ID, &i.BroadcasterID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTwitchArtistsToRecheck = `-- name: ListTwitchArtistsToRecheck :many
+SELECT a.id, a.twitch_broadcaster_id::text AS broadcaster_id
+FROM twitch_subscriptions s
+JOIN artists a ON a.id = s.artist_id
+WHERE s.user_id = $1 AND s.tier > 0
+  AND a.twitch_broadcaster_id IS NOT NULL AND a.suspended_at IS NULL
+`
+
+type ListTwitchArtistsToRecheckRow struct {
+	ID            uuid.UUID
+	BroadcasterID string
+}
+
+// Artists with subscriber access the listener was last found subscribed to.
+func (q *Queries) ListTwitchArtistsToRecheck(ctx context.Context, userID uuid.UUID) ([]ListTwitchArtistsToRecheckRow, error) {
+	rows, err := q.db.Query(ctx, listTwitchArtistsToRecheck, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTwitchArtistsToRecheckRow
+	for rows.Next() {
+		var i ListTwitchArtistsToRecheckRow
+		if err := rows.Scan(&i.ID, &i.BroadcasterID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTwitchSubscribedArtists = `-- name: ListTwitchSubscribedArtists :many
+SELECT a.id, a.slug, a.name, a.image_key, s.tier
+FROM twitch_subscriptions s
+JOIN artists a ON a.id = s.artist_id
+WHERE s.user_id = $1 AND s.tier > 0
+  AND a.twitch_broadcaster_id = s.broadcaster_id AND a.suspended_at IS NULL
+ORDER BY lower(a.name), a.id
+`
+
+type ListTwitchSubscribedArtistsRow struct {
+	ID       uuid.UUID
+	Slug     string
+	Name     string
+	ImageKey *string
+	Tier     int16
+}
+
+// Artists whose current channel the listener was last found subscribed to.
+func (q *Queries) ListTwitchSubscribedArtists(ctx context.Context, userID uuid.UUID) ([]ListTwitchSubscribedArtistsRow, error) {
+	rows, err := q.db.Query(ctx, listTwitchSubscribedArtists, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTwitchSubscribedArtistsRow
+	for rows.Next() {
+		var i ListTwitchSubscribedArtistsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Slug,
+			&i.Name,
+			&i.ImageKey,
+			&i.Tier,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const lockTwitchTokens = `-- name: LockTwitchTokens :one
+SELECT user_id, access_token, refresh_token, scopes, expires_at, updated_at FROM twitch_tokens WHERE user_id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockTwitchTokens(ctx context.Context, userID uuid.UUID) (TwitchToken, error) {
+	row := q.db.QueryRow(ctx, lockTwitchTokens, userID)
+	var i TwitchToken
+	err := row.Scan(
+		&i.UserID,
+		&i.AccessToken,
+		&i.RefreshToken,
+		&i.Scopes,
+		&i.ExpiresAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const lockUser = `-- name: LockUser :one
 SELECT email FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE
 `
@@ -669,6 +923,59 @@ func (q *Queries) LockUser(ctx context.Context, id uuid.UUID) (string, error) {
 	var email string
 	err := row.Scan(&email)
 	return email, err
+}
+
+const setArtistTwitchAccess = `-- name: SetArtistTwitchAccess :one
+UPDATE artists
+SET twitch_broadcaster_id = $1,
+    twitch_default_tier   = $2
+WHERE id = $3
+RETURNING id, user_id, slug, name, bio, links, image_key, terms_version, terms_accepted_at, stripe_account_id, payouts_enabled, payouts_paused, strikes, suspended_at, created_at, twitch_broadcaster_id, twitch_default_tier
+`
+
+type SetArtistTwitchAccessParams struct {
+	BroadcasterID *string
+	Tier          *int16
+	ID            uuid.UUID
+}
+
+func (q *Queries) SetArtistTwitchAccess(ctx context.Context, arg SetArtistTwitchAccessParams) (Artist, error) {
+	row := q.db.QueryRow(ctx, setArtistTwitchAccess, arg.BroadcasterID, arg.Tier, arg.ID)
+	var i Artist
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Slug,
+		&i.Name,
+		&i.Bio,
+		&i.Links,
+		&i.ImageKey,
+		&i.TermsVersion,
+		&i.TermsAcceptedAt,
+		&i.StripeAccountID,
+		&i.PayoutsEnabled,
+		&i.PayoutsPaused,
+		&i.Strikes,
+		&i.SuspendedAt,
+		&i.CreatedAt,
+		&i.TwitchBroadcasterID,
+		&i.TwitchDefaultTier,
+	)
+	return i, err
+}
+
+const setTwitchCheckedAt = `-- name: SetTwitchCheckedAt :exec
+UPDATE users SET twitch_checked_at = $1::timestamptz WHERE id = $2
+`
+
+type SetTwitchCheckedAtParams struct {
+	CheckedAt time.Time
+	ID        uuid.UUID
+}
+
+func (q *Queries) SetTwitchCheckedAt(ctx context.Context, arg SetTwitchCheckedAtParams) error {
+	_, err := q.db.Exec(ctx, setTwitchCheckedAt, arg.CheckedAt, arg.ID)
+	return err
 }
 
 const softDeleteUser = `-- name: SoftDeleteUser :execrows
@@ -720,7 +1027,7 @@ SET name  = COALESCE($1, name),
     bio   = COALESCE($2, bio),
     links = COALESCE($3::jsonb, links)
 WHERE id = $4
-RETURNING id, user_id, slug, name, bio, links, image_key, terms_version, terms_accepted_at, stripe_account_id, payouts_enabled, payouts_paused, strikes, suspended_at, created_at
+RETURNING id, user_id, slug, name, bio, links, image_key, terms_version, terms_accepted_at, stripe_account_id, payouts_enabled, payouts_paused, strikes, suspended_at, created_at, twitch_broadcaster_id, twitch_default_tier
 `
 
 type UpdateArtistParams struct {
@@ -754,6 +1061,8 @@ func (q *Queries) UpdateArtist(ctx context.Context, arg UpdateArtistParams) (Art
 		&i.Strikes,
 		&i.SuspendedAt,
 		&i.CreatedAt,
+		&i.TwitchBroadcasterID,
+		&i.TwitchDefaultTier,
 	)
 	return i, err
 }
@@ -798,5 +1107,58 @@ type UpdateUserEmailParams struct {
 
 func (q *Queries) UpdateUserEmail(ctx context.Context, arg UpdateUserEmailParams) error {
 	_, err := q.db.Exec(ctx, updateUserEmail, arg.ID, arg.Email)
+	return err
+}
+
+const upsertTwitchSubscription = `-- name: UpsertTwitchSubscription :exec
+INSERT INTO twitch_subscriptions (user_id, artist_id, broadcaster_id, tier, checked_at)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (user_id, artist_id) DO UPDATE
+SET broadcaster_id = EXCLUDED.broadcaster_id, tier = EXCLUDED.tier, checked_at = EXCLUDED.checked_at
+`
+
+type UpsertTwitchSubscriptionParams struct {
+	UserID        uuid.UUID
+	ArtistID      uuid.UUID
+	BroadcasterID string
+	Tier          int16
+	CheckedAt     time.Time
+}
+
+func (q *Queries) UpsertTwitchSubscription(ctx context.Context, arg UpsertTwitchSubscriptionParams) error {
+	_, err := q.db.Exec(ctx, upsertTwitchSubscription,
+		arg.UserID,
+		arg.ArtistID,
+		arg.BroadcasterID,
+		arg.Tier,
+		arg.CheckedAt,
+	)
+	return err
+}
+
+const upsertTwitchTokens = `-- name: UpsertTwitchTokens :exec
+INSERT INTO twitch_tokens (user_id, access_token, refresh_token, scopes, expires_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, now())
+ON CONFLICT (user_id) DO UPDATE
+SET access_token = EXCLUDED.access_token, refresh_token = EXCLUDED.refresh_token,
+    scopes = EXCLUDED.scopes, expires_at = EXCLUDED.expires_at, updated_at = now()
+`
+
+type UpsertTwitchTokensParams struct {
+	UserID       uuid.UUID
+	AccessToken  []byte
+	RefreshToken []byte
+	Scopes       []string
+	ExpiresAt    time.Time
+}
+
+func (q *Queries) UpsertTwitchTokens(ctx context.Context, arg UpsertTwitchTokensParams) error {
+	_, err := q.db.Exec(ctx, upsertTwitchTokens,
+		arg.UserID,
+		arg.AccessToken,
+		arg.RefreshToken,
+		arg.Scopes,
+		arg.ExpiresAt,
+	)
 	return err
 }

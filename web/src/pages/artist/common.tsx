@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { NavLink } from 'react-router'
 import { api } from '../../api/client'
-import type { Track, TrackStatus, UploadLink } from '../../api/types'
+import type { Track, TrackStatus, TwitchTier, UploadLink } from '../../api/types'
 import { putFile, type UploadHandle } from '../../api/upload'
 import { isApiError } from '../../api/client'
 import { errorMessage } from '../../app/states'
@@ -18,6 +18,15 @@ export function ArtistNav() {
     </nav>
   )
 }
+
+/** A Twitch tier as a Select value. */
+export type TierValue = '1' | '2' | '3'
+export const TWITCH_TIERS: { value: TierValue; label: string }[] = [
+  { value: '1', label: 'Tier 1' },
+  { value: '2', label: 'Tier 2' },
+  { value: '3', label: 'Tier 3' },
+]
+export const tierOf = (v: TierValue) => Number(v) as TwitchTier
 
 const TRACK_STATUS: Record<TrackStatus, { label: string; tone: Tone }> = {
   pending_upload: { label: 'Needs audio', tone: 'neutral' },

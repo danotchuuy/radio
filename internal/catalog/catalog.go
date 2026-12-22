@@ -133,7 +133,7 @@ func (m *Module) loadReleases(ctx context.Context, f releaseFilter) ([]Release, 
 		out[i] = Release{
 			ID: r.ID, Artist: m.urls.Artist(r.ArtistID, r.ArtistSlug, r.ArtistName, r.ArtistImageKey),
 			Title: r.Title, Kind: r.Kind, ArtworkURL: m.urls.Art(r.ArtworkKey),
-			ReleaseDate: dateString(r.ReleaseDate), Tracks: []Track{},
+			ReleaseDate: dateString(r.ReleaseDate), Tracks: []Track{}, TwitchTier: r.TwitchTier,
 		}
 		index[r.ID], artwork[r.ID], ids[i] = i, r.ArtworkKey, r.ID
 	}
