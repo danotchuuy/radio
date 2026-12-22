@@ -73,14 +73,24 @@ export type PendingSignup = { provider: OAuthProvider; email: string; name: stri
 /** `pending` is true on the first of the two email-change links. */
 export type LinkResult = { me: Me; purpose: LinkPurpose; next: string; pending?: boolean }
 
-export type ArtistLink = { label: string; url: string }
+/** Worked out by the server from a link's address on every read; ignored when sent. */
+export type Platform = 'twitch' | 'youtube' | 'instagram' | 'tiktok' | 'bandcamp' | 'soundcloud' | 'spotify' | 'bluesky' | 'website'
+
+/** A link on an artist's page. A known platform sent with an empty label is saved with the platform's name. */
+export type ProfileLink = { label: string; url: string; platform: Platform }
+
+/** A link as it is sent: the server works out `platform` itself. */
+export type ProfileLinkInput = { label: string; url: string }
+
+/** The artist's own Twitch channel, for adding to their links. */
+export type TwitchChannel = { login: string; displayName: string; url: string }
 
 export type ArtistProfile = {
   id: string
   slug: string
   name: string
   bio: string
-  links: ArtistLink[]
+  links: ProfileLink[]
   imageUrl: string | null
   termsAcceptedAt: string | null
   stripeConnected: boolean
@@ -119,7 +129,7 @@ export type AuditEntry = {
 export type ArtistCard = { id: string; slug: string; name: string; imageUrl: string | null }
 
 /** `tracks`: live tracks that are in no release. */
-export type ArtistPage = ArtistCard & { bio: string; links: ArtistLink[]; releases: Release[]; tracks: Track[] }
+export type ArtistPage = ArtistCard & { bio: string; links: ProfileLink[]; releases: Release[]; tracks: Track[] }
 
 export type ReleaseKind = 'album' | 'ep' | 'single'
 

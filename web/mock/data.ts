@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import type * as T from '../src/api/types.ts'
 import { isSung } from '../src/lib/lyrics.ts'
+import { platformOf } from '../src/lib/platforms.ts'
 import { STREAM_MS } from './media.ts'
 
 const now = Date.now()
@@ -80,13 +81,26 @@ export const users: MockUser[] = [
   { id: 'u1000000-0000-4000-8000-000000000009', email: 'oldpatron@mock.test', displayName: 'Otto Oldpatron', isAdmin: false, artistId: null, membership: null, identities: [{ provider: 'email', linkedAt: iso(-120) }, { provider: 'patreon', linkedAt: iso(-110) }], patreonScopes: false, patreonPledges: [{ artistId: artists[1]!.id, amountCents: 300 }], patreonCheckedAt: null },
 ]
 
+/** Links with `platform` worked out from the address, as the server does on every read. */
+export const withPlatforms = (links: { label: string; url: string }[]): T.ProfileLink[] => links.map((l) => ({ label: l.label, url: l.url, platform: platformOf(l.url) }))
+
 export const profiles = new Map<string, T.ArtistProfile>(
   artists.map((a, i) => [
     a.id,
     {
       ...a,
       bio: ['Four friends, two guitars and a drum machine found in a skip.\nRecorded in a boat shed.', 'Songs in two languages, mostly about weather.', 'Slow instrumental music for long drives.'][i]!,
-      links: i === 0 ? [{ label: 'Website', url: 'https://harbour-lights.mock.test' }] : [],
+      // No Twitch or YouTube link yet: the browser test adds them.
+      links: withPlatforms(
+        i === 0
+          ? [
+              { label: 'Buy our records', url: 'https://harbourlights.bandcamp.com/' },
+              { label: 'Instagram', url: 'https://www.instagram.com/harbourlights.mock/' },
+              { label: 'Spotify', url: 'https://open.spotify.com/artist/0mockharbourlights' },
+              { label: 'Website', url: 'https://harbour-lights.mock.test' },
+            ]
+          : [],
+      ),
       termsAcceptedAt: iso(-300),
       stripeConnected: i !== 0,
       payoutsEnabled: i !== 0,
@@ -123,6 +137,7 @@ export const profileOf = (artistId: string): T.ArtistProfile | undefined => {
   if (!p.twitchLinked) p.twitchTier = null
   if (owner) p.patreonLinked = owner.identities.some((i) => i.provider === 'patreon')
   if (!p.patreonLinked) p.patreonMinCents = null
+  p.links = withPlatforms(p.links)
   return p
 }
 

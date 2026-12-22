@@ -171,6 +171,7 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	mux.Handle("GET /api/me/identities", web.RequireUser(m.h(m.listIdentities)))
 	mux.Handle("DELETE /api/me/identities/{provider}", web.RequireUser(m.h(m.deleteIdentity)))
 	mux.Handle("GET /api/me/sessions", web.RequireUser(m.h(m.listSessions)))
+	mux.Handle("GET /api/artist/twitch/channel", web.RequireArtist(m.h(m.getTwitchChannel)))
 	mux.Handle("GET /api/me/twitch/subscriptions", web.RequireUser(m.h(m.getTwitchSubscriptions)))
 	mux.Handle("GET /api/me/patreon/memberships", web.RequireUser(m.h(m.getPatreonMemberships)))
 	mux.Handle("POST /api/me/patreon/memberships/refresh", web.RequireUser(m.h(m.refreshPatreonMemberships)))

@@ -43,6 +43,7 @@ address creates the account.
 | `PATCH /api/artist` | artist | `{name?,bio?,links?,twitchTier?,patreonMinCents?}` → `ArtistProfile`; 409 when `twitchTier` is set with no Twitch account linked, or `patreonMinCents` with no Patreon creator page linked |
 | `GET /api/me/patreon/memberships` | user | → `PatreonMemberships` (as last checked) |
 | `POST /api/me/patreon/memberships/refresh` | user | → `PatreonMemberships`, checked again now (at most once a minute); 409 without Patreon permission |
+| `GET /api/artist/twitch/channel` | artist | → `{login, displayName, url}` of the artist's own Twitch channel, asked of Twitch each time, for adding it to their links; 409 when Twitch is not linked with permission to ask; 502 when Twitch cannot be reached |
 | `GET /api/artist/patreon/tiers` | artist | → `{items: PatreonTier[]}` from the artist's Patreon page; 409 when Patreon is not linked or has no creator page; 502 when Patreon cannot be reached |
 | `GET /api/me/twitch/subscriptions` | user | → `TwitchSubscriptions` (as last checked) |
 | `POST /api/me/twitch/subscriptions/refresh` | user | → `TwitchSubscriptions`, checked again now (at most once a minute; sooner returns the last check); 409 without Twitch permission |
@@ -91,6 +92,16 @@ kept encrypted like Twitch's. An artist whose linked Patreon account has a creat
 access on with `PATCH /api/artist {patreonMinCents}`: 1 lets in any paying patron, a larger
 amount is the lowest pledge in cents (the front end offers the page's tiers, from
 `GET /api/artist/patreon/tiers`, as amounts). `null` turns it off, and so does unlinking Patreon.
+
+Profile links: up to 10, each an `http` or `https` address of at most 500 characters with a label of
+at most 40. The server works out each link's `platform` from its address whenever it is shown (it is
+never stored, and is ignored when sent). A link to a known platform may have an empty label, which
+is saved as the platform's name; a `website` link needs a label.
+
+```ts
+type Platform = 'twitch'|'youtube'|'instagram'|'tiktok'|'bandcamp'|'soundcloud'|'spotify'|'bluesky'|'website'
+type ProfileLink = { label: string; url: string; platform: Platform }
+```
 A release can override it: `patreonMinCents` 0 for members only, or an amount; `null` uses the
 artist's rule. Only active patrons count (`patron_status` `active_patron`, not a free trial), at
 the amount their current payment covers: a declined payment loses access. One call to Patreon
@@ -126,7 +137,7 @@ type Membership = { status: 'incomplete'|'active'|'past_due'|'canceled'; active:
 type Identity = { provider: 'email'|'google'|'discord'|'twitch'|'patreon'; linkedAt: string }
 type Session = { id: string; device: string; createdAt: string; lastUsedAt: string; current: boolean }
 type ArtistProfile = { id: string; slug: string; name: string; bio: string;
-  links: {label: string; url: string}[]; imageUrl: string | null; termsAcceptedAt: string | null;
+  links: ProfileLink[]; imageUrl: string | null; termsAcceptedAt: string | null;
   stripeConnected: boolean; payoutsEnabled: boolean; payoutsPaused: boolean;
   twitchLinked: boolean;          // the account has a Twitch account linked
   twitchTier: 1 | 2 | 3 | null;   // lowest tier that unlocks the music; null: subscriber access off
@@ -164,7 +175,7 @@ type AuditEntry = { id: number; actor: string; actorUserId: string | null; actio
 
 ```ts
 type ArtistCard = { id: string; slug: string; name: string; imageUrl: string | null }
-type ArtistPage = ArtistCard & { bio: string; links: {label: string; url: string}[]; releases: Release[];
+type ArtistPage = ArtistCard & { bio: string; links: ProfileLink[]; releases: Release[];
   tracks: Track[] }  // tracks: live tracks that are in no release
 type Release = { id: string; artist: ArtistCard; title: string; kind: 'album'|'ep'|'single';
   artworkUrl: string | null; releaseDate: string | null; tracks: Track[];

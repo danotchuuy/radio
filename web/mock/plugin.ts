@@ -18,6 +18,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
 import type * as T from '../src/api/types.ts'
 import { isSung, isSynced } from '../src/lib/lyrics.ts'
+import { PLATFORM_NAMES, platformOf } from '../src/lib/platforms.ts'
 import * as db from './data.ts'
 import { artSvg, encryptedSegment, playlist, previewWav, SEGMENT_COUNT, STREAM_MS, trackKey } from './media.ts'
 
@@ -366,12 +367,20 @@ on('PATCH', '/api/artist', (c) => {
     if (min !== null && (typeof min !== 'number' || !Number.isInteger(min) || min < 1)) fail(422, 'invalid', 'patreonMinCents must be a whole number of cents, 1 or more, or null.')
     if (min !== null && (!p.patreonLinked || !db.patreonPages.has(artistId))) fail(409, 'conflict', 'Link a Patreon account with a creator page first.')
   }
+  const links = 'links' in c.body ? linksOf(c.body.links) : undefined
   if (typeof c.body.name === 'string') p.name = card.name = c.body.name
   if (typeof c.body.bio === 'string') p.bio = c.body.bio
-  if (Array.isArray(c.body.links)) p.links = c.body.links as T.ArtistLink[]
+  if (links) p.links = links
   if ('twitchTier' in c.body) p.twitchTier = c.body.twitchTier as T.TwitchTier | null
   if ('patreonMinCents' in c.body) p.patreonMinCents = c.body.patreonMinCents as number | null
   return p
+})
+/** The artist's own Twitch channel, as Twitch would answer for the account linked to theirs. */
+on('GET', '/api/artist/twitch/channel', (c) => {
+  const { user, card } = needArtist(c.req)
+  if (!user.twitchScopes || !user.identities.some((i) => i.provider === 'twitch')) fail(409, 'conflict', 'Link Twitch again to let us read your channel.')
+  const login = card.slug === 'harbour-lights' ? 'harbourlights' : card.slug.replace(/-/g, '_')
+  return { login, displayName: card.name.replace(/\s+/g, ''), url: `https://www.twitch.tv/${login}` } satisfies T.TwitchChannel
 })
 on('GET', '/api/artist/patreon/tiers', (c) => {
   const { artistId } = needArtist(c.req)
@@ -406,7 +415,7 @@ on('GET', '/api/artists/{slug}', (_c, slug) => {
   return {
     ...a,
     bio: p.bio,
-    links: p.links,
+    links: db.withPlatforms(p.links),
     releases: db.releases.filter((r) => r.artist.id === a.id).map((r) => db.releaseWithTracks(r, false)).filter((r) => r.tracks.length),
     tracks: db.tracks.filter((t) => t.artist.id === a.id && !t.releaseId && t.status === 'live'),
   } satisfies T.ArtistPage
@@ -423,6 +432,30 @@ on('GET', '/api/browse/recent', (c) =>
     c.url,
   ),
 )
+/**
+ * Profile links from a request body, checked as the server does: at most 10, http or https, an
+ * address of at most 500 characters and a label of at most 40. A known platform's empty label is
+ * saved as its name; a website needs one. `platform` is ignored and worked out on read.
+ */
+const linksOf = (v: unknown): T.ProfileLink[] => {
+  if (!Array.isArray(v)) fail(422, 'invalid', 'links must be a list.')
+  const items = v as unknown[]
+  if (items.length > 10) fail(422, 'invalid', 'A page can have at most 10 links.')
+  return db.withPlatforms(
+    items.map((raw) => {
+      const l = (raw ?? {}) as Record<string, unknown>
+      const url = String(l.url ?? '').trim()
+      let label = String(l.label ?? '').trim()
+      if (!/^https?:\/\/[^/\s]+/i.test(url) || url.length > 500) fail(422, 'invalid', 'Each link needs an http or https address of at most 500 characters.')
+      if ([...label].length > 40) fail(422, 'invalid', 'Each link label can be at most 40 characters.')
+      const platform = platformOf(url)
+      if (!label && platform === 'website') fail(422, 'invalid', 'A link to a website needs a label.')
+      if (!label) label = PLATFORM_NAMES[platform]
+      return { label, url }
+    }),
+  )
+}
+
 /** A release's `twitchTier` from a request body: undefined when absent, null for the artist's default. */
 const releaseTier = (body: Record<string, unknown>): T.Release['twitchTier'] | undefined => {
   if (!('twitchTier' in body)) return undefined

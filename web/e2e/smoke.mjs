@@ -721,6 +721,89 @@ try {
     await ap.getByRole('button', { name: 'Send counter-notice' }).click()
     await ap.getByText('Counter-notice sent').first().waitFor()
   })
+  await step('artist: platform links: Twitch channel from the button, a YouTube link without a label, a website that needs one, reordered', async () => {
+    await ap.goto('/artist/profile')
+    const rows = ap.locator('.link-row')
+    await rows.first().waitFor()
+    const detected = async () => rows.locator('.link-platform').allInnerTexts()
+    assert((await detected()).join('|') === 'Bandcamp|Instagram|Spotify|Website', `seeded links are ${await detected()}`)
+    const address = (n) => ap.getByRole('textbox', { name: new RegExp(`^Link ${n} address`) })
+    const label = (n) => ap.getByRole('textbox', { name: new RegExp(`^Link ${n} label`) })
+    // The Twitch channel comes from Twitch and only fills the form.
+    await ap.getByRole('button', { name: 'Add my Twitch channel' }).click()
+    await ap.getByText('Your Twitch channel is added. Save your profile to keep it.').waitFor()
+    assert((await address(5).inputValue()) === 'https://www.twitch.tv/harbourlights', `Twitch address is ${await address(5).inputValue()}`)
+    assert((await label(5).getAttribute('placeholder')) === 'Twitch', 'the Twitch label does not suggest the platform name')
+    assert((await ap.getByRole('button', { name: 'Add my Twitch channel' }).count()) === 0, 'the Twitch button stays once the channel is listed')
+    assert((await (await ap.evaluate(async () => (await fetch('/api/artist')).json())).links.length) === 4, 'adding the Twitch channel saved it')
+    // The icon follows the address as it is typed.
+    await ap.getByRole('button', { name: 'Add a link' }).click()
+    await address(6).fill('https://www.youtube.com/@harbourlights')
+    await rows.nth(5).locator('.link-platform svg[data-platform="youtube"]').waitFor()
+    assert((await rows.nth(5).locator('.link-platform').innerText()) === 'YouTube', 'YouTube not detected while typing')
+    await ap.getByRole('button', { name: 'Add a link' }).click()
+    await address(7).fill('https://harbourlights.mock.test/shop')
+    assert((await rows.nth(6).locator('.link-platform').innerText()) === 'Website', 'a shop link is not a website')
+    // A website needs a label: refused before anything is sent.
+    await ap.getByRole('button', { name: 'Save profile' }).click()
+    await ap.getByText('Add a label. Only links to known platforms can go without one.').first().waitFor()
+    await ap.getByText('Check the links marked above.').waitFor()
+    assert((await (await ap.evaluate(async () => (await fetch('/api/artist')).json())).links.length) === 4, 'links were saved with a website missing its label')
+    await label(7).fill('Shop')
+    // Twitch to the top, YouTube above the website; focus follows the moved link.
+    for (let n = 5; n > 1; n--) {
+      await ap.getByRole('button', { name: `Move link ${n} up` }).click()
+      const focused = await ap.evaluate(() => document.activeElement?.getAttribute('aria-label'))
+      assert(focused === (n - 1 > 1 ? `Move link ${n - 1} up` : 'Move link 1 down'), `focus is on "${focused}" after moving link ${n} up`)
+    }
+    await ap.getByRole('button', { name: 'Move link 6 up' }).click()
+    assert((await detected()).join('|') === 'Twitch|Bandcamp|Instagram|Spotify|YouTube|Website|Website', `order is ${await detected()}`)
+    // The server allows 10 links.
+    for (let i = 0; i < 3; i++) await ap.getByRole('button', { name: 'Add a link' }).click()
+    assert(await ap.getByRole('button', { name: 'Add a link' }).isDisabled(), 'an eleventh link can be added')
+    await ap.getByText('You have 10 links, the most a page can have.').waitFor()
+    // From the top, so the sticky bar is not drawn over the middle of the page.
+    await ap.evaluate(() => window.scrollTo(0, 0))
+    await ap.screenshot({ path: join(out, 'artist-links.png'), fullPage: true })
+    // Empty rows are left out when saving.
+    await ap.getByRole('button', { name: 'Save profile' }).click()
+    await ap.getByText('Profile saved').first().waitFor()
+    const saved = (await ap.evaluate(async () => (await fetch('/api/artist')).json())).links
+    const summary = saved.map((l) => `${l.platform}:${l.label}`).join('|')
+    assert(summary === 'twitch:Twitch|bandcamp:Buy our records|instagram:Instagram|spotify:Spotify|youtube:YouTube|website:Website|website:Shop', `saved links are ${summary}`)
+    await rows.nth(6).waitFor()
+    assert((await rows.count()) === 7, `${await rows.count()} rows after saving`)
+    await ap.setViewportSize({ width: 390, height: 800 })
+    const overflow = await ap.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+    assert(overflow <= 1, `profile editor overflows sideways by ${overflow}px on a phone`)
+    // From the top, so the sticky bar is not drawn over the middle of the page.
+    await ap.evaluate(() => window.scrollTo(0, 0))
+    await ap.screenshot({ path: join(out, 'artist-links-mobile.png'), fullPage: true })
+    await ap.setViewportSize({ width: 1280, height: 860 })
+  })
+  await step('artist: the public page shows the links with their icons, in order, opening in a new tab', async () => {
+    await ap.goto('/artists/harbour-lights')
+    const list = ap.getByRole('list', { name: 'Harbour Lights elsewhere' })
+    await list.waitFor()
+    const pills = list.getByRole('link')
+    const names = await pills.evaluateAll((as) => as.map((a) => a.textContent))
+    const want = ['Twitch', 'Buy our records', 'Instagram', 'Spotify', 'YouTube', 'Website', 'Shop']
+    assert(names.join('|') === want.map((n) => `${n} (opens in a new tab)`).join('|'), `public links are ${names}`)
+    const icons = await pills.evaluateAll((as) => as.map((a) => a.querySelector('svg')?.getAttribute('data-platform')))
+    assert(icons.join('|') === 'twitch|bandcamp|instagram|spotify|youtube|website|website', `icons are ${icons}`)
+    for (let i = 0; i < want.length; i++) {
+      const a = pills.nth(i)
+      assert((await a.getAttribute('target')) === '_blank' && (await a.getAttribute('rel')) === 'noopener noreferrer', `link ${i + 1} does not open safely in a new tab`)
+    }
+    await ap.getByRole('link', { name: 'Twitch (opens in a new tab)' }).waitFor()
+    assert((await pills.first().getAttribute('href')) === 'https://www.twitch.tv/harbourlights', 'Twitch link points elsewhere')
+    await ap.locator('header.hero').screenshot({ path: join(out, 'artist-public-links.png') })
+    await ap.setViewportSize({ width: 390, height: 800 })
+    const overflow = await ap.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+    assert(overflow <= 1, `artist page overflows sideways by ${overflow}px on a phone`)
+    await ap.locator('header.hero').screenshot({ path: join(out, 'artist-public-links-mobile.png') })
+    await ap.setViewportSize({ width: 1280, height: 860 })
+  })
   await step('artist: turns on Twitch subscriber access and picks the lowest tier', async () => {
     await ap.goto('/artist/profile')
     await ap.getByRole('heading', { name: 'Twitch subscribers' }).waitFor()
