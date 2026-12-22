@@ -24,6 +24,7 @@ describe('detailsFromTags', () => {
       trackNumber: 4,
       fromTags: true,
       cover: null,
+      isrc: null,
       credits: [
         { role: 'Written by', name: 'A. Writer' },
         { role: 'Written by', name: 'B. Writer' },
@@ -44,6 +45,10 @@ describe('detailsFromTags', () => {
     expect(d.fromTags).toBe(false)
     expect(d.trackNumber).toBeNull()
     expect(d.credits).toEqual([])
+  })
+  it('takes the first well-formed ISRC', () => {
+    expect(detailsFromTags({ title: 'x', isrcs: ['not one', 'us-s1z-99-00001'] }, 'x.mp3').isrc).toBe('USS1Z9900001')
+    expect(detailsFromTags({ title: 'x', isrcs: ['nope'] }, 'x.mp3').isrc).toBeNull()
   })
   it('ignores a zero track number and repeated names', () => {
     const d = detailsFromTags({ title: 'x', trackNumber: 0, composers: ['Ada', 'ada '] }, 'x.mp3')

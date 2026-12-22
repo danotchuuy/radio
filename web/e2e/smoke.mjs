@@ -1586,6 +1586,68 @@ try {
     }, id)
     assert(bad.join() === '422,422,200', `PATCH answered ${bad}`)
   })
+  await step('artist: ISRC per track and UPC per release, checked like the server; the public pages show them', async () => {
+    const id = 'r1000000-0000-4000-8000-000000000002'
+    await ap.goto(`/artist/releases/${id}`)
+    await ap.getByRole('heading', { level: 1, name: 'Harbour Lights EP' }).waitFor()
+    const dialog = ap.getByRole('dialog', { name: 'Edit track' })
+    // Typed with dashes and in lower case; it comes back in the usual form.
+    await ap.getByRole('button', { name: 'Edit Lamp Room' }).click()
+    await dialog.getByLabel('ISRC').fill('gb-xyz-26-00042')
+    await dialog.screenshot({ path: join(out, 'track-isrc-dialog.png') })
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await dialog.waitFor({ state: 'detached' })
+    await ap.locator('.item-card', { hasText: 'Lamp Room' }).getByText(/ISRC GB-XYZ-26-00042/).first().waitFor()
+    const mine = async () => (await ap.evaluate(async () => (await fetch('/api/artist/releases?limit=100')).json())).items.find((r) => r.id === id)
+    assert((await mine()).tracks.find((t) => t.title === 'Lamp Room')?.isrc === 'GBXYZ2600042', 'the ISRC was not stored as 12 characters')
+    // A malformed one is refused in the browser, before anything is sent.
+    await ap.getByRole('button', { name: 'Edit Breakwater' }).click()
+    await dialog.getByLabel('ISRC').fill('GB-XYZ-2A-00042')
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await dialog.getByText(/An ISRC looks like CC-XXX-YY-NNNNN/).first().waitFor()
+    // Another artist's track already has this one: the server's answer shows.
+    await dialog.getByLabel('ISRC').fill('FR-Z03-26-00001')
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await dialog.getByText('Another track on the site already has that ISRC. Each recording has its own.').first().waitFor()
+    await dialog.screenshot({ path: join(out, 'track-isrc-taken.png') })
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    assert(!(await mine()).tracks.find((t) => t.title === 'Breakwater')?.isrc, 'a refused ISRC was stored')
+    // A barcode with a wrong check digit is refused; with spaces and the right one it is saved.
+    const upc = ap.getByLabel('UPC / EAN')
+    await upc.fill('036000291453')
+    await ap.getByRole('button', { name: 'Save details' }).click()
+    await ap.getByText('That number’s check digit is wrong. Look at the number under the barcode again.').first().waitFor()
+    await upc.scrollIntoViewIfNeeded()
+    await ap.screenshot({ path: join(out, 'release-upc-error.png') })
+    await upc.fill('0 36000 29145 2')
+    await ap.getByRole('button', { name: 'Save details' }).click()
+    await ap.getByText('Release saved').first().waitFor()
+    assert((await mine()).upc === '036000291452', 'the UPC was not stored as digits')
+    assert((await upc.inputValue()) === '036000291452', `the field shows "${await upc.inputValue()}"`)
+    // The server checks them too.
+    const statuses = await ap.evaluate(async ([rid, tid]) => {
+      const send = async (path, body) => (await fetch(path, { method: 'PATCH', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'radio' }, body: JSON.stringify(body) })).status
+      return [await send(`/api/artist/releases/${rid}`, { upc: '4006381333932' }), await send(`/api/artist/tracks/${tid}`, { isrc: 'nope' }), await send(`/api/artist/tracks/${tid}`, { isrc: 'frz032600001' })]
+    }, [id, (await mine()).tracks.find((t) => t.title === 'Breakwater').id])
+    assert(statuses.join() === '422,422,409', `PATCH answered ${statuses}`)
+    // On the public release page, small: the barcode under the tracks and the ISRC with the credits.
+    await ap.goto(`/releases/${id}`)
+    await ap.getByText('UPC 036000291452', { exact: true }).waitFor()
+    await ap.locator('.track', { hasText: 'Lamp Room' }).locator('.track-credits').getByText(/ISRC GB-XYZ-26-00042/).first().waitFor()
+    assert(!(await ap.locator('.track', { hasText: 'Breakwater' }).getByText(/ISRC/).count()), 'a track with no ISRC shows one')
+    await ap.screenshot({ path: join(out, 'release-identifiers.png'), fullPage: true })
+    await ap.setViewportSize({ width: 390, height: 800 })
+    await ap.screenshot({ path: join(out, 'release-identifiers-phone.png'), fullPage: true })
+    // And on the track's own page, with its facts.
+    await ap.locator('.track', { hasText: 'Lamp Room' }).getByRole('link', { name: 'Lamp Room' }).click()
+    await ap.getByRole('heading', { level: 1, name: 'Lamp Room' }).waitFor()
+    const facts = ap.locator('.track-facts')
+    await facts.getByText('ISRC', { exact: true }).waitFor()
+    await facts.getByText('GB-XYZ-26-00042', { exact: true }).waitFor()
+    await ap.screenshot({ path: join(out, 'track-isrc-phone.png'), fullPage: true })
+    await ap.setViewportSize({ width: 1280, height: 860 })
+    await ap.screenshot({ path: join(out, 'track-isrc.png') })
+  })
   // A `datetime-local` value in the browser's own time zone, `days` from now at the given time.
   const localInput = (p, days, hm) => p.evaluate(([d, t]) => {
     const at = new Date(Date.now() + d * 86_400_000)

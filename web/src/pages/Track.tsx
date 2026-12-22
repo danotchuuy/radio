@@ -8,6 +8,7 @@ import { useMoney, useSite } from '../app/site'
 import { QueryView, Section, useTitle } from '../app/states'
 import { useQuery } from '../app/useQuery'
 import { formatDuration } from '../lib/format'
+import { formatISRC } from '../lib/identifiers'
 import { isSection, sectionLabel } from '../lib/lyrics'
 import { artistPath, releasePath, trackPath } from '../lib/share'
 import { LyricText, loadLyrics, useHasLyrics } from '../player/Lyrics'
@@ -108,6 +109,12 @@ function TrackView({ track }: { track: Track }) {
                 <dd>{c.name}</dd>
               </div>
             ))}
+            {track.isrc ? (
+              <>
+                <dt>ISRC</dt>
+                <dd className="num">{formatISRC(track.isrc)}</dd>
+              </>
+            ) : null}
           </dl>
           <div className="row">
             <Button

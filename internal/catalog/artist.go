@@ -196,12 +196,20 @@ func (m *Module) updateRelease(w http.ResponseWriter, r *http.Request) error {
 		PatreonMin  opt[int32]  `json:"patreonMinCents"`
 		Genres      *[]string   `json:"genres"`
 		PublishAt   opt[string] `json:"publishAt"`
+		UPC         opt[string] `json:"upc"`
 	}
 	if err := web.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
 	p := store.UpdateReleaseParams{ID: id, ArtistID: me, Kind: in.Kind, SetTwitchTier: in.TwitchTier.Set,
-		SetPatreonMinCents: in.PatreonMin.Set}
+		SetPatreonMinCents: in.PatreonMin.Set, SetUpc: in.UPC.Set}
+	if in.UPC.Set && !in.UPC.Null && strip(in.UPC.Value) != "" {
+		u, err := cleanUPC(in.UPC.Value)
+		if err != nil {
+			return err
+		}
+		p.Upc = &u
+	}
 	if in.Genres != nil {
 		if p.Genres, err = cleanGenres(*in.Genres); err != nil {
 			return err
@@ -468,11 +476,19 @@ func (m *Module) updateTrack(w http.ResponseWriter, r *http.Request) error {
 		ReleaseID opt[uuid.UUID] `json:"releaseId"`
 		Position  *int32         `json:"position"`
 		Credits   *[]Credit      `json:"credits"`
+		ISRC      opt[string]    `json:"isrc"`
 	}
 	if err := web.DecodeJSON(w, r, &in); err != nil {
 		return err
 	}
-	p := store.UpdateTrackParams{ID: id, ArtistID: me, Position: in.Position}
+	p := store.UpdateTrackParams{ID: id, ArtistID: me, Position: in.Position, SetIsrc: in.ISRC.Set}
+	if in.ISRC.Set && !in.ISRC.Null && strip(in.ISRC.Value) != "" {
+		s, err := cleanISRC(in.ISRC.Value)
+		if err != nil {
+			return err
+		}
+		p.Isrc = &s
+	}
 	if in.Title != nil {
 		t, err := cleanTitle(*in.Title)
 		if err != nil {
@@ -505,6 +521,9 @@ func (m *Module) updateTrack(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	n, err := m.q.UpdateTrack(ctx, p)
+	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "tracks_isrc" {
+		return conflict("Another track on the site already has that ISRC. Each recording has its own.")
+	}
 	if err != nil {
 		return err
 	}

@@ -133,7 +133,7 @@ SELECT t.id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.cr
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
        a.suspended_at AS artist_suspended_at,
        r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics,
-       radio_release_out(t.release_id) AS released
+       radio_release_out(t.release_id) AS released, t.isrc
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -158,6 +158,7 @@ type GetTrackRow struct {
 	TrackArtworkKey   *string
 	HasLyrics         bool
 	Released          bool
+	Isrc              *string
 }
 
 func (q *Queries) GetTrack(ctx context.Context, id uuid.UUID) (GetTrackRow, error) {
@@ -181,6 +182,7 @@ func (q *Queries) GetTrack(ctx context.Context, id uuid.UUID) (GetTrackRow, erro
 		&i.TrackArtworkKey,
 		&i.HasLyrics,
 		&i.Released,
+		&i.Isrc,
 	)
 	return i, err
 }
@@ -346,7 +348,7 @@ func (q *Queries) ListArtists(ctx context.Context, arg ListArtistsParams) ([]Lis
 
 const listReleases = `-- name: ListReleases :many
 SELECT r.id, r.artist_id, r.title, r.kind, r.artwork_key, r.release_date, r.created_at, r.twitch_tier, r.patreon_min_cents,
-       r.genres, r.publish_at, COALESCE(r.publish_at, r.created_at)::timestamptz AS out_at, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key
+       r.genres, r.publish_at, r.upc, COALESCE(r.publish_at, r.created_at)::timestamptz AS out_at, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key
 FROM releases r
 JOIN artists a ON a.id = r.artist_id
 WHERE r.deleted_at IS NULL
@@ -390,6 +392,7 @@ type ListReleasesRow struct {
 	PatreonMinCents *int32
 	Genres          []string
 	PublishAt       *time.Time
+	Upc             *string
 	OutAt           time.Time
 	ArtistSlug      string
 	ArtistName      string
@@ -428,6 +431,7 @@ func (q *Queries) ListReleases(ctx context.Context, arg ListReleasesParams) ([]L
 			&i.PatreonMinCents,
 			&i.Genres,
 			&i.PublishAt,
+			&i.Upc,
 			&i.OutAt,
 			&i.ArtistSlug,
 			&i.ArtistName,
@@ -447,7 +451,7 @@ const listTracks = `-- name: ListTracks :many
 SELECT t.id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status,
        t.preview_key, t.created_at,
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
+       r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics, t.isrc
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -486,6 +490,7 @@ type ListTracksRow struct {
 	ArtworkKey      *string
 	TrackArtworkKey *string
 	HasLyrics       bool
+	Isrc            *string
 }
 
 func (q *Queries) ListTracks(ctx context.Context, arg ListTracksParams) ([]ListTracksRow, error) {
@@ -521,6 +526,7 @@ func (q *Queries) ListTracks(ctx context.Context, arg ListTracksParams) ([]ListT
 			&i.ArtworkKey,
 			&i.TrackArtworkKey,
 			&i.HasLyrics,
+			&i.Isrc,
 		); err != nil {
 			return nil, err
 		}
@@ -534,7 +540,7 @@ func (q *Queries) ListTracks(ctx context.Context, arg ListTracksParams) ([]ListT
 
 const listTracksForReleases = `-- name: ListTracksForReleases :many
 SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
-       t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
+       t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics, t.isrc
 FROM tracks t
 WHERE t.release_id = ANY($1::uuid[])
   AND t.deleted_at IS NULL
@@ -558,6 +564,7 @@ type ListTracksForReleasesRow struct {
 	PreviewKey      *string
 	TrackArtworkKey *string
 	HasLyrics       bool
+	Isrc            *string
 }
 
 func (q *Queries) ListTracksForReleases(ctx context.Context, arg ListTracksForReleasesParams) ([]ListTracksForReleasesRow, error) {
@@ -580,6 +587,7 @@ func (q *Queries) ListTracksForReleases(ctx context.Context, arg ListTracksForRe
 			&i.PreviewKey,
 			&i.TrackArtworkKey,
 			&i.HasLyrics,
+			&i.Isrc,
 		); err != nil {
 			return nil, err
 		}
@@ -1057,13 +1065,14 @@ UPDATE releases SET
     patreon_min_cents = CASE WHEN $7::bool
                              THEN $8::integer ELSE patreon_min_cents END,
     genres = COALESCE($9::text[], genres),
+    upc = CASE WHEN $10::bool THEN $11::text ELSE upc END,
     -- Publishing a scheduled release now records now as when it came out, so
     -- it is listed as new; one that is already out keeps its time.
-    publish_at = CASE WHEN NOT $10::bool THEN publish_at
-                      WHEN $11::timestamptz IS NOT NULL THEN $11::timestamptz
+    publish_at = CASE WHEN NOT $12::bool THEN publish_at
+                      WHEN $13::timestamptz IS NOT NULL THEN $13::timestamptz
                       WHEN publish_at > now() THEN now()
                       ELSE publish_at END
-WHERE id = $12 AND artist_id = $13 AND deleted_at IS NULL
+WHERE id = $14 AND artist_id = $15 AND deleted_at IS NULL
 `
 
 type UpdateReleaseParams struct {
@@ -1076,6 +1085,8 @@ type UpdateReleaseParams struct {
 	SetPatreonMinCents bool
 	PatreonMinCents    *int32
 	Genres             []string
+	SetUpc             bool
+	Upc                *string
 	SetPublishAt       bool
 	PublishAt          *time.Time
 	ID                 uuid.UUID
@@ -1093,6 +1104,8 @@ func (q *Queries) UpdateRelease(ctx context.Context, arg UpdateReleaseParams) (i
 		arg.SetPatreonMinCents,
 		arg.PatreonMinCents,
 		arg.Genres,
+		arg.SetUpc,
+		arg.Upc,
 		arg.SetPublishAt,
 		arg.PublishAt,
 		arg.ID,
@@ -1110,8 +1123,9 @@ UPDATE tracks SET
     position = COALESCE($2::int, position),
     credits = COALESCE($3::jsonb, credits),
     release_id = CASE WHEN $4::bool
-                      THEN $5::uuid ELSE release_id END
-WHERE id = $6 AND artist_id = $7 AND deleted_at IS NULL
+                      THEN $5::uuid ELSE release_id END,
+    isrc = CASE WHEN $6::bool THEN $7::text ELSE isrc END
+WHERE id = $8 AND artist_id = $9 AND deleted_at IS NULL
 `
 
 type UpdateTrackParams struct {
@@ -1120,6 +1134,8 @@ type UpdateTrackParams struct {
 	Credits    []byte
 	SetRelease bool
 	ReleaseID  *uuid.UUID
+	SetIsrc    bool
+	Isrc       *string
 	ID         uuid.UUID
 	ArtistID   uuid.UUID
 }
@@ -1131,6 +1147,8 @@ func (q *Queries) UpdateTrack(ctx context.Context, arg UpdateTrackParams) (int64
 		arg.Credits,
 		arg.SetRelease,
 		arg.ReleaseID,
+		arg.SetIsrc,
+		arg.Isrc,
 		arg.ID,
 		arg.ArtistID,
 	)

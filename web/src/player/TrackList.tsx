@@ -6,6 +6,7 @@ import { useSession } from '../app/session'
 import { useTwitchSubscriptions } from '../app/twitch'
 import type { Track } from '../api/types'
 import { formatDuration } from '../lib/format'
+import { formatISRC } from '../lib/identifiers'
 import { trackPath } from '../lib/share'
 import { usePlayer, usePlayerState } from './PlayerContext'
 import { TrackActions } from './TrackActions'
@@ -31,9 +32,9 @@ export function useFullAccess(): (t: Track) => boolean {
 /**
  * Tracks with play buttons. Playing one queues the whole list from that point. Each title links to
  * the track's page and each row can be shared; signed-in people also get a heart and "Add to playlist". `numbered` counts rows instead of showing
- * each track's place on its release.
+ * each track's place on its release. `showIsrc` adds each track's ISRC, when it has one, after its credits.
  */
-export function TrackList({ tracks, showArtist, numbered }: { tracks: Track[]; showArtist?: boolean; numbered?: boolean }) {
+export function TrackList({ tracks, showArtist, numbered, showIsrc }: { tracks: Track[]; showArtist?: boolean; numbered?: boolean; showIsrc?: boolean }) {
   const player = usePlayer()
   const currentId = usePlayerState((s) => s.current?.id ?? null)
   const active = usePlayerState((s) => s.status === 'playing' || s.status === 'loading')
@@ -45,6 +46,8 @@ export function TrackList({ tracks, showArtist, numbered }: { tracks: Track[]; s
         const isCurrent = t.id === currentId
         const playing = isCurrent && active
         const verb = playing ? 'Pause' : full(t) ? 'Play' : 'Play preview of'
+        const credits = t.credits.map((c) => `${c.role}: ${c.name}`).join(' · ')
+        const isrc = showIsrc && t.isrc ? `ISRC ${formatISRC(t.isrc)}` : ''
         return (
           <li key={t.id} className={isCurrent ? 'track is-current' : 'track'}>
             <button
@@ -59,7 +62,14 @@ export function TrackList({ tracks, showArtist, numbered }: { tracks: Track[]; s
             <span className="track-title">
               <Link className="track-link" to={trackPath(t.id)}>{t.title}</Link>
               {showArtist ? <span className="muted"> · {t.artist.name}</span> : null}
-              {t.credits.length ? <span className="track-credits muted">{t.credits.map((c) => `${c.role}: ${c.name}`).join(' · ')}</span> : null}
+              {credits || isrc ? (
+                <span className="track-credits muted">
+                  {credits}
+                  {credits && isrc ? ' · ' : null}
+                  {/* A code broken at its dashes is hard to copy. */}
+                  {isrc ? <span style={{ whiteSpace: 'nowrap' }}>{isrc}</span> : null}
+                </span>
+              ) : null}
             </span>
             <span className="track-time">{formatDuration(t.durationMs)}</span>
             <TrackActions track={t} />

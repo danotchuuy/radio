@@ -23,7 +23,7 @@ WHERE slug = sqlc.arg(slug);
 
 -- name: ListReleases :many
 SELECT r.id, r.artist_id, r.title, r.kind, r.artwork_key, r.release_date, r.created_at, r.twitch_tier, r.patreon_min_cents,
-       r.genres, r.publish_at, COALESCE(r.publish_at, r.created_at)::timestamptz AS out_at, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key
+       r.genres, r.publish_at, r.upc, COALESCE(r.publish_at, r.created_at)::timestamptz AS out_at, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key
 FROM releases r
 JOIN artists a ON a.id = r.artist_id
 WHERE r.deleted_at IS NULL
@@ -43,7 +43,7 @@ LIMIT sqlc.arg(max_rows);
 
 -- name: ListTracksForReleases :many
 SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
-       t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
+       t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics, t.isrc
 FROM tracks t
 WHERE t.release_id = ANY(sqlc.arg(release_ids)::uuid[])
   AND t.deleted_at IS NULL
@@ -56,7 +56,7 @@ SELECT t.id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.cr
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
        a.suspended_at AS artist_suspended_at,
        r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics,
-       radio_release_out(t.release_id) AS released
+       radio_release_out(t.release_id) AS released, t.isrc
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -66,7 +66,7 @@ WHERE t.id = sqlc.arg(id) AND t.deleted_at IS NULL;
 SELECT t.id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status,
        t.preview_key, t.created_at,
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
+       r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics, t.isrc
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -95,6 +95,7 @@ UPDATE releases SET
     patreon_min_cents = CASE WHEN sqlc.arg(set_patreon_min_cents)::bool
                              THEN sqlc.narg(patreon_min_cents)::integer ELSE patreon_min_cents END,
     genres = COALESCE(sqlc.narg(genres)::text[], genres),
+    upc = CASE WHEN sqlc.arg(set_upc)::bool THEN sqlc.narg(upc)::text ELSE upc END,
     -- Publishing a scheduled release now records now as when it came out, so
     -- it is listed as new; one that is already out keeps its time.
     publish_at = CASE WHEN NOT sqlc.arg(set_publish_at)::bool THEN publish_at
@@ -152,7 +153,8 @@ UPDATE tracks SET
     position = COALESCE(sqlc.narg(position)::int, position),
     credits = COALESCE(sqlc.narg(credits)::jsonb, credits),
     release_id = CASE WHEN sqlc.arg(set_release)::bool
-                      THEN sqlc.narg(release_id)::uuid ELSE release_id END
+                      THEN sqlc.narg(release_id)::uuid ELSE release_id END,
+    isrc = CASE WHEN sqlc.arg(set_isrc)::bool THEN sqlc.narg(isrc)::text ELSE isrc END
 WHERE id = sqlc.arg(id) AND artist_id = sqlc.arg(artist_id) AND deleted_at IS NULL;
 
 -- name: LockOwnTrack :one

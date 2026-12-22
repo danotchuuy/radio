@@ -253,6 +253,9 @@ mkRelease(artists[2]!, 5, 'Mile Markers', 'album', '2026-06-09', ['Mile 1', 'Mil
 tracks.push(mkTrack(artists[0]!, null, 'Shed Session (live)', 1))
 // Held by the duplicate check (see `uploadMatches`). Added last so the other tracks keep their ids.
 tracks.push(mkTrack(artists[0]!, 'r1000000-0000-4000-8000-000000000002', 'Tidewater', 4, 'held'), mkTrack(artists[2]!, 'r1000000-0000-4000-8000-000000000005', 'Chorus, Borrowed', 5, 'held'))
+// Standard identifiers on another artist's work, so Harbour Lights can try a taken ISRC.
+tracks.find((t) => t.title === 'Pluie Fine')!.isrc = 'FRZ032600001'
+releases.find((r) => r.title === 'Pluie Fine')!.upc = '4006381333931'
 
 export const releaseWithTracks = ({ createdAt: _, ...r }: MockRelease, all: boolean): T.Release => ({
   ...r,

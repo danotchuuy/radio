@@ -74,6 +74,8 @@ type Release struct {
 	// When a scheduled release goes public; nil when it is out or not
 	// scheduled. Only its artist sees a release before then.
 	PublishAt *time.Time `json:"publishAt"`
+	// The release's UPC or EAN barcode number, 12 or 13 digits.
+	UPC *string `json:"upc,omitempty"`
 }
 
 // Upcoming is a scheduled release as the public sees it on the artist's
@@ -107,6 +109,8 @@ type Track struct {
 	OwnArtwork bool `json:"ownArtwork"`
 	// Whether GET /api/tracks/{id}/lyrics has lyrics for it.
 	HasLyrics bool `json:"hasLyrics"`
+	// The recording's ISRC, 12 characters without dashes.
+	ISRC *string `json:"isrc,omitempty"`
 }
 
 // List is the envelope of every list route.
@@ -156,6 +160,7 @@ type TrackFields struct {
 	ArtworkKey      *string // the release's artwork
 	TrackArtworkKey *string // the track's own, which takes precedence
 	HasLyrics       bool
+	ISRC            *string
 }
 
 func (u URLs) Track(f TrackFields, artist ArtistCard) Track {
@@ -171,6 +176,7 @@ func (u URLs) Track(f TrackFields, artist ArtistCard) Track {
 		PreviewURL: u.Preview(f.ID, f.Status, f.PreviewKey),
 		ArtworkURL: u.Art(f.ArtworkKey),
 		HasLyrics:  f.HasLyrics,
+		ISRC:       f.ISRC,
 	}
 	if f.TrackArtworkKey != nil {
 		t.ArtworkURL, t.OwnArtwork = u.Art(f.TrackArtworkKey), true

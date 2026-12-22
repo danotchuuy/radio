@@ -2,12 +2,13 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router'
 import { api } from '../../api/client'
 import type { Credit, Track } from '../../api/types'
-import { ActionError, ErrorView, Loading } from '../../app/states'
+import { ActionError, errorMessage, ErrorView, Loading } from '../../app/states'
 import { useAction, useQuery } from '../../app/useQuery'
 import { readFileDetails } from '../../lib/audioTags'
 import { formatDuration } from '../../lib/format'
 import { readAudioDuration } from '../../lib/audioDuration'
 import { checkAudioFile, formatBytes, minutesText } from '../../lib/limits'
+import { cleanISRC, formatISRC, isBlank, ISRC_PROBLEM } from '../../lib/identifiers'
 import { Button, Checkbox, ConfirmDialog, Dialog, EmptyState, Notice, Progress, Select, TextArea, TextField, useToast } from '../../ui'
 import { putFile } from '../../api/upload'
 import { AUDIO_ACCEPT, contentTypeOf, IMAGE_ACCEPT, TrackStatusBadge, useTrackPolling, useUpload } from './common'
@@ -67,7 +68,8 @@ function TrackDialog(props: {
   const { track } = props
   const [title, setTitle] = useState(track?.title ?? '')
   const [credits, setCredits] = useState(creditsText(track?.credits ?? []))
-  const [missing, setMissing] = useState(false)
+  const [isrc, setIsrc] = useState(formatISRC(track?.isrc ?? ''))
+  const [tried, setTried] = useState(false)
   const [file, setFile] = useState<File | null>(null)
   const [reading, setReading] = useState(false)
   const [filled, setFilled] = useState<string | null>(null)
@@ -107,19 +109,33 @@ function TrackDialog(props: {
     setReading(false)
     setTitle(d.title)
     setCredits(creditsText(d.credits))
+    setIsrc(d.isrc ? formatISRC(d.isrc) : '')
     setTaggedNumber(d.trackNumber)
     setCover(d.cover)
     setCoverUse(d.cover ? coverChoices(props.artwork)[0]!.value : 'none')
     setFilled(d.fromTags ? 'Filled in from the file’s tags. Check the details before adding.' : 'This file has no title tag, so the title comes from its name.')
   }
 
+  // Checked here the way the server does; the server still has the last word, and alone knows about duplicates.
+  const isrcCheck = isBlank(isrc) ? null : cleanISRC(isrc)
+  const isrcError = tried && isrcCheck && !isrcCheck.ok ? ISRC_PROBLEM : null
   const save = useAction(async () => {
     const body = { title: title.trim(), credits: parseCredits(credits) }
+    const newIsrc = isrcCheck?.ok ? isrcCheck.value : null
     if (track) {
-      props.onSaved(await api.updateTrack(track.id, body))
+      // Sent only when it changed, so other edits never trip over it.
+      props.onSaved(await api.updateTrack(track.id, newIsrc === (track.isrc ?? null) ? body : { ...body, isrc: newIsrc }))
     } else {
       const free = taggedNumber !== null && props.releaseId !== undefined && !(props.usedPositions ?? []).includes(taggedNumber)
       let saved = await api.createTrack({ ...body, releaseId: props.releaseId, position: free ? taggedNumber : props.nextPosition })
+      if (newIsrc) {
+        // Creating a track takes no ISRC, so it is set straight after. The track is created either way.
+        try {
+          saved = await api.updateTrack(saved.id, { isrc: newIsrc })
+        } catch (e) {
+          toast(`“${saved.title}” was added without its ISRC. ${errorMessage(e)}`, { tone: 'error' })
+        }
+      }
       if (cover && coverUse !== 'none') {
         // The track is already created: a problem with the picture must not lose it.
         try {
@@ -148,7 +164,8 @@ function TrackDialog(props: {
         noValidate
         onSubmit={(e: FormEvent) => {
           e.preventDefault()
-          if (!title.trim()) return setMissing(true)
+          setTried(true)
+          if (!title.trim() || (isrcCheck && !isrcCheck.ok)) return
           void save.run()
         }}
       >
@@ -172,8 +189,9 @@ function TrackDialog(props: {
             ) : null}
           </div>
         )}
-        <TextField label="Title" value={title} onChange={setTitle} required autoFocus={!!track} error={missing && !title.trim() ? 'Enter a title.' : null} />
+        <TextField label="Title" value={title} onChange={setTitle} required autoFocus={!!track} error={tried && !title.trim() ? 'Enter a title.' : null} />
         <TextArea label="Credits" value={credits} onChange={setCredits} rows={3} optional description="One per line as role: name. For example “Written by: A. Writer”." placeholder="Written by: " />
+        <TextField label="ISRC" value={isrc} onChange={setIsrc} optional placeholder="CC-XXX-YY-NNNNN" description="The recording’s code, from your distributor or national ISRC agency." error={isrcError} />
         <ActionError error={save.error} />
         <div className="row end">
           <Button label="Cancel" onClick={props.onClose} />
@@ -352,7 +370,13 @@ function TrackRow({ track, onChange, onRemoved, initialFile }: { track: Track; o
           <Button label={`Delete ${track.title}`} size="sm" variant="ghost" loading={remove.pending} onClick={() => setDeleting(true)} />
         </div>
       </div>
-      {track.credits.length ? <span className="muted" style={{ fontSize: 14 }}>{track.credits.map((c) => `${c.role}: ${c.name}`).join(' · ')}</span> : null}
+      {track.credits.length || track.isrc ? (
+        <span className="muted" style={{ fontSize: 14 }}>
+          {track.credits.map((c) => `${c.role}: ${c.name}`).join(' · ')}
+          {track.credits.length && track.isrc ? ' · ' : null}
+          {track.isrc ? <span style={{ whiteSpace: 'nowrap' }}>ISRC {formatISRC(track.isrc)}</span> : null}
+        </span>
+      ) : null}
       {track.status !== 'taken_down' ? <TrackArtwork track={track} onChange={onChange} /> : null}
 
       {track.status === 'processing' ? (
