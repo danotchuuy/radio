@@ -36,6 +36,7 @@ type Module struct {
 	// Answers whether a listener's Twitch subscription unlocks an artist's
 	// music; nil turns subscriber access off.
 	subscribers SubscriberChecker
+	grants      AccessChecker
 }
 
 var _ app.Module = (*Module)(nil)
@@ -48,6 +49,15 @@ type SubscriberChecker interface {
 	TwitchTier(ctx context.Context, userID, artistID uuid.UUID, broadcasterID string) (int, error)
 	PatronCents(ctx context.Context, userID, artistID uuid.UUID, campaignID string) (int, error)
 }
+
+// AccessChecker says whether an artist has granted a listener access (see
+// internal/access).
+type AccessChecker interface {
+	HasAccess(ctx context.Context, userID, artistID uuid.UUID) (bool, error)
+}
+
+// SetAccessChecker turns on artists' access grants and codes. Call before serving.
+func (m *Module) SetAccessChecker(c AccessChecker) { m.grants = c }
 
 // SetSubscriberChecker turns on Twitch subscriber access. Call before serving.
 func (m *Module) SetSubscriberChecker(c SubscriberChecker) { m.subscribers = c }

@@ -335,3 +335,20 @@ button.lyrics-section-label:focus-visible { outline: 2px solid var(--color-accen
 .lyrics-check:hover { filter: brightness(0.95); }
 .lyrics-check:focus-visible { outline: 2px solid var(--color-accent); }
 .lyrics-autosync { padding: 10px 12px; border: 1px dashed var(--color-border); border-radius: var(--radius-inner); }
+
+/* Access codes and grants */
+.access-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 15px; font-weight: 600; letter-spacing: 0.06em; padding: 2px 8px; border-radius: var(--radius-inner); background: var(--color-background-muted); white-space: nowrap; }
+.access-code-big { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 16px; border-radius: var(--radius-element); border: 1px dashed var(--color-border-emphasized); }
+.access-code-big .access-code { font-size: 24px; padding: 4px 10px; }
+.access-message { margin: 0; padding: 10px 12px; border-radius: var(--radius-inner); background: var(--color-background-muted); overflow-wrap: anywhere; user-select: all; }
+.access-item { gap: 8px; }
+.access-meta { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 0; font-size: 14px; }
+.access-meta > span:not(:last-child)::after { content: '·'; padding: 0 6px; }
+.access-grants { gap: 0; }
+.access-grant { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--color-border); }
+.access-grant:first-child { border-top: 1px solid var(--color-border); }
+.access-grant-who { display: grid; gap: 2px; min-width: 0; }
+.access-grant-name { overflow-wrap: anywhere; font-weight: 500; }
+.section-subtitle { margin: 0; font-size: 16px; font-weight: 600; }
+.redeem-form { display: grid; gap: 16px; max-width: 420px; }
+.redeem-input input { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: 0.06em; text-transform: uppercase; }

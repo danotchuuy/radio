@@ -63,6 +63,8 @@ const remember = (key: string, value: string): void => {
 export type PlayerDeps = {
   api: Pick<Api, 'play' | 'heartbeat' | 'endSession'>
   getUser: () => User | null
+  /** Whether the listener holds an artist's access grant or redeemed code, as last loaded. */
+  hasGrant?: (artistId: string) => boolean
   createAudio?: () => HTMLAudioElement
   attach?: typeof attachHls
   /** For shuffling; tests pass a repeatable one. */
@@ -224,7 +226,9 @@ export class PlayerController {
     const twitch = !!user?.twitch?.canCheckSubscriptions
     // Likewise a patron who pledges enough on Patreon.
     const patreon = !!user?.patreon?.canCheckMemberships
-    if (user?.membership?.active || ownMusic || twitch || patreon) {
+    // Or a listener the artist gave access to, by address or with a code.
+    const granted = !!user && !!this.deps.hasGrant?.(track.artist.id)
+    if (user?.membership?.active || ownMusic || twitch || patreon || granted) {
       try {
         const grant = await this.deps.api.play(track.id, { device: 'web' })
         if (gen !== this.generation) {

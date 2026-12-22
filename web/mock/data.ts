@@ -298,6 +298,7 @@ export const dashboard = (m: string, artistId: string): T.ArtistDashboard => {
     seconds: 262_800,
     subscriberPlays: 37,
     patronPlays: 22,
+    invitedPlays: 14,
     earnedCents: closed ? 14_230 : 9870,
     heldCents: 640,
     balanceCents: closed ? 0 : 9870,
@@ -382,4 +383,20 @@ export const LIMITS = { favorites: 5000, playlists: 200, items: 1000 }
     { id: 'p1000000-0000-4000-8000-000000000001', userId: member, name: 'Rainy day', items: ['Pluie Fine', 'Night Ferry', 'Borrowed Chorus', 'Mile 212', 'Lamp Room', 'Umbrella Song'].map(item), createdAt: iso(-20), updatedAt: iso(-2) },
     { id: 'p1000000-0000-4000-8000-000000000002', userId: member, name: 'Long drive', items: ['Mile 1', 'Last Exit'].map(item), createdAt: iso(-12), updatedAt: iso(-5) },
   )
+}
+
+/** Access codes an artist shares. `code` is stored without the dash, as the server keeps it. */
+export type MockAccessCode = { id: string; artistId: string; code: string; label: string; maxUses: number; uses: number; accessDays: number; expiresAt: string; revokedAt: string | null; createdAt: string }
+/** Access an artist gave: to an address (`email`), or to the account that redeemed a code (`userId`, `codeId`). */
+export type MockAccessGrant = { id: string; artistId: string; email: string | null; userId: string | null; codeId: string | null; note: string; expiresAt: string; revokedAt: string | null; createdAt: string }
+export const accessCodes: MockAccessCode[] = []
+export const accessGrants: MockAccessGrant[] = []
+/** Wrong codes tried, by user id: the times, for the hourly limit. */
+export const accessAttempts = new Map<string, number[]>()
+{
+  // Harbour Lights made a code last autumn and revoked it, and gave one address access by hand.
+  const hl = artists[0]!.id
+  const old = { id: randomUUID(), artistId: hl, code: 'KQ7RWX3MPT', label: 'Kick subscribers, autumn', maxUses: 25, uses: 9, accessDays: 30, expiresAt: iso(-40), revokedAt: iso(-60), createdAt: iso(-90) }
+  accessCodes.push(old)
+  accessGrants.push({ id: randomUUID(), artistId: hl, email: 'crew-chief@mock.test', userId: null, codeId: null, note: 'YouTube member since 2024', expiresAt: iso(120), revokedAt: null, createdAt: iso(-12) })
 }

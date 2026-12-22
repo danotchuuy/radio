@@ -413,8 +413,8 @@ func (q *Queries) InsertAutosync(ctx context.Context, arg InsertAutosyncParams) 
 }
 
 const insertPlaySession = `-- name: InsertPlaySession :one
-INSERT INTO play_sessions (user_id, track_id, artist_id, started_at, last_heartbeat_at, device, ip_hash, via_twitch, via_patreon)
-VALUES ($1, $2, $3, $8::timestamptz, $8::timestamptz, $4, $5, $6, $7)
+INSERT INTO play_sessions (user_id, track_id, artist_id, started_at, last_heartbeat_at, device, ip_hash, via_twitch, via_patreon, via_grant)
+VALUES ($1, $2, $3, $9::timestamptz, $9::timestamptz, $4, $5, $6, $7, $8)
 RETURNING id
 `
 
@@ -426,6 +426,7 @@ type InsertPlaySessionParams struct {
 	IpHash     []byte
 	ViaTwitch  bool
 	ViaPatreon bool
+	ViaGrant   bool
 	Now        time.Time
 }
 
@@ -438,6 +439,7 @@ func (q *Queries) InsertPlaySession(ctx context.Context, arg InsertPlaySessionPa
 		arg.IpHash,
 		arg.ViaTwitch,
 		arg.ViaPatreon,
+		arg.ViaGrant,
 		arg.Now,
 	)
 	var id uuid.UUID
@@ -554,7 +556,7 @@ func (q *Queries) LockMemberListening(ctx context.Context, userID uuid.UUID) err
 
 const lockPlaySession = `-- name: LockPlaySession :one
 SELECT p.id, p.user_id, p.track_id, p.started_at, p.last_heartbeat_at, p.ended_at, p.seconds_listened,
-       p.credited_seconds, t.duration_ms, p.via_twitch, p.via_patreon,
+       p.credited_seconds, t.duration_ms, p.via_twitch, p.via_patreon, p.via_grant,
        (t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL
         AND (radio_release_out(t.release_id) OR a.user_id = p.user_id))::boolean AS playable,
        -- An artist listening to their own music: allowed without a membership, never credited.
@@ -578,6 +580,7 @@ type LockPlaySessionRow struct {
 	DurationMs      int32
 	ViaTwitch       bool
 	ViaPatreon      bool
+	ViaGrant        bool
 	Playable        bool
 	OwnMusic        bool
 }
@@ -597,6 +600,7 @@ func (q *Queries) LockPlaySession(ctx context.Context, id uuid.UUID) (LockPlaySe
 		&i.DurationMs,
 		&i.ViaTwitch,
 		&i.ViaPatreon,
+		&i.ViaGrant,
 		&i.Playable,
 		&i.OwnMusic,
 	)

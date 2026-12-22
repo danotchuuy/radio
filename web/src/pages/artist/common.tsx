@@ -14,6 +14,7 @@ export function ArtistNav() {
       <NavLink to="/artist/releases" className="nav-link">Music</NavLink>
       <NavLink to="/artist/profile" className="nav-link">Profile</NavLink>
       <NavLink to="/artist/payouts" className="nav-link">Payouts</NavLink>
+      <NavLink to="/artist/access" className="nav-link">Access</NavLink>
       <NavLink to="/artist/takedowns" className="nav-link">Takedowns</NavLink>
     </nav>
   )

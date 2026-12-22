@@ -47,7 +47,7 @@ const seeded = (seed: number) => () => {
 const tracks = (n: number) => Array.from({ length: n }, (_, i) => track(i + 1))
 const sorted = (xs: number[]) => [...xs].sort((a, b) => a - b)
 
-function setup(user: User | null, playResults: (PlayGrant | Error)[] = [], random = seeded(7)) {
+function setup(user: User | null, playResults: (PlayGrant | Error)[] = [], random = seeded(7), hasGrant?: (artistId: string) => boolean) {
   let n = 0
   const audio = new FakeAudio()
   const callbacks: HlsCallbacks[] = []
@@ -70,7 +70,7 @@ function setup(user: User | null, playResults: (PlayGrant | Error)[] = [], rando
     handles.push(handle)
     return handle
   })
-  const player = new PlayerController({ api, getUser: () => user, createAudio: () => audio as unknown as HTMLAudioElement, attach, random } as unknown as PlayerDeps)
+  const player = new PlayerController({ api, getUser: () => user, hasGrant, createAudio: () => audio as unknown as HTMLAudioElement, attach, random } as unknown as PlayerDeps)
   return { player, api, attach, audio, callbacks, tokens, handles }
 }
 
@@ -256,6 +256,28 @@ describe('PlayerController', () => {
     await player.playQueue([track(1)], 0)
     expect(api.play).not.toHaveBeenCalled()
     expect(player.getState()).toMatchObject({ mode: 'preview', notice: { kind: 'join' } })
+  })
+
+  it('asks for a grant for a non-member the artist gave access to, and plays in full', async () => {
+    const { player, api, attach } = setup(visitor, [], seeded(7), (id) => id === 'a1')
+    await player.playQueue([track(1)], 0)
+    expect(api.play).toHaveBeenCalledWith('t1', { device: 'web' })
+    expect(attach).toHaveBeenCalledTimes(1)
+    expect(player.getState()).toMatchObject({ status: 'playing', mode: 'full', notice: null })
+  })
+
+  it('gives the preview when access from the artist has ended (402)', async () => {
+    const { player, audio } = setup(visitor, [new ApiError(402, 'membership_required', 'revoked')], seeded(7), () => true)
+    await player.playQueue([track(1)], 0)
+    expect(audio.src).toBe('https://media.test/previews/t1.mp3')
+    expect(player.getState()).toMatchObject({ mode: 'preview', notice: { kind: 'join' } })
+  })
+
+  it('does not ask for a grant for another artist than the one who gave access', async () => {
+    const { player, api } = setup(visitor, [], seeded(7), (id) => id === 'someone-else')
+    await player.playQueue([track(1)], 0)
+    expect(api.play).not.toHaveBeenCalled()
+    expect(player.getState()).toMatchObject({ mode: 'preview' })
   })
 
   it('falls back to the preview when the server says 402', async () => {

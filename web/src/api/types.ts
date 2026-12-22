@@ -259,6 +259,8 @@ export type ArtistDashboard = {
   subscriberPlays: number
   /** The same for patrons let in by Patreon. */
   patronPlays: number
+  /** The same for listeners let in by the artist's access grants and codes. */
+  invitedPlays: number
   earnedCents: number
   heldCents: number
   balanceCents: number
@@ -310,6 +312,38 @@ export type Takedown = {
   actionNote: string
   counterNotice: string | null
 }
+
+/** A code an artist shares; redeeming it gives `accessDays` of access to their music. */
+export type AccessCode = {
+  id: string
+  /** "ABCDE-FGHJK": 10 characters, never 0 O 1 I L. */
+  code: string
+  label: string
+  maxUses: number
+  uses: number
+  /** How long access lasts from redeeming, 1–365. */
+  accessDays: number
+  /** The last moment it can be redeemed. */
+  expiresAt: string
+  revokedAt: string | null
+  createdAt: string
+  state: 'open' | 'used_up' | 'expired' | 'revoked'
+}
+
+/** Access an artist gave: to an address, or to whoever redeemed a code (whose address is not shown). */
+export type AccessGrant = {
+  id: string
+  email: string | null
+  code: string | null
+  codeLabel: string | null
+  note: string
+  expiresAt: string
+  revokedAt: string | null
+  createdAt: string
+}
+
+/** An artist the listener can hear in full through a grant or a code. */
+export type MyAccess = { artist: ArtistCard; expiresAt: string }
 
 export type List<T> = { items: T[]; next: string }
 

@@ -151,6 +151,7 @@ type artistDashboard struct {
 	SubscriberPlays int64 `json:"subscriberPlays"`
 	// The same for patrons let in by Patreon.
 	PatronPlays  int64            `json:"patronPlays"`
+	InvitedPlays int64            `json:"invitedPlays"`
 	EarnedCents  int64            `json:"earnedCents"`
 	HeldCents    int64            `json:"heldCents"`
 	BalanceCents int64            `json:"balanceCents"`
@@ -184,6 +185,9 @@ func (m *Module) handleArtistDashboard(w http.ResponseWriter, r *http.Request) e
 	}
 	out.Plays, out.Listeners, out.Seconds = stats.Plays, stats.Listeners, stats.Seconds
 	if out.SubscriberPlays, err = q.ArtistMonthSubscriberPlays(ctx, store.ArtistMonthSubscriberPlaysParams{ArtistID: artist, MonthStart: month, MonthEnd: end}); err != nil {
+		return m.internal(r, err)
+	}
+	if out.InvitedPlays, err = q.ArtistMonthInvitedPlays(ctx, store.ArtistMonthInvitedPlaysParams{ArtistID: artist, MonthStart: month, MonthEnd: end}); err != nil {
 		return m.internal(r, err)
 	}
 	if out.PatronPlays, err = q.ArtistMonthPatronPlays(ctx, store.ArtistMonthPatronPlaysParams{ArtistID: artist, MonthStart: month, MonthEnd: end}); err != nil {

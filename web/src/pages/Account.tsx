@@ -2,13 +2,14 @@ import { useState, type FormEvent } from 'react'
 import { useLocation } from 'react-router'
 import { api, isApiError, oauthStartUrl } from '../api/client'
 import type { Identity, LinkedProvider, OAuthProvider, Session } from '../api/types'
+import { useMyAccess } from '../app/access'
 import { useSession } from '../app/session'
 import { useSite } from '../app/site'
 import { ActionError, Page, QueryView, Section } from '../app/states'
 import { useAction, useQuery } from '../app/useQuery'
 import { formatDate, formatDateTime } from '../lib/format'
 import { usePlayer } from '../player/PlayerContext'
-import { Badge, Button, ConfirmDialog, DataTable, Notice, TextField, useToast } from '../ui'
+import { Badge, Button, ConfirmDialog, DataTable, Link, Notice, TextField, useToast } from '../ui'
 
 const METHOD_NAME: Record<LinkedProvider, string> = { email: 'Email link', google: 'Google', discord: 'Discord', twitch: 'Twitch', patreon: 'Patreon' }
 
@@ -193,6 +194,34 @@ function SignInMethods() {
   )
 }
 
+/** Artists who let the listener hear their music in full, by address or with a code. */
+function ArtistAccess() {
+  const { user } = useSession()
+  const q = useMyAccess(user)
+  return (
+    <Section title="Access from artists" actions={<Button label="Redeem a code" size="sm" href="/redeem" />}>
+      <QueryView query={q}>
+        {({ items }) =>
+          items.length ? (
+            <ul className="list-plain" aria-label="Access from artists">
+              {items.map((a) => (
+                <li key={a.artist.id} className="row between">
+                  <Link to={`/artists/${a.artist.slug}`}>{a.artist.name}</Link>
+                  <span className="muted">Until {formatDate(a.expiresAt)}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="muted" style={{ margin: 0 }}>
+              No artist has given you access. An artist can share a code, or give access to your email address.
+            </p>
+          )
+        }
+      </QueryView>
+    </Section>
+  )
+}
+
 function Sessions() {
   const toast = useToast()
   const q = useQuery('sessions', (signal) => api.sessions(signal))
@@ -265,6 +294,7 @@ export function Account() {
       <DisplayName />
       <ChangeEmail />
       <SignInMethods />
+      <ArtistAccess />
       <Sessions />
       <DeleteAccount />
     </Page>

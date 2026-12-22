@@ -1,5 +1,6 @@
 import { Link } from 'react-router'
 import { PauseIcon, PlayIcon } from '../app/icons'
+import { useMyAccess } from '../app/access'
 import { usePatreonMemberships } from '../app/patreon'
 import { useSession } from '../app/session'
 import { useTwitchSubscriptions } from '../app/twitch'
@@ -20,6 +21,9 @@ export function useFullAccess(): (t: Track) => boolean {
   // Likewise through a Patreon pledge; the amount is checked when playing starts.
   const patreon = usePatreonMemberships(user, { onlyNonMembers: true })
   for (const m of patreon.data?.items ?? []) subscribed.add(m.artist.id)
+  // And through access the artist gave them, by address or with a code.
+  const granted = useMyAccess(user, { onlyNonMembers: true })
+  for (const a of granted.data?.items ?? []) subscribed.add(a.artist.id)
   // Artists hear their own tracks in full without a membership.
   return (t) => member || (!!user?.artistId && t.artist.id === user.artistId) || subscribed.has(t.artist.id)
 }

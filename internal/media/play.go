@@ -87,10 +87,12 @@ func (m *Module) handlePlay(w http.ResponseWriter, r *http.Request) error {
 	if !track.Released && (!id.IsArtist() || track.ArtistID != id.ArtistID) {
 		return web.ErrNotFound // scheduled: only its artist can play it yet
 	}
-	viaTwitch, viaPatreon := false, false
+	viaTwitch, viaPatreon, viaGrant := false, false, false
 	if !id.MemberActive && (!id.IsArtist() || track.ArtistID != id.ArtistID) {
 		// Asked before the transaction: it may wait on Twitch.
 		switch {
+		case m.grantUnlocks(r, id.UserID, track):
+			viaGrant = true
 		case m.twitchUnlocks(r, id.UserID, track):
 			viaTwitch = true
 		case m.patreonUnlocks(r, id.UserID, track):
@@ -127,6 +129,7 @@ func (m *Module) handlePlay(w http.ResponseWriter, r *http.Request) error {
 		IpHash:     m.ipHash(r),
 		ViaTwitch:  viaTwitch,
 		ViaPatreon: viaPatreon,
+		ViaGrant:   viaGrant,
 		Now:        now,
 	})
 	if err != nil {
@@ -145,6 +148,20 @@ func (m *Module) handlePlay(w http.ResponseWriter, r *http.Request) error {
 		HeartbeatSeconds: int(heartbeatInterval / time.Second),
 	})
 	return nil
+}
+
+// grantUnlocks reports whether the artist has given the listener access by
+// address or code. Any failure to find out means no.
+func (m *Module) grantUnlocks(r *http.Request, userID uuid.UUID, track store.GetPlayableTrackRow) bool {
+	if m.grants == nil {
+		return false
+	}
+	ok, err := m.grants.HasAccess(r.Context(), userID, track.ArtistID)
+	if err != nil {
+		m.d.Log.WarnContext(r.Context(), "media: access grant check failed", "err", err)
+		return false
+	}
+	return ok
 }
 
 // twitchUnlocks reports whether the listener's Twitch subscription meets the
@@ -252,7 +269,7 @@ func (m *Module) recordListening(ctx context.Context, who web.Identity, sessionI
 		// Someone else's session: answer as if it does not exist.
 		return res, web.ErrNotFound
 	}
-	if !who.MemberActive && !s.OwnMusic && !s.ViaTwitch && !s.ViaPatreon {
+	if !who.MemberActive && !s.OwnMusic && !s.ViaTwitch && !s.ViaPatreon && !s.ViaGrant {
 		// The membership lapsed while the track played. (A Twitch session
 		// keeps the access it was given until the track ends.)
 		return res, web.ErrMembership
@@ -358,7 +375,7 @@ func accrue(seconds int, started, last, now time.Time, durationMs int) (int, tim
 // limit; and no more than 24 hours per member per UTC day.
 // A session belongs to the UTC day it started on.
 func (m *Module) credited(ctx context.Context, q *store.Queries, s store.LockPlaySessionRow, seconds int) (int, error) {
-	if s.OwnMusic || s.ViaTwitch || s.ViaPatreon || seconds < minCreditSeconds {
+	if s.OwnMusic || s.ViaTwitch || s.ViaPatreon || s.ViaGrant || seconds < minCreditSeconds {
 		return 0, nil
 	}
 	dayStart := s.StartedAt.UTC().Truncate(24 * time.Hour)

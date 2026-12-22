@@ -21,6 +21,7 @@ templates, emails or legal text.
 | `internal/billing` | Stripe Billing, webhooks, Connect onboarding, transfers |
 | `internal/payouts` | Allocation engine, monthly run, holds, earnings reports |
 | `internal/library` | Members' favorite tracks and private playlists |
+| `internal/access` | Artists' access grants and invite codes for listeners outside memberships |
 | `edge/` | Cloudflare Worker (TypeScript) that checks tokens in front of R2 |
 | `web/` | React + TypeScript + Vite front end, embedded in the binary |
 | `deploy/` | Container image, Home Lab Manager and k3s manifests, failover scripts |

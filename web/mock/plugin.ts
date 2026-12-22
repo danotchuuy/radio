@@ -13,6 +13,7 @@
 // patron@mock.test has no membership but pledges to artists on Patreon; oldpatron@mock.test's Patreon
 // link has lost its permission to read memberships, so it is asked to link it again.
 // member@mock.test has a few favorites and two playlists; the others start with none.
+// artist@mock.test (Harbour Lights) has a revoked code and one address granted on its Access page.
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
@@ -848,6 +849,156 @@ on('POST', '/api/artist/image/complete', (c) => {
   card.imageUrl = db.profiles.get(artistId)!.imageUrl = `/mock-media/art/${card.slug}-${String(c.body.key).slice(0, 6)}.svg`
   return { imageUrl: card.imageUrl }
 })
+// Access grants and codes, as internal/access/access.go answers.
+const CODE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'
+const ACCESS_MAX_AHEAD_MS = 366 * 86_400_000
+const accessInvalid = (message: string): never => fail(422, 'invalid', message)
+const accessConflict = (message: string): never => fail(409, 'conflict', message)
+const badCode = (): never => fail(404, 'not_found', 'That code doesn’t work. Check it and try again.')
+const formatAccessCode = (code: string) => (code.length === 10 ? `${code.slice(0, 5)}-${code.slice(5)}` : code)
+/** As the server reads a code: any case, spaces and dashes ignored; 0 O 1 I L are never in one. */
+const normalizeAccessCode = (s: string) => {
+  const c = s.toUpperCase().replace(/[ \t-]/g, '')
+  return /[01OIL]/.test(c) ? '' : c
+}
+const newAccessCode = () => Array.from(randomBytes(10), (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join('')
+const live = (x: { revokedAt: string | null; expiresAt: string }) => !x.revokedAt && Date.parse(x.expiresAt) > Date.now()
+const codeOut = (c: db.MockAccessCode): T.AccessCode => {
+  const state: T.AccessCode['state'] = c.revokedAt ? 'revoked' : Date.parse(c.expiresAt) <= Date.now() ? 'expired' : c.uses >= c.maxUses ? 'used_up' : 'open'
+  const { artistId: _a, ...rest } = c
+  return { ...rest, code: formatAccessCode(c.code), state }
+}
+const accessLabel = (v: unknown, what = 'label') => {
+  const s = String(v ?? '').trim()
+  if ([...s].length > 60) accessInvalid(`Keep the ${what} to 60 characters.`)
+  return s
+}
+const accessFuture = (v: unknown, field: string) => {
+  const s = String(v ?? '')
+  const ms = Date.parse(s)
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/.test(s) || Number.isNaN(ms)) accessInvalid(`${field} must be a date and time like 2027-03-14T18:00:00Z.`)
+  if (ms <= Date.now()) accessInvalid('Choose a time in the future.')
+  if (ms > Date.now() + ACCESS_MAX_AHEAD_MS) accessInvalid('Choose a time at most a year ahead.')
+  return new Date(ms).toISOString()
+}
+const accessEmail = (raw: unknown) => {
+  const s = String(raw ?? '').trim().toLowerCase()
+  return s && s.length <= 254 && /^[^\s@<>()",;]+@[^\s@<>()",;]+\.[^\s@<>()",;.]+$/.test(s) ? s : null
+}
+const wholeIn = (v: unknown, min: number, max: number) => typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max
+/** Whether a listener holds a live grant for an artist: redeemed with their account, or given to their address. */
+const hasAccessGrant = (u: db.MockUser, artistId: string) => db.accessGrants.some((g) => g.artistId === artistId && live(g) && (g.userId === u.id || g.email === u.email.toLowerCase()))
+const myAccessOut = (artistId: string, expiresAt: string): T.MyAccess => ({ artist: db.artists.find((a) => a.id === artistId)!, expiresAt })
+
+on('GET', '/api/artist/access/codes', (c) => {
+  const { artistId } = needArtist(c.req)
+  const items = db.accessCodes.filter((x) => x.artistId === artistId).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 200).map(codeOut)
+  return { items }
+})
+on('POST', '/api/artist/access/codes', (c) => {
+  const { artistId } = needArtist(c.req)
+  const label = accessLabel(c.body.label)
+  if (!wholeIn(c.body.maxUses, 1, 1000)) accessInvalid('A code can be used between 1 and 1,000 times.')
+  if (!wholeIn(c.body.accessDays, 1, 365)) accessInvalid('Access from a code lasts between 1 and 365 days.')
+  const expiresAt = accessFuture(c.body.expiresAt, 'expiresAt')
+  // Open codes, as the server counts them: not revoked and not past their date, used up or not.
+  if (db.accessCodes.filter((x) => x.artistId === artistId && live(x)).length >= 20) accessConflict('You have 20 open codes, the most allowed. Revoke one to make another.')
+  let code = newAccessCode()
+  while (db.accessCodes.some((x) => x.code === code)) code = newAccessCode()
+  const row: db.MockAccessCode = { id: randomUUID(), artistId, code, label, maxUses: c.body.maxUses as number, uses: 0, accessDays: c.body.accessDays as number, expiresAt, revokedAt: null, createdAt: new Date().toISOString() }
+  db.accessCodes.push(row)
+  return codeOut(row)
+})
+on('DELETE', '/api/artist/access/codes/{id}', (c, id) => {
+  const { artistId } = needArtist(c.req)
+  const row = db.accessCodes.find((x) => x.id === id && x.artistId === artistId) ?? fail(404, 'not_found', 'Not found.')
+  const at = new Date().toISOString()
+  row.revokedAt ??= at
+  // Revoking a code ends the access it gave.
+  for (const g of db.accessGrants) if (g.codeId === row.id && !g.revokedAt) g.revokedAt = at
+  return codeOut(row)
+})
+on('GET', '/api/artist/access/grants', (c) => {
+  const { artistId } = needArtist(c.req)
+  const all = c.url.searchParams.get('ended') === '1'
+  const items = db.accessGrants
+    .filter((g) => g.artistId === artistId && (all || live(g)))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, 500)
+    .map((g): T.AccessGrant => {
+      const code = g.codeId ? db.accessCodes.find((x) => x.id === g.codeId) : undefined
+      return { id: g.id, email: g.email, code: code ? formatAccessCode(code.code) : null, codeLabel: code ? code.label : null, note: g.note, expiresAt: g.expiresAt, revokedAt: g.revokedAt, createdAt: g.createdAt }
+    })
+  return { items }
+})
+on('POST', '/api/artist/access/grants', (c) => {
+  const { artistId } = needArtist(c.req)
+  const raw = c.body.emails
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 100) accessInvalid('Enter between 1 and 100 email addresses.')
+  const emails: string[] = []
+  for (const r of raw as unknown[]) {
+    const e = accessEmail(r) ?? accessInvalid(`“${String(r ?? '').trim()}” is not an email address.`)
+    if (!emails.includes(e)) emails.push(e)
+  }
+  const note = accessLabel(c.body.note, 'note')
+  const expiresAt = accessFuture(c.body.expiresAt, 'expiresAt')
+  const liveFor = (e: string) => db.accessGrants.find((g) => g.artistId === artistId && g.email === e && live(g))
+  const fresh = emails.filter((e) => !liveFor(e))
+  // The server checks the limit after writing and rolls back; here nothing is written first.
+  const count = db.accessGrants.filter((g) => g.artistId === artistId && g.email && live(g)).length + fresh.length
+  if (count > 1000) accessConflict('That would give more than 1,000 addresses access. Revoke some first, or use a code.')
+  for (const e of emails) {
+    const g = liveFor(e)
+    if (g) {
+      g.expiresAt = expiresAt
+      g.note = note
+    } else {
+      db.accessGrants.push({ id: randomUUID(), artistId, email: e, userId: null, codeId: null, note, expiresAt, revokedAt: null, createdAt: new Date().toISOString() })
+    }
+  }
+  return { added: fresh.length, updated: emails.length - fresh.length }
+})
+on('DELETE', '/api/artist/access/grants/{id}', (c, id) => {
+  const { artistId } = needArtist(c.req)
+  const g = db.accessGrants.find((x) => x.id === id && x.artistId === artistId && !x.revokedAt) ?? fail(404, 'not_found', 'Not found.')
+  g.revokedAt = new Date().toISOString()
+  return send(204)
+})
+on('POST', '/api/me/access/redeem', (c) => {
+  const u = need(c.req)
+  const now = Date.now()
+  const tries = (db.accessAttempts.get(u.id) ?? []).filter((t) => t > now - 3_600_000)
+  if (tries.length >= 10) fail(429, 'rate_limited', 'Too many wrong codes. Try again in an hour.')
+  // Wrong, used-up, expired and revoked codes all get the same answer and count toward the limit.
+  const wrong = (): never => {
+    db.accessAttempts.set(u.id, [...tries, now])
+    return badCode()
+  }
+  const code = normalizeAccessCode(String(c.body.code ?? ''))
+  if ([...code].length !== 10) return wrong()
+  const row = db.accessCodes.find((x) => x.code === code) ?? wrong()
+  // Redeeming a code again returns the access it gave.
+  const had = db.accessGrants.find((g) => g.codeId === row.id && g.userId === u.id)
+  if (had) return live(had) ? myAccessOut(row.artistId, had.expiresAt) : wrong()
+  if (row.revokedAt || Date.parse(row.expiresAt) <= now || row.uses >= row.maxUses) return wrong()
+  if (u.artistId === row.artistId) accessConflict('This is your own code. You can already play your music.')
+  const expiresAt = new Date(now + row.accessDays * 86_400_000).toISOString()
+  db.accessGrants.push({ id: randomUUID(), artistId: row.artistId, email: null, userId: u.id, codeId: row.id, note: '', expiresAt, revokedAt: null, createdAt: new Date().toISOString() })
+  row.uses++
+  return myAccessOut(row.artistId, expiresAt)
+})
+on('GET', '/api/me/access', (c) => {
+  const u = need(c.req)
+  const latest = new Map<string, string>()
+  for (const g of db.accessGrants) {
+    if (!live(g) || !(g.userId === u.id || g.email === u.email.toLowerCase())) continue
+    const prev = latest.get(g.artistId)
+    if (!prev || g.expiresAt > prev) latest.set(g.artistId, g.expiresAt)
+  }
+  const items = [...latest].map(([artistId, expiresAt]) => myAccessOut(artistId, expiresAt)).sort((a, b) => a.artist.name.toLowerCase().localeCompare(b.artist.name.toLowerCase()))
+  return { items }
+})
+
 const issue = (p: Play, ttlMs: number) => {
   const token = `mock.${randomBytes(12).toString('hex')}`
   p.tokens.set(token, Date.now() + ttlMs)
@@ -864,7 +1015,9 @@ on('POST', '/api/play/{id}', (c, id) => {
   const subscriber = !!tier && !!u.twitchScopes && u.identities.some((i) => i.provider === 'twitch') && !!u.twitchSubs?.some((s) => s.artistId === t.artist.id && s.tier >= tier)
   const min = db.patreonMinFor(t)
   const patron = !!min && !!u.patreonScopes && u.identities.some((i) => i.provider === 'patreon') && !!u.patreonPledges?.some((s) => s.artistId === t.artist.id && s.amountCents >= min)
-  if (!u.membership?.active && !(u.artistId && t.artist.id === u.artistId) && !subscriber && !patron) fail(402, 'membership_required', 'An active membership is needed to play full tracks.')
+  // And listeners the artist gave access to, by address or with a code: all of the artist's music.
+  const granted = hasAccessGrant(u, t.artist.id)
+  if (!u.membership?.active && !(u.artistId && t.artist.id === u.artistId) && !subscriber && !patron && !granted) fail(402, 'membership_required', 'An active membership is needed to play full tracks.')
   const open = [...plays.values()].filter((p) => p.userId === u.id && !p.ended)
   if (open.length >= 2) fail(429, 'rate_limited', 'Too many simultaneous play sessions.')
   const p: Play = { id: randomUUID(), userId: u.id, trackId: t.id, tokens: new Map(), beats: 0, ended: false }

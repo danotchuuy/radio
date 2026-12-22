@@ -67,6 +67,27 @@ func (q *Queries) ArtistHistory(ctx context.Context, artistID uuid.UUID) ([]Arti
 	return items, nil
 }
 
+const artistMonthInvitedPlays = `-- name: ArtistMonthInvitedPlays :one
+SELECT COUNT(*)::bigint FROM play_sessions
+WHERE artist_id = $1
+  AND started_at >= $2::timestamptz
+  AND started_at < $3::timestamptz
+  AND via_grant AND seconds_listened >= 30
+`
+
+type ArtistMonthInvitedPlaysParams struct {
+	ArtistID   uuid.UUID
+	MonthStart time.Time
+	MonthEnd   time.Time
+}
+
+func (q *Queries) ArtistMonthInvitedPlays(ctx context.Context, arg ArtistMonthInvitedPlaysParams) (int64, error) {
+	row := q.db.QueryRow(ctx, artistMonthInvitedPlays, arg.ArtistID, arg.MonthStart, arg.MonthEnd)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const artistMonthListening = `-- name: ArtistMonthListening :one
 SELECT COUNT(*)::bigint AS plays, COUNT(DISTINCT user_id)::bigint AS listeners,
        COALESCE(SUM(credited_seconds), 0)::bigint AS seconds
