@@ -1,9 +1,9 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
-import { NavLink, useSearchParams } from 'react-router'
+import { createContext, Suspense, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { NavLink, Outlet, useLocation, useSearchParams } from 'react-router'
 import { api, isApiError } from '../../api/client'
-import type { AdminLimits, AdminMonth, AdminPayout, ArtistCard, AuditEntry, FraudFlag, LimitsOverride, List, MatchTrack, Payout, Takedown, TakedownStatus, UploadMatch } from '../../api/types'
+import type { AdminLimits, AdminMonth, AdminPayout, ArtistCard, AuditEntry, FraudFlag, LimitsOverride, List, MatchTrack, Payout, ReviewCounts, Takedown, TakedownStatus, UploadMatch } from '../../api/types'
 import { useMoney } from '../../app/site'
-import { ActionError, Page, QueryView } from '../../app/states'
+import { ActionError, Loading, Page, QueryView } from '../../app/states'
 import { useAction, useQuery, type Query } from '../../app/useQuery'
 import { currentMonth, formatDateTime, formatMonth } from '../../lib/format'
 import { formatBytes, minutesText } from '../../lib/limits'
@@ -11,17 +11,64 @@ import { Badge, Button, ConfirmDialog, DataTable, Dialog, EmptyState, Link, Noti
 import { TrackStatusBadge } from '../artist/common'
 import { TAKEDOWN } from '../artist/Takedowns'
 
-function AdminPage({ title, intro, children, actions }: { title: string; intro?: string; children: ReactNode; actions?: ReactNode }) {
+// What waits for a person, loaded once for every admin screen: the nav shows it as counts and the
+// review overview as tiles. Reloaded on every move between admin screens and after each decision.
+const CountsContext = createContext<Query<ReviewCounts> | null>(null)
+
+/** The review counts, or null outside the admin screens. */
+export const useReviewCounts = () => useContext(CountsContext)
+
+/** Wraps every /admin screen (inside RequireAdmin). */
+export function AdminLayout() {
+  const counts = useQuery('adm-review', (signal) => api.reviewCounts(signal))
+  const { pathname } = useLocation()
+  const { reload } = counts
+  const seen = useRef(pathname)
+  useEffect(() => {
+    if (seen.current === pathname) return
+    seen.current = pathname
+    reload()
+  }, [pathname, reload])
+  return (
+    <CountsContext.Provider value={counts}>
+      <Suspense fallback={<Loading />}>
+        <Outlet />
+      </Suspense>
+    </CountsContext.Provider>
+  )
+}
+
+const ADMIN_TABS: { to: string; label: string; count?: keyof ReviewCounts }[] = [
+  { to: '/admin', label: 'Review' },
+  { to: '/admin/takedowns', label: 'Takedowns', count: 'takedowns' },
+  { to: '/admin/duplicates', label: 'Duplicates', count: 'heldUploads' },
+  { to: '/admin/flags', label: 'Fraud flags', count: 'flags' },
+  { to: '/admin/months', label: 'Months' },
+  { to: '/admin/payouts', label: 'Payouts', count: 'payouts' },
+  { to: '/admin/new-artists', label: 'New artists', count: 'newArtists' },
+  { to: '/admin/limits', label: 'Upload limits' },
+  { to: '/admin/audit', label: 'Audit log' },
+]
+
+export function AdminPage({ title, intro, children, actions }: { title: string; intro?: string; children: ReactNode; actions?: ReactNode }) {
+  const counts = useReviewCounts()?.data
   return (
     <Page title={title} intro={intro} actions={actions} wide>
       <nav className="subnav" aria-label="Admin">
-        <NavLink to="/admin/takedowns" className="nav-link">Takedowns</NavLink>
-        <NavLink to="/admin/duplicates" className="nav-link">Duplicates</NavLink>
-        <NavLink to="/admin/flags" className="nav-link">Fraud flags</NavLink>
-        <NavLink to="/admin/months" className="nav-link">Months</NavLink>
-        <NavLink to="/admin/payouts" className="nav-link">Payouts</NavLink>
-        <NavLink to="/admin/limits" className="nav-link">Upload limits</NavLink>
-        <NavLink to="/admin/audit" className="nav-link">Audit log</NavLink>
+        {ADMIN_TABS.map((t) => {
+          const n = t.count && counts ? counts[t.count] : 0
+          return (
+            <NavLink key={t.to} to={t.to} end={t.to === '/admin'} className="nav-link">
+              {t.label}
+              {n > 0 ? (
+                <>
+                  <span className="nav-count" aria-hidden="true">{n.toLocaleString('en-US')}</span>
+                  <span className="sr-only"> ({n.toLocaleString('en-US')} waiting)</span>
+                </>
+              ) : null}
+            </NavLink>
+          )
+        })}
       </nav>
       {children}
     </Page>
@@ -95,6 +142,7 @@ export function AdminTakedowns() {
   const status = filter === 'all' || filter === 'open' ? undefined : filter
   const q = useQuery(`adm-takedowns:${filter}`, (signal) => api.adminTakedowns({ status, limit: 50 }, signal))
   const [acting, setActing] = useState<{ takedown: Takedown; action: TakedownAction } | null>(null)
+  const counts = useReviewCounts()
   return (
     <AdminPage title="Takedown queue" intro="Copyright notices. Act on new notices promptly, and keep a note of every decision.">
       <Tabs<TakedownFilter>
@@ -153,7 +201,10 @@ export function AdminTakedowns() {
           takedown={acting.takedown}
           action={acting.action}
           onClose={() => setActing(null)}
-          onDone={(t) => q.setData((d) => (d ? { ...d, items: status && t.status !== status ? d.items.filter((x) => x.id !== t.id) : d.items.map((x) => (x.id === t.id ? t : x)) } : d))}
+          onDone={(t) => {
+            q.setData((d) => (d ? { ...d, items: status && t.status !== status ? d.items.filter((x) => x.id !== t.id) : d.items.map((x) => (x.id === t.id ? t : x)) } : d))
+            counts?.reload()
+          }}
         />
       ) : null}
     </AdminPage>
@@ -271,9 +322,11 @@ export function AdminFlags() {
   const [status, setStatus] = useState<FraudFlag['status']>('open')
   const q = useQuery(`adm-flags:${status}`, (signal) => api.flags({ status, limit: 50 }, signal))
   const [confirming, setConfirming] = useState<{ flag: FraudFlag; outcome: 'cleared' | 'confirmed' } | null>(null)
+  const counts = useReviewCounts()
   const resolve = useAction(async (flag: FraudFlag, outcome: 'cleared' | 'confirmed') => {
     const next = await api.resolveFlag(flag.id, outcome)
     q.setData((d) => (d ? { ...d, items: d.items.filter((f) => f.id !== next.id) } : d))
+    counts?.reload()
     toast(outcome === 'cleared' ? 'Flag cleared: held money is released' : 'Flag confirmed: held money is returned')
   })
   return (
@@ -464,6 +517,7 @@ export function AdminPayouts() {
   const status = filter === 'all' ? undefined : filter
   const q = useQuery(`adm-payouts:${filter}`, (signal) => api.adminPayouts({ status, limit: 50 }, signal))
   const [settling, setSettling] = useState<AdminPayout | null>(null)
+  const counts = useReviewCounts()
   const waiting = q.data?.items.filter((p) => p.needsReview).length ?? 0
   return (
     <AdminPage title="Payouts" intro="Transfers to artists, newest first. A transfer that has been pending for most of a day needs a person to settle it.">
@@ -504,13 +558,14 @@ export function AdminPayouts() {
         <ResolvePayout
           payout={settling}
           onClose={() => setSettling(null)}
-          onDone={(p) =>
+          onDone={(p) => {
             q.setData((d) => {
               if (!d) return d
               const merged = d.items.map((x) => (x.id === p.id ? { ...x, ...p, needsReview: false } : x))
               return { ...d, items: status ? merged.filter((x) => x.status === status) : merged }
             })
-          }
+            counts?.reload()
+          }}
         />
       ) : null}
     </AdminPage>
