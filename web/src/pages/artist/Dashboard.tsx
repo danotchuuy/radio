@@ -37,6 +37,7 @@ function Body({ d }: { d: ArtistDashboard }) {
         <Stat label="Plays" value={d.plays.toLocaleString()} note="30 seconds or more" />
         <Stat label="Listeners" value={d.listeners.toLocaleString()} />
         <Stat label="Listening time" value={formatListening(d.seconds)} />
+        <Stat label="Plays by Twitch subscribers" value={(d.subscriberPlays ?? 0).toLocaleString()} note="Not paid from memberships" />
         <Stat label={d.closed ? 'Earned' : 'Earned so far'} value={money(d.earnedCents)} />
         <Stat label="Held for review" value={money(d.heldCents)} note={d.heldCents ? 'Released or returned after review' : undefined} />
         <Stat label="Balance" value={money(d.balanceCents)} note="Not yet paid out" />

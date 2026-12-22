@@ -8,7 +8,8 @@
 //
 // "Emails" are not sent: every link is printed in the terminal and listed at /api/_mock/outbox.
 // Sign in as member@, artist@, admin@, pastdue@ or visitor@mock.test, or any other address
-// for a brand-new account.
+// for a brand-new account. twitch@mock.test has no membership but subscribes to artists on Twitch;
+// oldtwitch@mock.test linked Twitch before subscriber access, so it is asked to link it again.
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
@@ -70,8 +71,7 @@ const me = (req: IncomingMessage): T.Me => {
   const u = userOf(req)
   const s = sessionOf(req)
   if (!u || !s) return { user: null }
-  const { identities: _identities, ...rest } = u
-  return { user: { ...rest, freshUntil: s.freshUntil > Date.now() ? new Date(s.freshUntil).toISOString() : null } }
+  return { user: db.publicUser(u, s.freshUntil > Date.now() ? new Date(s.freshUntil).toISOString() : null) }
 }
 
 const list = <I>(items: I[], url: URL): T.List<I> => {
@@ -160,8 +160,7 @@ on('POST', '/api/auth/email/finish', (c) => {
   if (m.purpose === 'sign_in') {
     const u = findUser(m.to) ?? createUser(m.to)
     signIn(c.res, u.id, deviceOf(c.req))
-    const { identities: _i, ...rest } = u
-    return { me: { user: { ...rest, freshUntil: null } }, purpose: m.purpose, next: m.next } satisfies T.LinkResult
+    return { me: { user: db.publicUser(u, null) }, purpose: m.purpose, next: m.next } satisfies T.LinkResult
   }
   if (m.purpose === 'sign_up') {
     const p = signupOf(c.req)
@@ -174,8 +173,7 @@ on('POST', '/api/auth/email/finish', (c) => {
     u.identities.push({ provider: p.provider, linkedAt: new Date().toISOString() })
     signups.delete(p.id)
     signIn(c.res, u.id, deviceOf(c.req))
-    const { identities: _i, ...rest } = u
-    return { me: { user: { ...rest, freshUntil: null } }, purpose: m.purpose, next: m.next } satisfies T.LinkResult
+    return { me: { user: db.publicUser(u, null) }, purpose: m.purpose, next: m.next } satisfies T.LinkResult
   }
   if (m.purpose === 'confirm') {
     const s = sessions.get(m.sessionId ?? '')
@@ -214,8 +212,7 @@ on('POST', '/api/auth/signup', (c) => {
     u.identities.push({ provider: p.provider, linkedAt: new Date().toISOString() })
     signups.delete(p.id)
     signIn(c.res, u.id, deviceOf(c.req))
-    const { identities: _i, ...rest } = u
-    return { me: { user: { ...rest, freshUntil: null } }, purpose: 'sign_up', next: p.next } satisfies T.LinkResult
+    return { me: { user: db.publicUser(u, null) }, purpose: 'sign_up', next: p.next } satisfies T.LinkResult
   }
   if (findUser(email)) fail(409, 'conflict', `That email address already has an account. Log in with it, then link ${providerNameOf[p.provider]} from your account settings.`)
   mail({ to: email, purpose: 'sign_up', next: p.next, signupId: p.id }, c.origin)
@@ -234,13 +231,24 @@ on('GET', '/api/auth/oauth/{provider}/start', (c, provider) => {
   if (c.url.searchParams.get('link')) {
     const u = userOf(c.req)
     if (!u) return go('/auth/error?code=unauthenticated')
-    if (u.identities.some((i) => i.provider === provider)) return go('/auth/error?code=conflict')
-    u.identities.push({ provider, linkedAt: new Date().toISOString() })
+    const already = u.identities.some((i) => i.provider === provider)
+    // Linking Twitch again grants the subscription permissions to a link made before they existed.
+    if (already && provider !== 'twitch') return go('/auth/error?code=conflict')
+    if (!already) u.identities.push({ provider, linkedAt: new Date().toISOString() })
+    if (provider === 'twitch') {
+      u.twitchScopes = true
+      u.twitchSubs ??= []
+      u.twitchCheckedAt = new Date().toISOString()
+    }
     return go(next)
   }
   // The mock's provider account for each service is "<provider>.person@mock.test".
   const email = `${provider}.person@mock.test`
-  const linked = db.users.find((u) => u.identities.some((i) => i.provider === provider) && (provider === 'twitch' || u.email === email))
+  // Twitch signs in to the account it was linked to most recently.
+  const linkedAt = (u: db.MockUser) => u.identities.find((i) => i.provider === provider)?.linkedAt ?? ''
+  const linked = db.users
+    .filter((u) => u.identities.some((i) => i.provider === provider) && (provider === 'twitch' || u.email === email))
+    .sort((a, b) => linkedAt(b).localeCompare(linkedAt(a)))[0]
   if (linked) {
     signIn(c.res, linked.id, deviceOf(c.req))
     return go(next)
@@ -292,6 +300,11 @@ on('DELETE', '/api/me/identities/{provider}', (c, provider) => {
   if (!u.identities.some((i) => i.provider === provider)) fail(404, 'not_found', 'Not linked.')
   if (u.identities.length <= 1) fail(409, 'conflict', 'The last sign-in method cannot be removed.')
   u.identities = u.identities.filter((i) => i.provider !== provider)
+  if (provider === 'twitch') {
+    // Unlinking Twitch drops its permissions and turns the artist's subscriber access off.
+    u.twitchScopes = false
+    if (u.artistId) db.profileOf(u.artistId)
+  }
   return send(204)
 })
 on('GET', '/api/me/sessions', (c) => {
@@ -315,19 +328,32 @@ on('POST', '/api/artist', (c) => {
   if (u.artistId || db.artists.some((a) => a.slug === slug)) fail(409, 'conflict', 'That page address is taken.')
   const card: T.ArtistCard = { id: randomUUID(), slug, name, imageUrl: null }
   db.artists.push(card)
-  const p: T.ArtistProfile = { ...card, bio: '', links: [], termsAcceptedAt: new Date().toISOString(), stripeConnected: false, payoutsEnabled: false, payoutsPaused: false }
+  const p: T.ArtistProfile = { ...card, bio: '', links: [], termsAcceptedAt: new Date().toISOString(), stripeConnected: false, payoutsEnabled: false, payoutsPaused: false, twitchLinked: false, twitchTier: null }
   db.profiles.set(card.id, p)
   u.artistId = card.id
-  return p
+  return db.profileOf(card.id)
 })
-on('GET', '/api/artist', (c) => db.profiles.get(needArtist(c.req).artistId))
+on('GET', '/api/artist', (c) => db.profileOf(needArtist(c.req).artistId))
 on('PATCH', '/api/artist', (c) => {
   const { artistId, card } = needArtist(c.req)
-  const p = db.profiles.get(artistId)!
+  const p = db.profileOf(artistId)!
+  if ('twitchTier' in c.body) {
+    const tier = c.body.twitchTier
+    if (tier !== null && tier !== 1 && tier !== 2 && tier !== 3) fail(422, 'invalid', 'twitchTier must be 1, 2, 3 or null.')
+    if (tier !== null && !p.twitchLinked) fail(409, 'conflict', 'Link a Twitch account first.')
+  }
   if (typeof c.body.name === 'string') p.name = card.name = c.body.name
   if (typeof c.body.bio === 'string') p.bio = c.body.bio
   if (Array.isArray(c.body.links)) p.links = c.body.links as T.ArtistLink[]
+  if ('twitchTier' in c.body) p.twitchTier = c.body.twitchTier as T.TwitchTier | null
   return p
+})
+on('GET', '/api/me/twitch/subscriptions', (c) => db.twitchSubscriptions(need(c.req)))
+on('POST', '/api/me/twitch/subscriptions/refresh', (c) => {
+  const u = need(c.req)
+  if (!u.twitchScopes || !u.identities.some((i) => i.provider === 'twitch')) fail(409, 'conflict', 'Link Twitch again to allow subscription checks.')
+  u.twitchCheckedAt = new Date().toISOString()
+  return db.twitchSubscriptions(u)
 })
 on('GET', '/api/admin/audit', (c) => (needAdmin(c.req), list(db.audit, c.url)))
 
@@ -359,6 +385,13 @@ on('GET', '/api/browse/recent', (c) =>
     c.url,
   ),
 )
+/** A release's `twitchTier` from a request body: undefined when absent, null for the artist's default. */
+const releaseTier = (body: Record<string, unknown>): T.Release['twitchTier'] | undefined => {
+  if (!('twitchTier' in body)) return undefined
+  const v = body.twitchTier
+  if (v !== null && v !== 0 && v !== 1 && v !== 2 && v !== 3) fail(422, 'invalid', 'twitchTier must be 0, 1, 2, 3 or null.')
+  return v as T.Release['twitchTier']
+}
 on('GET', '/api/artist/releases', (c) => {
   const { artistId } = needArtist(c.req)
   return list(db.releases.filter((r) => r.artist.id === artistId).map((r) => db.releaseWithTracks(r, true)), c.url)
@@ -366,7 +399,7 @@ on('GET', '/api/artist/releases', (c) => {
 on('POST', '/api/artist/releases', (c) => {
   const { card } = needArtist(c.req)
   if (!String(c.body.title ?? '').trim()) fail(422, 'invalid', 'A title is required.')
-  const r: db.MockRelease = { id: randomUUID(), artist: card, title: String(c.body.title), kind: (c.body.kind as T.ReleaseKind) ?? 'album', artworkUrl: null, releaseDate: (c.body.releaseDate as string) ?? null }
+  const r: db.MockRelease = { id: randomUUID(), artist: card, title: String(c.body.title), kind: (c.body.kind as T.ReleaseKind) ?? 'album', artworkUrl: null, releaseDate: (c.body.releaseDate as string) ?? null, twitchTier: releaseTier(c.body) ?? null }
   db.releases.unshift(r)
   return db.releaseWithTracks(r, true)
 })
@@ -375,6 +408,8 @@ on('PATCH', '/api/artist/releases/{id}', (c, id) => {
   if (typeof c.body.title === 'string') r.title = c.body.title
   if (typeof c.body.kind === 'string') r.kind = c.body.kind as T.ReleaseKind
   if (typeof c.body.releaseDate === 'string') r.releaseDate = c.body.releaseDate
+  const tier = releaseTier(c.body)
+  if (tier !== undefined) r.twitchTier = tier
   return db.releaseWithTracks(r, true)
 })
 on('DELETE', '/api/artist/releases/{id}', (c, id) => {
@@ -525,8 +560,10 @@ const issue = (p: Play, ttlMs: number) => {
 on('POST', '/api/play/{id}', (c, id) => {
   const u = need(c.req)
   const t = db.tracks.find((x) => x.id === id && x.status === 'live') ?? fail(404, 'not_found', 'Track not found.')
-  // Artists may play their own music without a membership.
-  if (!u.membership?.active && !(u.artistId && t.artist.id === u.artistId)) fail(402, 'membership_required', 'An active membership is needed to play full tracks.')
+  // Artists may play their own music without a membership, and Twitch subscribers at the release's tier may play it.
+  const tier = db.twitchTierFor(t)
+  const subscriber = !!tier && !!u.twitchScopes && u.identities.some((i) => i.provider === 'twitch') && !!u.twitchSubs?.some((s) => s.artistId === t.artist.id && s.tier >= tier)
+  if (!u.membership?.active && !(u.artistId && t.artist.id === u.artistId) && !subscriber) fail(402, 'membership_required', 'An active membership is needed to play full tracks.')
   const open = [...plays.values()].filter((p) => p.userId === u.id && !p.ended)
   if (open.length >= 2) fail(429, 'rate_limited', 'Too many simultaneous play sessions.')
   const p: Play = { id: randomUUID(), userId: u.id, trackId: t.id, tokens: new Map(), beats: 0, ended: false }
@@ -669,7 +706,7 @@ async function mockPages(c: Ctx, path: string): Promise<boolean> {
   }
   if (path === '/api/_mock/outbox') {
     const items = outbox.map((m) => `<li>${m.at.slice(11, 19)} to <code>${m.to}</code> (${m.purpose})${m.used ? ' <em>used</em>' : ''}<br><a href="/auth/link?token=${m.token}">/auth/link?token=${m.token}</a></li>`).join('')
-    return html(page('Mock mailbox', `<p>Every “email” the mock back end has sent, newest first.</p><ul>${items || '<li>Nothing yet.</li>'}</ul><p>Accounts: <code>member@mock.test</code>, <code>artist@mock.test</code>, <code>admin@mock.test</code>, <code>pastdue@mock.test</code>, <code>visitor@mock.test</code>, or any new address.</p>`))
+    return html(page('Mock mailbox', `<p>Every “email” the mock back end has sent, newest first.</p><ul>${items || '<li>Nothing yet.</li>'}</ul><p>Accounts: <code>member@mock.test</code>, <code>artist@mock.test</code>, <code>admin@mock.test</code>, <code>pastdue@mock.test</code>, <code>visitor@mock.test</code>, <code>twitch@mock.test</code>, <code>oldtwitch@mock.test</code>, or any new address.</p>`))
   }
   if (path === '/api/_mock/outbox.json') {
     res.setHeader('Content-Type', 'application/json')

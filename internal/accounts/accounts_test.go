@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -526,16 +527,33 @@ type fakeProvider struct {
 	iss, aud  string
 	expOffset time.Duration
 	tokenHits int
+	// Twitch: the access token Helix accepts now, per-channel subscription
+	// tiers ("1000"...) of the person, and the channels they follow.
+	twitchAccess string
+	twitchSubs   map[string]string
+	twitchFollow []string
+	refreshHits  int
 }
 
 func newFakeProvider(t *testing.T, e *env) *fakeProvider {
-	f := &fakeProvider{t: t, verified: true, expOffset: time.Hour}
+	f := &fakeProvider{t: t, verified: true, expOffset: time.Hour, twitchAccess: "at-1", twitchSubs: map[string]string{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.tokenHits++
 		r.ParseForm()
+		if r.Form.Get("grant_type") == "refresh_token" {
+			if r.Form.Get("client_id") != "t-client" || r.Form.Get("client_secret") != "t-secret" || r.Form.Get("refresh_token") != "rt-1" {
+				http.Error(w, `{"status":400,"message":"Invalid refresh token"}`, 400)
+				return
+			}
+			f.refreshHits++
+			f.twitchAccess = fmt.Sprintf("at-r%d", f.refreshHits)
+			json.NewEncoder(w).Encode(M{"access_token": f.twitchAccess, "refresh_token": "rt-1", "expires_in": 3600,
+				"scope": []string{"user:read:subscriptions", "user:read:follows"}, "token_type": "bearer"})
+			return
+		}
 		sum := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
 		id, secret := r.Form.Get("client_id"), r.Form.Get("client_secret")
 		if r.Form.Get("grant_type") != "authorization_code" || r.Form.Get("code") != "good-code" ||
@@ -555,8 +573,17 @@ func newFakeProvider(t *testing.T, e *env) *fakeProvider {
 		claims, _ := json.Marshal(M{"iss": iss, "aud": aud, "exp": time.Now().Add(f.expOffset).Unix(),
 			"nonce": f.nonce, "sub": f.sub, "email": f.email, "email_verified": f.verified, "name": f.name})
 		enc := base64.RawURLEncoding.EncodeToString
-		json.NewEncoder(w).Encode(M{"access_token": "at-1", "token_type": "Bearer",
-			"id_token": enc([]byte(`{"alg":"RS256"}`)) + "." + enc(claims) + "." + enc([]byte("sig"))})
+		body := M{"access_token": "at-1", "token_type": "Bearer",
+			"id_token": enc([]byte(`{"alg":"RS256"}`)) + "." + enc(claims) + "." + enc([]byte("sig"))}
+		switch id {
+		case "t-client": // Twitch lists the scopes granted
+			f.twitchAccess = "at-1"
+			body["refresh_token"], body["expires_in"] = "rt-1", 3600
+			body["scope"] = []string{"user:read:subscriptions", "user:read:follows"}
+		case "d-client": // Discord gives them as one string
+			body["scope"] = "identify email"
+		}
+		json.NewEncoder(w).Encode(body)
 	})
 	mux.HandleFunc("GET /users/@me", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -576,12 +603,53 @@ func newFakeProvider(t *testing.T, e *env) *fakeProvider {
 		}
 		json.NewEncoder(w).Encode(M{"data": []M{{"id": f.sub, "login": "pat", "display_name": f.name}}})
 	})
+	twitchAuth := func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Header.Get("Authorization") != "Bearer "+f.twitchAccess || r.Header.Get("Client-Id") != "t-client" {
+			http.Error(w, `{"status":401}`, 401)
+			return false
+		}
+		return true
+	}
+	mux.HandleFunc("GET /helix/subscriptions/user", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if !twitchAuth(w, r) {
+			return
+		}
+		tier, ok := f.twitchSubs[r.URL.Query().Get("broadcaster_id")]
+		if !ok {
+			http.Error(w, `{"status":404}`, 404)
+			return
+		}
+		json.NewEncoder(w).Encode(M{"data": []M{{"broadcaster_id": r.URL.Query().Get("broadcaster_id"), "tier": tier, "is_gift": false}}})
+	})
+	mux.HandleFunc("GET /helix/channels/followed", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if !twitchAuth(w, r) {
+			return
+		}
+		// One channel per page, to exercise the cursor.
+		i := 0
+		if c := r.URL.Query().Get("after"); c != "" {
+			fmt.Sscan(c, &i)
+		}
+		data := []M{}
+		next := ""
+		if i < len(f.twitchFollow) {
+			data = append(data, M{"broadcaster_id": f.twitchFollow[i]})
+			if i+1 < len(f.twitchFollow) {
+				next = fmt.Sprint(i + 1)
+			}
+		}
+		json.NewEncoder(w).Encode(M{"data": data, "pagination": M{"cursor": next}})
+	})
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
 	ep := providerEndpoints{AuthURL: f.srv.URL + "/authorize", TokenURL: f.srv.URL + "/token",
 		UserURL: f.srv.URL + "/users/@me", Issuers: []string{f.srv.URL}}
 	e.m.google, e.m.discord = ep, ep
-	e.m.twitch = providerEndpoints{AuthURL: ep.AuthURL, TokenURL: ep.TokenURL, UserURL: f.srv.URL + "/helix/users"}
+	e.m.twitch = providerEndpoints{AuthURL: ep.AuthURL, TokenURL: ep.TokenURL, UserURL: f.srv.URL + "/helix/users", APIURL: f.srv.URL + "/helix"}
 	// Nothing may leave the machine: every provider call goes to the fake.
 	e.m.httpClient = f.srv.Client()
 	e.cfg.GoogleClientID, e.cfg.GoogleClientSecret = "g-client", "g-secret"
@@ -605,7 +673,7 @@ func (f *fakeProvider) begin(c *client, provider, query string) string {
 	case "discord":
 		wantScope, wantClient = "identify email", "d-client"
 	case "twitch":
-		wantScope, wantClient = "", "t-client"
+		wantScope, wantClient = "user:read:subscriptions user:read:follows", "t-client"
 	}
 	if q.Get("response_type") != "code" || q.Get("client_id") != wantClient || q.Get("scope") != wantScope ||
 		q.Get("code_challenge_method") != "S256" || len(q.Get("code_challenge")) != 43 || len(q.Get("state")) < 40 ||
@@ -1771,5 +1839,213 @@ func TestDevModeSkipsConfirmation(t *testing.T) {
 	c.want(204, "DELETE", "/api/me", nil, nil)
 	if e.count(`SELECT count(*) FROM users WHERE id = $1 AND deleted_at IS NOT NULL`, me.User.ID) != 1 || len(e.rec.To("dev2@example.test")) != 0 {
 		t.Fatal("account not deleted without confirmation")
+	}
+}
+
+func TestTwitchSubscriberAccess(t *testing.T) {
+	e := newEnv(t)
+	f := newFakeProvider(t, e)
+	ctx := context.Background()
+	now := time.Now()
+	e.m.now = func() time.Time { return now }
+
+	// The artist: access needs a linked Twitch account, which is the channel.
+	art := e.client()
+	art.signIn("artist@example.test")
+	var a artistJSON
+	art.want(200, "POST", "/api/artist", M{"name": "The Band", "slug": "the-band", "acceptTerms": true}, &a)
+	if a.TwitchLinked || a.TwitchTier != nil {
+		t.Fatalf("new artist: %+v", a)
+	}
+	art.want(409, "PATCH", "/api/artist", M{"twitchTier": 2}, nil)
+	f.sub = "tw-artist"
+	if loc := f.finish(art, "twitch", f.begin(art, "twitch", "?link=1&next=/artist")); loc != "/artist" {
+		t.Fatalf("artist link: %q", loc)
+	}
+	for _, bad := range []any{0, 4, "2", 1.5} {
+		art.want(422, "PATCH", "/api/artist", M{"twitchTier": bad}, nil)
+	}
+	art.want(200, "PATCH", "/api/artist", M{"twitchTier": 2}, &a)
+	if !a.TwitchLinked || a.TwitchTier == nil || *a.TwitchTier != 2 {
+		t.Fatalf("access on: %+v", a)
+	}
+	art.want(200, "PATCH", "/api/artist", M{"bio": "hello"}, &a) // other fields leave it alone
+	if a.TwitchTier == nil || *a.TwitchTier != 2 {
+		t.Fatalf("after a bio change: %+v", a)
+	}
+	if e.count(`SELECT count(*) FROM artists WHERE id = $1 AND twitch_broadcaster_id = 'tw-artist'`, a.ID) != 1 {
+		t.Fatal("channel not recorded")
+	}
+
+	// A listener with no Twitch: nothing to check.
+	fan := e.client()
+	fanMe := fan.signIn("fan@example.test")
+	fanID := fanMe.User.ID
+	if u := fan.me(); u.Twitch != nil {
+		t.Fatalf("twitch before linking: %+v", u.Twitch)
+	}
+	if tier, err := e.m.TwitchTier(ctx, fanID, a.ID, "tw-artist"); err != nil || tier != 0 {
+		t.Fatalf("unlinked tier %d, %v", tier, err)
+	}
+	fan.want(409, "POST", "/api/me/twitch/subscriptions/refresh", nil, nil)
+
+	// Linked: the tokens are kept sealed, and checks work.
+	f.sub = "tw-fan"
+	f.twitchSubs["tw-artist"] = "1000"
+	f.twitchFollow = []string{"someone-else", "tw-artist"}
+	if loc := f.finish(fan, "twitch", f.begin(fan, "twitch", "?link=1&next=/account")); loc != "/account" {
+		t.Fatalf("fan link: %q", loc)
+	}
+	if u := fan.me(); u.Twitch == nil || !u.Twitch.CanCheckSubscriptions {
+		t.Fatalf("twitch after linking: %+v", u.Twitch)
+	}
+	var sealed []byte
+	if err := e.pool.QueryRow(ctx, `SELECT access_token || refresh_token FROM twitch_tokens WHERE user_id = $1`, fanID).Scan(&sealed); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(sealed, []byte("at-1")) || bytes.Contains(sealed, []byte("rt-1")) {
+		t.Fatal("tokens stored in the clear")
+	}
+	if tier, err := e.m.TwitchTier(ctx, fanID, a.ID, "tw-artist"); err != nil || tier != 1 {
+		t.Fatalf("tier %d, %v", tier, err)
+	}
+	// Within the hour the stored answer stands; after it Twitch is asked again.
+	f.mu.Lock()
+	f.twitchSubs["tw-artist"] = "3000"
+	f.mu.Unlock()
+	if tier, _ := e.m.TwitchTier(ctx, fanID, a.ID, "tw-artist"); tier != 1 {
+		t.Fatalf("cached tier %d", tier)
+	}
+	now = now.Add(2 * time.Hour)
+	// The access token has expired by now: it is refreshed first.
+	if tier, err := e.m.TwitchTier(ctx, fanID, a.ID, "tw-artist"); err != nil || tier != 3 {
+		t.Fatalf("rechecked tier %d, %v", tier, err)
+	}
+	if f.refreshHits != 1 {
+		t.Fatalf("refreshes: %d", f.refreshHits)
+	}
+	// A different channel than the one checked is not trusted.
+	if tier, _ := e.m.TwitchTier(ctx, fanID, a.ID, "other-channel"); tier != 0 {
+		t.Fatalf("other channel tier %d", tier)
+	}
+	// "Not subscribed" is asked again after five minutes, not an hour.
+	f.mu.Lock()
+	delete(f.twitchSubs, "tw-artist")
+	f.mu.Unlock()
+	now = now.Add(2 * time.Hour)
+	if tier, _ := e.m.TwitchTier(ctx, fanID, a.ID, "tw-artist"); tier != 0 {
+		t.Fatalf("ended subscription tier %d", tier)
+	}
+	f.mu.Lock()
+	f.twitchSubs["tw-artist"] = "3000"
+	f.mu.Unlock()
+	now = now.Add(6 * time.Minute)
+	if tier, _ := e.m.TwitchTier(ctx, fanID, a.ID, "tw-artist"); tier != 3 {
+		t.Fatalf("resubscribed tier %d", tier)
+	}
+	e.exec(`DELETE FROM twitch_subscriptions`)
+
+	// A whole check finds the followed artist, through two pages of follows.
+	var subs twitchSubscriptionsJSON
+	fan.want(200, "POST", "/api/me/twitch/subscriptions/refresh", nil, &subs)
+	if len(subs.Items) != 1 || subs.Items[0].Artist.Slug != "the-band" || subs.Items[0].Tier != 3 || subs.CheckedAt == nil {
+		t.Fatalf("subscriptions: %+v", subs)
+	}
+	// Asked again at once: the last check is returned without asking Twitch.
+	f.mu.Lock()
+	delete(f.twitchSubs, "tw-artist")
+	f.mu.Unlock()
+	fan.want(200, "POST", "/api/me/twitch/subscriptions/refresh", nil, &subs)
+	if len(subs.Items) != 1 {
+		t.Fatalf("rate limited check: %+v", subs)
+	}
+	now = now.Add(2 * time.Minute)
+	fan.want(200, "POST", "/api/me/twitch/subscriptions/refresh", nil, &subs)
+	if len(subs.Items) != 0 {
+		t.Fatalf("after the subscription ended: %+v", subs)
+	}
+	fan.want(200, "GET", "/api/me/twitch/subscriptions", nil, &subs)
+	if len(subs.Items) != 0 || subs.CheckedAt == nil {
+		t.Fatalf("listed: %+v", subs)
+	}
+
+	// Revoked at Twitch: the refresh fails, the tokens are dropped.
+	e.exec(`UPDATE twitch_tokens SET expires_at = now() - interval '1 day'`)
+	f.mu.Lock()
+	f.twitchAccess = "revoked"
+	f.mu.Unlock()
+	e.exec(`UPDATE twitch_tokens SET refresh_token = $1 WHERE user_id = $2`, mustSeal(t, e.m, fanID, "refresh", "rt-revoked"), fanID)
+	now = now.Add(2 * time.Hour)
+	if tier, err := e.m.TwitchTier(ctx, fanID, a.ID, "tw-artist"); err != nil || tier != 0 {
+		t.Fatalf("revoked tier %d, %v", tier, err)
+	}
+	if u := fan.me(); u.Twitch == nil || u.Twitch.CanCheckSubscriptions {
+		t.Fatalf("after revoking: %+v", u.Twitch)
+	}
+
+	// Tokens sealed with a key this deployment no longer has are dropped.
+	f.mu.Lock()
+	f.twitchAccess = "at-1"
+	f.mu.Unlock()
+	c1 := e.client()
+	f.finish(c1, "twitch", f.begin(c1, "twitch", ""))
+	e.exec(`DELETE FROM twitch_subscriptions`)
+	e.m.tokenKey = bytes.Repeat([]byte{7}, 32)
+	if tier, err := e.m.TwitchTier(ctx, fanID, a.ID, "tw-artist"); err != nil || tier != 0 {
+		t.Fatalf("unreadable tokens tier %d, %v", tier, err)
+	}
+	if u := fan.me(); u.Twitch == nil || u.Twitch.CanCheckSubscriptions {
+		t.Fatalf("after a key change: %+v", u.Twitch)
+	}
+
+	// Signing in with Twitch stores fresh tokens again.
+	c2 := e.client()
+	if loc := f.finish(c2, "twitch", f.begin(c2, "twitch", "")); loc != "/" {
+		t.Fatalf("sign in: %q", loc)
+	}
+	if u := fan.me(); u.Twitch == nil || !u.Twitch.CanCheckSubscriptions {
+		t.Fatalf("after signing in: %+v", u.Twitch)
+	}
+
+	// Unlinking forgets everything; for the artist it turns access off.
+	e.exec(`INSERT INTO twitch_subscriptions (user_id, artist_id, broadcaster_id, tier, checked_at)
+	        VALUES ($1, $2, 'tw-artist', 1, now())`, fanID, a.ID)
+	if e.count(`SELECT count(*) FROM twitch_subscriptions WHERE user_id = $1`, fanID) != 1 {
+		t.Fatal("expected a stored answer before unlinking")
+	}
+	fan.want(204, "DELETE", "/api/me/identities/twitch", nil, nil)
+	if e.count(`SELECT count(*) FROM twitch_tokens WHERE user_id = $1`, fanID)+e.count(`SELECT count(*) FROM twitch_subscriptions WHERE user_id = $1`, fanID) != 0 {
+		t.Fatal("twitch data kept after unlinking")
+	}
+	art.want(204, "DELETE", "/api/me/identities/twitch", nil, nil)
+	art.want(200, "GET", "/api/artist", nil, &a)
+	if a.TwitchLinked || a.TwitchTier != nil {
+		t.Fatalf("artist after unlinking: %+v", a)
+	}
+}
+
+func mustSeal(t *testing.T, m *Module, userID uuid.UUID, field, plain string) []byte {
+	t.Helper()
+	b, err := m.sealToken(userID, field, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestTwitchTokensDeletedWithAccount(t *testing.T) {
+	e := newEnv(t)
+	f := newFakeProvider(t, e)
+	e.m.skipConfirmation = true
+	c := e.client()
+	me := c.signIn("fan@example.test")
+	f.sub = "tw-fan"
+	f.finish(c, "twitch", f.begin(c, "twitch", "?link=1"))
+	if e.count(`SELECT count(*) FROM twitch_tokens WHERE user_id = $1`, me.User.ID) != 1 {
+		t.Fatal("tokens not stored")
+	}
+	c.want(204, "DELETE", "/api/me", nil, nil)
+	if e.count(`SELECT count(*) FROM twitch_tokens WHERE user_id = $1`, me.User.ID) != 0 {
+		t.Fatal("tokens kept after deleting the account")
 	}
 }

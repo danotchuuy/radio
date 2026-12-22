@@ -1,5 +1,6 @@
 import { PauseIcon, PlayIcon } from '../app/icons'
 import { useSession } from '../app/session'
+import { useTwitchSubscriptions } from '../app/twitch'
 import type { Track } from '../api/types'
 import { formatDuration } from '../lib/format'
 import { usePlayer, usePlayerState } from './PlayerContext'
@@ -11,6 +12,10 @@ export function TrackList({ tracks, showArtist }: { tracks: Track[]; showArtist?
   const currentId = usePlayerState((s) => s.current?.id ?? null)
   const active = usePlayerState((s) => s.status === 'playing' || s.status === 'loading')
   const member = !!user?.membership?.active
+  // A non-member may hear an artist in full through a Twitch subscription. The tier is checked when
+  // playing starts; a track the subscription does not unlock falls back to the preview.
+  const twitch = useTwitchSubscriptions(user, { onlyNonMembers: true })
+  const subscribed = new Set(twitch.data?.items.map((s) => s.artist.id))
 
   return (
     <ol className="tracks">
@@ -18,7 +23,7 @@ export function TrackList({ tracks, showArtist }: { tracks: Track[]; showArtist?
         const isCurrent = t.id === currentId
         const playing = isCurrent && active
         // Artists hear their own tracks in full without a membership.
-        const full = member || (!!user?.artistId && t.artist.id === user.artistId)
+        const full = member || (!!user?.artistId && t.artist.id === user.artistId) || subscribed.has(t.artist.id)
         const verb = playing ? 'Pause' : full ? 'Play' : 'Play preview of'
         return (
           <li key={t.id} className={isCurrent ? 'track is-current' : 'track'}>

@@ -23,7 +23,12 @@ SELECT u.id, u.email, u.display_name, u.is_admin,
        m.status AS membership_status,
        m.current_period_end,
        m.grace_until,
-       m.cancel_at_period_end
+       m.cancel_at_period_end,
+       EXISTS (SELECT 1 FROM sign_in_identities i
+               WHERE i.user_id = u.id AND i.provider = 'twitch')::boolean AS twitch_linked,
+       EXISTS (SELECT 1 FROM twitch_tokens tt
+               WHERE tt.user_id = u.id
+                 AND tt.scopes @> ARRAY['user:read:subscriptions']::text[])::boolean AS twitch_can_check
 FROM users u
 LEFT JOIN artists a ON a.user_id = u.id
 LEFT JOIN memberships m ON m.user_id = u.id
@@ -184,3 +189,82 @@ FROM audit_entries
 WHERE (sqlc.arg('before_id')::bigint = 0 OR id < sqlc.arg('before_id')::bigint)
 ORDER BY id DESC
 LIMIT sqlc.arg('max_rows');
+
+-- Twitch subscriber access ---------------------------------------------------
+
+-- name: GetTwitchIdentity :one
+SELECT provider_user_id FROM sign_in_identities WHERE user_id = $1 AND provider = 'twitch';
+
+-- name: SetArtistTwitchAccess :one
+UPDATE artists
+SET twitch_broadcaster_id = sqlc.narg('broadcaster_id'),
+    twitch_default_tier   = sqlc.narg('tier')
+WHERE id = sqlc.arg('id')
+RETURNING *;
+
+-- name: ClearArtistTwitchAccess :exec
+UPDATE artists SET twitch_broadcaster_id = NULL, twitch_default_tier = NULL
+WHERE user_id = $1 AND twitch_broadcaster_id IS NOT NULL;
+
+-- name: UpsertTwitchTokens :exec
+INSERT INTO twitch_tokens (user_id, access_token, refresh_token, scopes, expires_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, now())
+ON CONFLICT (user_id) DO UPDATE
+SET access_token = EXCLUDED.access_token, refresh_token = EXCLUDED.refresh_token,
+    scopes = EXCLUDED.scopes, expires_at = EXCLUDED.expires_at, updated_at = now();
+
+-- name: GetTwitchTokens :one
+SELECT * FROM twitch_tokens WHERE user_id = $1;
+
+-- name: LockTwitchTokens :one
+SELECT * FROM twitch_tokens WHERE user_id = $1 FOR UPDATE;
+
+-- name: DeleteTwitchTokens :exec
+DELETE FROM twitch_tokens WHERE user_id = $1;
+
+-- name: DeleteTwitchSubscriptions :exec
+DELETE FROM twitch_subscriptions WHERE user_id = $1;
+
+-- name: GetTwitchSubscription :one
+SELECT broadcaster_id, tier, checked_at FROM twitch_subscriptions
+WHERE user_id = $1 AND artist_id = $2;
+
+-- name: UpsertTwitchSubscription :exec
+INSERT INTO twitch_subscriptions (user_id, artist_id, broadcaster_id, tier, checked_at)
+VALUES ($1, $2, $3, $4, $5)
+ON CONFLICT (user_id, artist_id) DO UPDATE
+SET broadcaster_id = EXCLUDED.broadcaster_id, tier = EXCLUDED.tier, checked_at = EXCLUDED.checked_at;
+
+-- Artists whose current channel the listener was last found subscribed to.
+-- name: ListTwitchSubscribedArtists :many
+SELECT a.id, a.slug, a.name, a.image_key, s.tier
+FROM twitch_subscriptions s
+JOIN artists a ON a.id = s.artist_id
+WHERE s.user_id = $1 AND s.tier > 0
+  AND a.twitch_broadcaster_id = s.broadcaster_id AND a.suspended_at IS NULL
+ORDER BY lower(a.name), a.id;
+
+-- Artists with subscriber access whose channel is one of ids.
+-- name: ListTwitchArtistsByChannel :many
+SELECT id, twitch_broadcaster_id::text AS broadcaster_id FROM artists
+WHERE twitch_broadcaster_id = ANY(sqlc.arg('ids')::text[]) AND suspended_at IS NULL;
+
+-- Artists with subscriber access the listener was last found subscribed to.
+-- name: ListTwitchArtistsToRecheck :many
+SELECT a.id, a.twitch_broadcaster_id::text AS broadcaster_id
+FROM twitch_subscriptions s
+JOIN artists a ON a.id = s.artist_id
+WHERE s.user_id = $1 AND s.tier > 0
+  AND a.twitch_broadcaster_id IS NOT NULL AND a.suspended_at IS NULL;
+
+-- name: GetTwitchCheckedAt :one
+SELECT twitch_checked_at FROM users WHERE id = $1;
+
+-- name: SetTwitchCheckedAt :exec
+UPDATE users SET twitch_checked_at = sqlc.arg('checked_at')::timestamptz WHERE id = sqlc.arg('id');
+
+-- Claims a whole check for the listener unless one started after not_before.
+-- name: ClaimTwitchCheck :execrows
+UPDATE users SET twitch_checked_at = sqlc.arg('now')::timestamptz
+WHERE id = sqlc.arg('id')
+  AND (twitch_checked_at IS NULL OR twitch_checked_at < sqlc.arg('not_before')::timestamptz);

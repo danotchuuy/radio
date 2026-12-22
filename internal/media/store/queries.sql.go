@@ -210,21 +210,30 @@ func (q *Queries) GetAutosync(ctx context.Context, id uuid.UUID) (LyricsAutosync
 }
 
 const getPlayableTrack = `-- name: GetPlayableTrack :one
-SELECT t.id, t.artist_id, t.hls_prefix, t.duration_ms
+SELECT t.id, t.artist_id, t.hls_prefix, t.duration_ms,
+       a.twitch_broadcaster_id,
+       (CASE WHEN a.twitch_broadcaster_id IS NULL THEN 0
+             ELSE COALESCE(r.twitch_tier, a.twitch_default_tier, 0) END)::smallint AS twitch_tier
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
+LEFT JOIN releases r ON r.id = t.release_id
 WHERE t.id = $1 AND t.status = 'live' AND t.deleted_at IS NULL AND t.hls_prefix IS NOT NULL
   AND a.suspended_at IS NULL
 `
 
 type GetPlayableTrackRow struct {
-	ID         uuid.UUID
-	ArtistID   uuid.UUID
-	HlsPrefix  *string
-	DurationMs int32
+	ID                  uuid.UUID
+	ArtistID            uuid.UUID
+	HlsPrefix           *string
+	DurationMs          int32
+	TwitchBroadcasterID *string
+	TwitchTier          int16
 }
 
 // Playable: live, not withdrawn, converted, and the artist is not suspended.
+// twitch_tier is the Twitch subscription tier that unlocks the track without
+// a membership: the release's own rule, else the artist's default; 0 when
+// subscriber access is off or the release is for members only.
 func (q *Queries) GetPlayableTrack(ctx context.Context, id uuid.UUID) (GetPlayableTrackRow, error) {
 	row := q.db.QueryRow(ctx, getPlayableTrack, id)
 	var i GetPlayableTrackRow
@@ -233,6 +242,8 @@ func (q *Queries) GetPlayableTrack(ctx context.Context, id uuid.UUID) (GetPlayab
 		&i.ArtistID,
 		&i.HlsPrefix,
 		&i.DurationMs,
+		&i.TwitchBroadcasterID,
+		&i.TwitchTier,
 	)
 	return i, err
 }
@@ -390,18 +401,19 @@ func (q *Queries) InsertAutosync(ctx context.Context, arg InsertAutosyncParams) 
 }
 
 const insertPlaySession = `-- name: InsertPlaySession :one
-INSERT INTO play_sessions (user_id, track_id, artist_id, started_at, last_heartbeat_at, device, ip_hash)
-VALUES ($1, $2, $3, $6::timestamptz, $6::timestamptz, $4, $5)
+INSERT INTO play_sessions (user_id, track_id, artist_id, started_at, last_heartbeat_at, device, ip_hash, via_twitch)
+VALUES ($1, $2, $3, $7::timestamptz, $7::timestamptz, $4, $5, $6)
 RETURNING id
 `
 
 type InsertPlaySessionParams struct {
-	UserID   uuid.UUID
-	TrackID  uuid.UUID
-	ArtistID uuid.UUID
-	Device   string
-	IpHash   []byte
-	Now      time.Time
+	UserID    uuid.UUID
+	TrackID   uuid.UUID
+	ArtistID  uuid.UUID
+	Device    string
+	IpHash    []byte
+	ViaTwitch bool
+	Now       time.Time
 }
 
 func (q *Queries) InsertPlaySession(ctx context.Context, arg InsertPlaySessionParams) (uuid.UUID, error) {
@@ -411,6 +423,7 @@ func (q *Queries) InsertPlaySession(ctx context.Context, arg InsertPlaySessionPa
 		arg.ArtistID,
 		arg.Device,
 		arg.IpHash,
+		arg.ViaTwitch,
 		arg.Now,
 	)
 	var id uuid.UUID
@@ -527,7 +540,7 @@ func (q *Queries) LockMemberListening(ctx context.Context, userID uuid.UUID) err
 
 const lockPlaySession = `-- name: LockPlaySession :one
 SELECT p.id, p.user_id, p.track_id, p.started_at, p.last_heartbeat_at, p.ended_at, p.seconds_listened,
-       p.credited_seconds, t.duration_ms,
+       p.credited_seconds, t.duration_ms, p.via_twitch,
        (t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL)::boolean AS playable,
        -- An artist listening to their own music: allowed without a membership, never credited.
        (a.user_id = p.user_id)::boolean AS own_music
@@ -548,6 +561,7 @@ type LockPlaySessionRow struct {
 	SecondsListened int32
 	CreditedSeconds int32
 	DurationMs      int32
+	ViaTwitch       bool
 	Playable        bool
 	OwnMusic        bool
 }
@@ -565,6 +579,7 @@ func (q *Queries) LockPlaySession(ctx context.Context, id uuid.UUID) (LockPlaySe
 		&i.SecondsListened,
 		&i.CreditedSeconds,
 		&i.DurationMs,
+		&i.ViaTwitch,
 		&i.Playable,
 		&i.OwnMusic,
 	)

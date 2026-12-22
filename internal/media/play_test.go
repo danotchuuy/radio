@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
@@ -516,4 +517,91 @@ func TestLapsedMemberHeartbeatOnOthersMusicIsRefused(t *testing.T) {
 	if code, body := e.heartbeat(lapsed, sid); code != http.StatusPaymentRequired || errCode(body) != "membership_required" {
 		t.Fatalf("heartbeat after the membership lapsed: %d %v", code, body)
 	}
+}
+
+// fakeSubscribers answers Twitch tier checks from a map of user -> tier.
+type fakeSubscribers struct {
+	tiers map[uuid.UUID]int
+	err   error
+	calls []string // broadcaster ids asked about
+}
+
+func (f *fakeSubscribers) TwitchTier(_ context.Context, userID, _ uuid.UUID, broadcasterID string) (int, error) {
+	f.calls = append(f.calls, broadcasterID)
+	return f.tiers[userID], f.err
+}
+
+func TestTwitchSubscriberPlaysWithoutMembershipAndUncredited(t *testing.T) {
+	e := newEnv(t)
+	subs := &fakeSubscribers{tiers: map[uuid.UUID]int{}}
+	e.m.SetSubscriberChecker(subs)
+	artist := e.artist()
+	single := e.liveTrack(artist, 5*time.Minute) // in no release: the default tier
+	rel := e.release(artist)
+	inRelease := e.liveTrack(artist, 5*time.Minute)
+	e.exec(`UPDATE tracks SET release_id = $2 WHERE id = $1`, inRelease, rel)
+
+	fan := web.Identity{UserID: e.user()}
+	refused := func(track uuid.UUID, why string) {
+		t.Helper()
+		if code, body := e.do(fan, "POST", "/api/play/"+track.String(), nil); code != http.StatusPaymentRequired || errCode(body) != "membership_required" {
+			t.Fatalf("%s: %d %v", why, code, body)
+		}
+	}
+
+	// Access off: Twitch is not even asked.
+	subs.tiers[fan.UserID] = 3
+	refused(single, "access off")
+	if len(subs.calls) != 0 {
+		t.Fatalf("asked Twitch with access off: %v", subs.calls)
+	}
+
+	// Default Tier 2.
+	e.exec(`UPDATE artists SET twitch_broadcaster_id = 'chan-1', twitch_default_tier = 2 WHERE id = $1`, artist.ArtistID)
+	subs.tiers[fan.UserID] = 1
+	refused(single, "tier 1 against a tier 2 default")
+	subs.tiers[fan.UserID] = 2
+	sid := e.play(fan, single)
+	if subs.calls[len(subs.calls)-1] != "chan-1" {
+		t.Fatalf("asked about %v", subs.calls)
+	}
+	e.listen(fan, sid, 2*time.Minute, 10*time.Second)
+	var via bool
+	e.scan(`SELECT via_twitch FROM play_sessions WHERE id = $1`, []any{sid}, &via)
+	if s := e.session(sid); s.Listened != 120 || s.Credited != 0 || !via {
+		t.Fatalf("subscriber play: %+v via %v, want 120 listened, nothing credited", s, via)
+	}
+	if code, _ := e.do(fan, "POST", "/api/play/sessions/"+sid+"/end", nil); code != http.StatusNoContent {
+		t.Fatalf("end: %d", code)
+	}
+
+	// A release's own rule beats the default: lower, members only, back to the default.
+	subs.tiers[fan.UserID] = 1
+	e.exec(`UPDATE releases SET twitch_tier = 1 WHERE id = $1`, rel)
+	e.do(fan, "POST", "/api/play/sessions/"+e.play(fan, inRelease)+"/end", nil)
+	subs.tiers[fan.UserID] = 3
+	e.exec(`UPDATE releases SET twitch_tier = 0 WHERE id = $1`, rel)
+	refused(inRelease, "members-only release")
+	e.exec(`UPDATE releases SET twitch_tier = NULL WHERE id = $1`, rel)
+	e.do(fan, "POST", "/api/play/sessions/"+e.play(fan, inRelease)+"/end", nil)
+
+	// Twitch cannot be asked: no access.
+	subs.err = fmt.Errorf("twitch is down")
+	refused(single, "check failed")
+	subs.err = nil
+
+	// A member who also subscribes plays as a member, credited as usual.
+	member := fan
+	member.MemberActive = true
+	calls := len(subs.calls)
+	msid := e.play(member, single)
+	e.listen(member, msid, time.Minute, 10*time.Second)
+	e.scan(`SELECT via_twitch FROM play_sessions WHERE id = $1`, []any{msid}, &via)
+	if s := e.session(msid); s.Credited != 60 || via || len(subs.calls) != calls {
+		t.Fatalf("member play: %+v via %v, %d new checks", s, via, len(subs.calls)-calls)
+	}
+
+	// With no checker wired, subscriber access is off.
+	e.m.SetSubscriberChecker(nil)
+	refused(single, "no checker")
 }

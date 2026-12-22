@@ -150,7 +150,9 @@ export class PlayerController {
     const user = this.deps.getUser()
     // Artists hear their own music in full without a membership; those plays earn them nothing.
     const ownMusic = !!user?.artistId && track.artist.id === user.artistId
-    if (user?.membership?.active || ownMusic) {
+    // A Twitch subscriber may play an artist's music in full; the server decides, and a 402 falls back to the preview.
+    const twitch = !!user?.twitch?.canCheckSubscriptions
+    if (user?.membership?.active || ownMusic || twitch) {
       try {
         const grant = await this.deps.api.play(track.id, { device: 'web' })
         if (gen !== this.generation) {

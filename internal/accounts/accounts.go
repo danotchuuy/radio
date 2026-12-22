@@ -67,6 +67,7 @@ type Module struct {
 	discord    providerEndpoints
 	twitch     providerEndpoints
 	stateKey   []byte // signs the short-lived OAuth state cookie
+	tokenKey   []byte // seals stored Twitch tokens
 
 	// skipConfirmation: a development instance (DEV_MODE) treats every
 	// session as freshly confirmed and applies email changes at once.
@@ -96,6 +97,7 @@ func New(d *app.Deps) *Module {
 		discord:    discordEndpoints,
 		twitch:     twitchEndpoints,
 		stateKey:   deriveStateKey(d),
+		tokenKey:   deriveTokenKey(d),
 
 		skipConfirmation: d.Cfg.DevMode,
 	}
@@ -167,6 +169,8 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	mux.Handle("GET /api/me/identities", web.RequireUser(m.h(m.listIdentities)))
 	mux.Handle("DELETE /api/me/identities/{provider}", web.RequireUser(m.h(m.deleteIdentity)))
 	mux.Handle("GET /api/me/sessions", web.RequireUser(m.h(m.listSessions)))
+	mux.Handle("GET /api/me/twitch/subscriptions", web.RequireUser(m.h(m.getTwitchSubscriptions)))
+	mux.Handle("POST /api/me/twitch/subscriptions/refresh", web.RequireUser(m.h(m.refreshTwitchSubscriptions)))
 	mux.Handle("DELETE /api/me/sessions/{id}", web.RequireUser(m.h(m.deleteSession)))
 
 	mux.Handle("POST /api/artist", web.RequireUser(m.h(m.createArtist)))
@@ -178,6 +182,7 @@ func (m *Module) Routes(mux *http.ServeMux) {
 
 func (m *Module) Workers(w *river.Workers) {
 	river.AddWorker(w, &cleanupWorker{m: m})
+	river.AddWorker(w, &twitchCheckWorker{m: m})
 }
 
 func (m *Module) Periodic() []*river.PeriodicJob {

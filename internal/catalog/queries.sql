@@ -21,7 +21,7 @@ FROM artists
 WHERE slug = sqlc.arg(slug);
 
 -- name: ListReleases :many
-SELECT r.id, r.artist_id, r.title, r.kind, r.artwork_key, r.release_date, r.created_at,
+SELECT r.id, r.artist_id, r.title, r.kind, r.artwork_key, r.release_date, r.created_at, r.twitch_tier,
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key
 FROM releases r
 JOIN artists a ON a.id = r.artist_id
@@ -74,8 +74,8 @@ ORDER BY t.created_at DESC, t.id DESC
 LIMIT sqlc.arg(max_rows);
 
 -- name: InsertRelease :one
-INSERT INTO releases (artist_id, title, kind, release_date)
-VALUES (sqlc.arg(artist_id), sqlc.arg(title), sqlc.arg(kind), sqlc.narg(release_date))
+INSERT INTO releases (artist_id, title, kind, release_date, twitch_tier)
+VALUES (sqlc.arg(artist_id), sqlc.arg(title), sqlc.arg(kind), sqlc.narg(release_date), sqlc.narg(twitch_tier))
 RETURNING id;
 
 -- name: UpdateRelease :execrows
@@ -83,7 +83,9 @@ UPDATE releases SET
     title = COALESCE(sqlc.narg(title)::text, title),
     kind = COALESCE(sqlc.narg(kind)::text, kind),
     release_date = CASE WHEN sqlc.arg(set_release_date)::bool
-                        THEN sqlc.narg(release_date)::date ELSE release_date END
+                        THEN sqlc.narg(release_date)::date ELSE release_date END,
+    twitch_tier = CASE WHEN sqlc.arg(set_twitch_tier)::bool
+                       THEN sqlc.narg(twitch_tier)::smallint ELSE twitch_tier END
 WHERE id = sqlc.arg(id) AND artist_id = sqlc.arg(artist_id) AND deleted_at IS NULL;
 
 -- name: LockRelease :one

@@ -77,6 +77,21 @@ func (m *Module) handlePlay(w http.ResponseWriter, r *http.Request) error {
 	if len(req.Device) > maxDeviceLen {
 		req.Device = req.Device[:maxDeviceLen]
 	}
+	track, err := store.New(m.d.Pool).GetPlayableTrack(ctx, trackID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return web.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	viaTwitch := false
+	if !id.MemberActive && (!id.IsArtist() || track.ArtistID != id.ArtistID) {
+		// Asked before the transaction: it may wait on Twitch.
+		if !m.twitchUnlocks(r, id.UserID, track) {
+			return web.ErrMembership
+		}
+		viaTwitch = true
+	}
 	now := m.now().UTC()
 
 	tx, err := m.d.Pool.Begin(ctx)
@@ -86,16 +101,6 @@ func (m *Module) handlePlay(w http.ResponseWriter, r *http.Request) error {
 	defer tx.Rollback(ctx)
 	q := store.New(tx)
 
-	track, err := q.GetPlayableTrack(ctx, trackID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return web.ErrNotFound
-	}
-	if err != nil {
-		return err
-	}
-	if !id.MemberActive && (!id.IsArtist() || track.ArtistID != id.ArtistID) {
-		return web.ErrMembership
-	}
 	if err := q.LockMemberListening(ctx, id.UserID); err != nil {
 		return err
 	}
@@ -108,12 +113,13 @@ func (m *Module) handlePlay(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	sessionID, err := q.InsertPlaySession(ctx, store.InsertPlaySessionParams{
-		UserID:   id.UserID,
-		TrackID:  trackID,
-		ArtistID: track.ArtistID,
-		Device:   req.Device,
-		IpHash:   m.ipHash(r),
-		Now:      now,
+		UserID:    id.UserID,
+		TrackID:   trackID,
+		ArtistID:  track.ArtistID,
+		Device:    req.Device,
+		IpHash:    m.ipHash(r),
+		ViaTwitch: viaTwitch,
+		Now:       now,
 	})
 	if err != nil {
 		return err
@@ -131,6 +137,20 @@ func (m *Module) handlePlay(w http.ResponseWriter, r *http.Request) error {
 		HeartbeatSeconds: int(heartbeatInterval / time.Second),
 	})
 	return nil
+}
+
+// twitchUnlocks reports whether the listener's Twitch subscription meets the
+// tier that unlocks the track. Any failure to find out means no.
+func (m *Module) twitchUnlocks(r *http.Request, userID uuid.UUID, track store.GetPlayableTrackRow) bool {
+	if m.subscribers == nil || track.TwitchTier <= 0 || track.TwitchBroadcasterID == nil {
+		return false
+	}
+	tier, err := m.subscribers.TwitchTier(r.Context(), userID, track.ArtistID, *track.TwitchBroadcasterID)
+	if err != nil {
+		m.d.Log.WarnContext(r.Context(), "media: twitch subscription check failed", "err", err)
+		return false
+	}
+	return tier >= int(track.TwitchTier)
 }
 
 // POST /api/play/sessions/{id}/heartbeat
@@ -210,8 +230,9 @@ func (m *Module) recordListening(ctx context.Context, who web.Identity, sessionI
 		// Someone else's session: answer as if it does not exist.
 		return res, web.ErrNotFound
 	}
-	if !who.MemberActive && !s.OwnMusic {
-		// The membership lapsed while the track played.
+	if !who.MemberActive && !s.OwnMusic && !s.ViaTwitch {
+		// The membership lapsed while the track played. (A Twitch session
+		// keeps the access it was given until the track ends.)
 		return res, web.ErrMembership
 	}
 	res = listeningResult{trackID: s.TrackID, startedAt: s.StartedAt, previousAt: s.LastHeartbeatAt, now: now}
@@ -308,12 +329,13 @@ func accrue(seconds int, started, last, now time.Time, durationMs int) (int, tim
 }
 
 // credited is how much of a session's listening counts toward payouts:
-// nothing for an artist listening to their own music; nothing before 30
+// nothing for an artist listening to their own music; nothing for a listener
+// let in by a Twitch subscription (Twitch pays the artist); nothing before 30
 // seconds; nothing for plays of the same track beyond the per-day repeat
 // limit; and no more than 24 hours per member per UTC day.
 // A session belongs to the UTC day it started on.
 func (m *Module) credited(ctx context.Context, q *store.Queries, s store.LockPlaySessionRow, seconds int) (int, error) {
-	if s.OwnMusic || seconds < minCreditSeconds {
+	if s.OwnMusic || s.ViaTwitch || seconds < minCreditSeconds {
 		return 0, nil
 	}
 	dayStart := s.StartedAt.UTC().Truncate(24 * time.Hour)

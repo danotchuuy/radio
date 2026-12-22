@@ -5,6 +5,7 @@
 package media
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -32,9 +33,21 @@ type Module struct {
 	signer      *signer
 	rules       AbuseRules
 	now         func() time.Time
+	// Answers whether a listener's Twitch subscription unlocks an artist's
+	// music; nil turns subscriber access off.
+	subscribers SubscriberChecker
 }
 
 var _ app.Module = (*Module)(nil)
+
+// SubscriberChecker reports a listener's Twitch subscription tier to an
+// artist's channel (broadcasterID), 0 for none. internal/accounts implements it.
+type SubscriberChecker interface {
+	TwitchTier(ctx context.Context, userID, artistID uuid.UUID, broadcasterID string) (int, error)
+}
+
+// SetSubscriberChecker turns on Twitch subscriber access. Call before serving.
+func (m *Module) SetSubscriberChecker(c SubscriberChecker) { m.subscribers = c }
 
 // Options replaces the module's outside dependencies. The zero value means
 // "build it from the configuration", so cmd/radio calls New and tests call

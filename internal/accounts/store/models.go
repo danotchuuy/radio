@@ -11,21 +11,23 @@ import (
 )
 
 type Artist struct {
-	ID              uuid.UUID
-	UserID          uuid.UUID
-	Slug            string
-	Name            string
-	Bio             string
-	Links           []byte
-	ImageKey        *string
-	TermsVersion    *string
-	TermsAcceptedAt *time.Time
-	StripeAccountID *string
-	PayoutsEnabled  bool
-	PayoutsPaused   bool
-	Strikes         int32
-	SuspendedAt     *time.Time
-	CreatedAt       time.Time
+	ID                  uuid.UUID
+	UserID              uuid.UUID
+	Slug                string
+	Name                string
+	Bio                 string
+	Links               []byte
+	ImageKey            *string
+	TermsVersion        *string
+	TermsAcceptedAt     *time.Time
+	StripeAccountID     *string
+	PayoutsEnabled      bool
+	PayoutsPaused       bool
+	Strikes             int32
+	SuspendedAt         *time.Time
+	CreatedAt           time.Time
+	TwitchBroadcasterID *string
+	TwitchDefaultTier   *int16
 }
 
 type AuditEntry struct {
@@ -37,4 +39,13 @@ type AuditEntry struct {
 	SubjectID   string
 	Details     []byte
 	CreatedAt   time.Time
+}
+
+type TwitchToken struct {
+	UserID       uuid.UUID
+	AccessToken  []byte
+	RefreshToken []byte
+	Scopes       []string
+	ExpiresAt    time.Time
+	UpdatedAt    time.Time
 }

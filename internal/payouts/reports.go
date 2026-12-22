@@ -142,16 +142,18 @@ type dashboardMonth struct {
 }
 
 type artistDashboard struct {
-	Month        string           `json:"month"`
-	Closed       bool             `json:"closed"`
-	Plays        int64            `json:"plays"`
-	Listeners    int64            `json:"listeners"`
-	Seconds      int64            `json:"seconds"`
-	EarnedCents  int64            `json:"earnedCents"`
-	HeldCents    int64            `json:"heldCents"`
-	BalanceCents int64            `json:"balanceCents"`
-	Tracks       []dashboardTrack `json:"tracks"`
-	History      []dashboardMonth `json:"history"`
+	Month     string `json:"month"`
+	Closed    bool   `json:"closed"`
+	Plays     int64  `json:"plays"`
+	Listeners int64  `json:"listeners"`
+	Seconds   int64  `json:"seconds"`
+	// Plays by Twitch subscribers without a membership: not paid out.
+	SubscriberPlays int64            `json:"subscriberPlays"`
+	EarnedCents     int64            `json:"earnedCents"`
+	HeldCents       int64            `json:"heldCents"`
+	BalanceCents    int64            `json:"balanceCents"`
+	Tracks          []dashboardTrack `json:"tracks"`
+	History         []dashboardMonth `json:"history"`
 }
 
 // handleArtistDashboard shows one month (default: the current one). Listening
@@ -179,6 +181,9 @@ func (m *Module) handleArtistDashboard(w http.ResponseWriter, r *http.Request) e
 		return m.internal(r, err)
 	}
 	out.Plays, out.Listeners, out.Seconds = stats.Plays, stats.Listeners, stats.Seconds
+	if out.SubscriberPlays, err = q.ArtistMonthSubscriberPlays(ctx, store.ArtistMonthSubscriberPlaysParams{ArtistID: artist, MonthStart: month, MonthEnd: end}); err != nil {
+		return m.internal(r, err)
+	}
 
 	tracks, err := q.ArtistMonthTracks(ctx, store.ArtistMonthTracksParams{ArtistID: artist, MonthStart: month, MonthEnd: end})
 	if err != nil {
