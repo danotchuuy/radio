@@ -142,6 +142,7 @@ func (m *Module) loadReleases(ctx context.Context, f releaseFilter) ([]Release, 
 			Title: r.Title, Kind: r.Kind, ArtworkURL: m.urls.Art(r.ArtworkKey),
 			ReleaseDate: dateString(r.ReleaseDate), Tracks: []Track{}, TwitchTier: r.TwitchTier,
 			PatreonMinCents: r.PatreonMinCents, Genres: nonNil(r.Genres), PublishAt: future(r.PublishAt),
+			UPC: r.Upc,
 		}
 		index[r.ID], artwork[r.ID], ids[i] = i, r.ArtworkKey, r.ID
 	}
@@ -160,7 +161,7 @@ func (m *Module) loadReleases(ctx context.Context, f releaseFilter) ([]Release, 
 			ID: t.ID, ReleaseID: t.ReleaseID, Title: t.Title, Position: t.Position,
 			DurationMs: t.DurationMs, Credits: t.Credits, Status: t.Status,
 			PreviewKey: t.PreviewKey, ArtworkKey: artwork[*t.ReleaseID], TrackArtworkKey: t.TrackArtworkKey,
-			HasLyrics: t.HasLyrics,
+			HasLyrics: t.HasLyrics, ISRC: t.Isrc,
 		}, out[i].Artist))
 	}
 	return out, next, nil
@@ -193,7 +194,7 @@ func (m *Module) loadTracks(ctx context.Context, artistID uuid.UUID, standaloneL
 			ID: t.ID, ReleaseID: t.ReleaseID, Title: t.Title, Position: t.Position,
 			DurationMs: t.DurationMs, Credits: t.Credits, Status: t.Status,
 			PreviewKey: t.PreviewKey, ArtworkKey: t.ArtworkKey, TrackArtworkKey: t.TrackArtworkKey,
-			HasLyrics: t.HasLyrics,
+			HasLyrics: t.HasLyrics, ISRC: t.Isrc,
 		}, m.urls.Artist(t.ArtistID, t.ArtistSlug, t.ArtistName, t.ArtistImageKey))
 	}
 	return out, next, nil
@@ -215,7 +216,7 @@ func trackFromRow(u URLs, t store.GetTrackRow) Track {
 		ID: t.ID, ReleaseID: t.ReleaseID, Title: t.Title, Position: t.Position,
 		DurationMs: t.DurationMs, Credits: t.Credits, Status: t.Status,
 		PreviewKey: t.PreviewKey, ArtworkKey: t.ArtworkKey, TrackArtworkKey: t.TrackArtworkKey,
-		HasLyrics: t.HasLyrics,
+		HasLyrics: t.HasLyrics, ISRC: t.Isrc,
 	}, u.Artist(t.ArtistID, t.ArtistSlug, t.ArtistName, t.ArtistImageKey))
 }
 

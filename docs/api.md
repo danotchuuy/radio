@@ -168,12 +168,12 @@ type AuditEntry = { id: number; actor: string; actorUserId: string | null; actio
 | `GET /api/genres` | public | → `{items: GenreCount[]}`: the fixed genre list, in display order, with how many public releases each has |
 | `GET /api/artist/releases` | artist | list of `Release` (own, including non-live tracks) |
 | `POST /api/artist/releases` | artist | `{title,kind,releaseDate?,twitchTier?,patreonMinCents?,genres?,publishAt?}` → `Release` |
-| `PATCH /api/artist/releases/{id}` | artist | `{title?,kind?,releaseDate?,twitchTier?,patreonMinCents?,genres?,publishAt?}` → `Release`. `genres` replaces the list; `[]` clears it. `publishAt: null` publishes now (a scheduled release then counts as out from now); a time schedules it, 409 when the release is already out |
+| `PATCH /api/artist/releases/{id}` | artist | `{title?,kind?,releaseDate?,twitchTier?,patreonMinCents?,genres?,publishAt?,upc?}` → `Release`. `upc` is the 12 or 13 digits of a UPC or EAN barcode, check digit verified; null or "" clears it. `genres` replaces the list; `[]` clears it. `publishAt: null` publishes now (a scheduled release then counts as out from now); a time schedules it, 409 when the release is already out |
 | `DELETE /api/artist/releases/{id}` | artist, fresh | → 204 |
 | `GET /api/artist/tracks` | artist | list of `Track` (own, every status, including tracks with no release) |
 | `GET /api/artist/tracks/{id}` | artist | → `Track` (own, any status; used to poll conversion) |
 | `POST /api/artist/tracks` | artist | `{title,releaseId?,position?,credits?}` → `Track` (status `pending_upload`) |
-| `PATCH /api/artist/tracks/{id}` | artist | `{title?,releaseId?,position?,credits?}` → `Track` |
+| `PATCH /api/artist/tracks/{id}` | artist | `{title?,releaseId?,position?,credits?,isrc?}` → `Track`. `isrc` may have dashes or spaces and is stored as 12 characters; null or "" clears it; 409 when a track still on the site has it |
 | `DELETE /api/artist/tracks/{id}` | artist, fresh when the track is live | → 204 |
 | `POST /api/artist/tracks/{id}/single` | artist | `{title?,releaseDate?}` → `Release`: a new single holding just this track, titled like it unless `title` is given; the track's own artwork moves to the release. 409 when the track is already in a release or was taken down |
 
@@ -319,6 +319,13 @@ type MyAccess = { artist: ArtistCard; expiresAt: string }
 - `expiresAt` values are RFC 3339, in the future and at most a year ahead (422 otherwise).
 - Grants cover all of the artist's music, including releases marked members-only for Twitch or
   Patreon.
+
+### Standard identifiers
+
+`Track.isrc` (12 characters, no dashes) and `Release.upc` (12 or 13 digits) are left out of the
+JSON when not set. They are the groundwork for DDEX: sales and usage reports and delivery to stores
+need them, and the site does not issue either; artists get them from a distributor or their
+national ISRC agency. The reports themselves are not built.
 
 ## Stations — `internal/stations`
 
