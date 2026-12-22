@@ -12,6 +12,46 @@ import (
 	"github.com/google/uuid"
 )
 
+const artistCountedPlays = `-- name: ArtistCountedPlays :one
+SELECT count(*)::bigint FROM play_sessions WHERE artist_id = $1 AND credited_seconds > 0
+`
+
+// Counted plays by paying members, which raise the storage allowance.
+func (q *Queries) ArtistCountedPlays(ctx context.Context, artistID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, artistCountedPlays, artistID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const artistStorageUsed = `-- name: ArtistStorageUsed :one
+SELECT COALESCE(SUM(COALESCE(original_bytes, 0) + CASE WHEN hls_prefix IS NOT NULL THEN COALESCE(stream_bytes, 0) ELSE 0 END), 0)::bigint AS used,
+       count(*) FILTER (WHERE original_key IS NOT NULL AND original_bytes IS NULL)::bigint AS unmeasured
+FROM tracks
+WHERE artist_id = $1 AND deleted_at IS NULL
+  -- A track being uploaded again no longer counts its old file.
+  AND ($2::uuid IS NULL OR id <> $2::uuid)
+`
+
+type ArtistStorageUsedParams struct {
+	ArtistID uuid.UUID
+	ExceptID *uuid.UUID
+}
+
+type ArtistStorageUsedRow struct {
+	Used       int64
+	Unmeasured int64
+}
+
+// What an artist's tracks take up. A withdrawn (deleted) track stops counting
+// at once; a taken-down one keeps counting, since its original is kept.
+func (q *Queries) ArtistStorageUsed(ctx context.Context, arg ArtistStorageUsedParams) (ArtistStorageUsedRow, error) {
+	row := q.db.QueryRow(ctx, artistStorageUsed, arg.ArtistID, arg.ExceptID)
+	var i ArtistStorageUsedRow
+	err := row.Scan(&i.Used, &i.Unmeasured)
+	return i, err
+}
+
 const clearTrackStreams = `-- name: ClearTrackStreams :exec
 UPDATE tracks SET hls_prefix = NULL, preview_key = NULL, enc_key = NULL WHERE id = $1
 `
@@ -133,6 +173,22 @@ func (q *Queries) CountNewerLiveSessions(ctx context.Context, arg CountNewerLive
 	return count, err
 }
 
+const countTracksCreatedSince = `-- name: CountTracksCreatedSince :one
+SELECT count(*)::bigint FROM tracks WHERE artist_id = $1 AND created_at >= $2::timestamptz
+`
+
+type CountTracksCreatedSinceParams struct {
+	ArtistID uuid.UUID
+	Since    time.Time
+}
+
+func (q *Queries) CountTracksCreatedSince(ctx context.Context, arg CountTracksCreatedSinceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countTracksCreatedSince, arg.ArtistID, arg.Since)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const endPlaySession = `-- name: EndPlaySession :exec
 UPDATE play_sessions
 SET ended_at = $4::timestamptz, seconds_listened = $2, credited_seconds = $3
@@ -185,6 +241,44 @@ func (q *Queries) FinishAutosync(ctx context.Context, arg FinishAutosyncParams) 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const getArtistIDBySlug = `-- name: GetArtistIDBySlug :one
+SELECT id, name FROM artists WHERE slug = $1
+`
+
+type GetArtistIDBySlugRow struct {
+	ID   uuid.UUID
+	Name string
+}
+
+func (q *Queries) GetArtistIDBySlug(ctx context.Context, slug string) (GetArtistIDBySlugRow, error) {
+	row := q.db.QueryRow(ctx, getArtistIDBySlug, slug)
+	var i GetArtistIDBySlugRow
+	err := row.Scan(&i.ID, &i.Name)
+	return i, err
+}
+
+const getArtistLimits = `-- name: GetArtistLimits :one
+
+SELECT artist_id, max_file_mb, max_minutes, tracks_per_day, storage_mb, note, updated_by, updated_at FROM artist_limits WHERE artist_id = $1
+`
+
+// Upload limits ---------------------------------------------------------------
+func (q *Queries) GetArtistLimits(ctx context.Context, artistID uuid.UUID) (ArtistLimit, error) {
+	row := q.db.QueryRow(ctx, getArtistLimits, artistID)
+	var i ArtistLimit
+	err := row.Scan(
+		&i.ArtistID,
+		&i.MaxFileMb,
+		&i.MaxMinutes,
+		&i.TracksPerDay,
+		&i.StorageMb,
+		&i.Note,
+		&i.UpdatedBy,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const getAutosync = `-- name: GetAutosync :one
@@ -258,6 +352,17 @@ func (q *Queries) GetPlayableTrack(ctx context.Context, id uuid.UUID) (GetPlayab
 		&i.Released,
 	)
 	return i, err
+}
+
+const getTrackArtistID = `-- name: GetTrackArtistID :one
+SELECT artist_id FROM tracks WHERE id = $1
+`
+
+func (q *Queries) GetTrackArtistID(ctx context.Context, id uuid.UUID) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, getTrackArtistID, id)
+	var artist_id uuid.UUID
+	err := row.Scan(&artist_id)
+	return artist_id, err
 }
 
 const getTrackForAutosync = `-- name: GetTrackForAutosync :one
@@ -519,6 +624,39 @@ func (q *Queries) ListTracksToReconvert(ctx context.Context, limit int32) ([]uui
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnmeasuredOriginals = `-- name: ListUnmeasuredOriginals :many
+SELECT id, original_key FROM tracks
+WHERE original_key IS NOT NULL AND original_bytes IS NULL AND deleted_at IS NULL
+ORDER BY created_at
+LIMIT 50
+`
+
+type ListUnmeasuredOriginalsRow struct {
+	ID          uuid.UUID
+	OriginalKey *string
+}
+
+// Originals from before sizes were recorded, measured a few at a time.
+func (q *Queries) ListUnmeasuredOriginals(ctx context.Context) ([]ListUnmeasuredOriginalsRow, error) {
+	rows, err := q.db.Query(ctx, listUnmeasuredOriginals)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUnmeasuredOriginalsRow
+	for rows.Next() {
+		var i ListUnmeasuredOriginalsRow
+		if err := rows.Scan(&i.ID, &i.OriginalKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -821,6 +959,20 @@ func (q *Queries) SetArtistImage(ctx context.Context, arg SetArtistImageParams) 
 	return err
 }
 
+const setOriginalBytes = `-- name: SetOriginalBytes :exec
+UPDATE tracks SET original_bytes = $2 WHERE id = $1
+`
+
+type SetOriginalBytesParams struct {
+	ID            uuid.UUID
+	OriginalBytes *int64
+}
+
+func (q *Queries) SetOriginalBytes(ctx context.Context, arg SetOriginalBytesParams) error {
+	_, err := q.db.Exec(ctx, setOriginalBytes, arg.ID, arg.OriginalBytes)
+	return err
+}
+
 const setReleaseArtwork = `-- name: SetReleaseArtwork :exec
 UPDATE releases SET artwork_key = $2 WHERE id = $1
 `
@@ -832,6 +984,20 @@ type SetReleaseArtworkParams struct {
 
 func (q *Queries) SetReleaseArtwork(ctx context.Context, arg SetReleaseArtworkParams) error {
 	_, err := q.db.Exec(ctx, setReleaseArtwork, arg.ID, arg.ArtworkKey)
+	return err
+}
+
+const setStreamBytes = `-- name: SetStreamBytes :exec
+UPDATE tracks SET stream_bytes = $2 WHERE id = $1
+`
+
+type SetStreamBytesParams struct {
+	ID          uuid.UUID
+	StreamBytes *int64
+}
+
+func (q *Queries) SetStreamBytes(ctx context.Context, arg SetStreamBytesParams) error {
+	_, err := q.db.Exec(ctx, setStreamBytes, arg.ID, arg.StreamBytes)
 	return err
 }
 
@@ -944,4 +1110,48 @@ func (q *Queries) UpdatePlaySession(ctx context.Context, arg UpdatePlaySessionPa
 		arg.CreditedSeconds,
 	)
 	return err
+}
+
+const upsertArtistLimits = `-- name: UpsertArtistLimits :one
+INSERT INTO artist_limits (artist_id, max_file_mb, max_minutes, tracks_per_day, storage_mb, note, updated_by, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+ON CONFLICT (artist_id) DO UPDATE
+SET max_file_mb = EXCLUDED.max_file_mb, max_minutes = EXCLUDED.max_minutes,
+    tracks_per_day = EXCLUDED.tracks_per_day, storage_mb = EXCLUDED.storage_mb,
+    note = EXCLUDED.note, updated_by = EXCLUDED.updated_by, updated_at = now()
+RETURNING artist_id, max_file_mb, max_minutes, tracks_per_day, storage_mb, note, updated_by, updated_at
+`
+
+type UpsertArtistLimitsParams struct {
+	ArtistID     uuid.UUID
+	MaxFileMb    *int32
+	MaxMinutes   *int32
+	TracksPerDay *int32
+	StorageMb    *int64
+	Note         string
+	UpdatedBy    *uuid.UUID
+}
+
+func (q *Queries) UpsertArtistLimits(ctx context.Context, arg UpsertArtistLimitsParams) (ArtistLimit, error) {
+	row := q.db.QueryRow(ctx, upsertArtistLimits,
+		arg.ArtistID,
+		arg.MaxFileMb,
+		arg.MaxMinutes,
+		arg.TracksPerDay,
+		arg.StorageMb,
+		arg.Note,
+		arg.UpdatedBy,
+	)
+	var i ArtistLimit
+	err := row.Scan(
+		&i.ArtistID,
+		&i.MaxFileMb,
+		&i.MaxMinutes,
+		&i.TracksPerDay,
+		&i.StorageMb,
+		&i.Note,
+		&i.UpdatedBy,
+		&i.UpdatedAt,
+	)
+	return i, err
 }

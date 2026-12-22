@@ -121,6 +121,22 @@ func (m *Module) convert(ctx context.Context, trackID uuid.UUID, wantETag string
 	if duration < time.Second {
 		return fmt.Errorf("%w: the audio is shorter than one second", errUnusableSource)
 	}
+	q := store.New(m.d.Pool)
+	artistID, err := q.GetTrackArtistID(ctx, trackID)
+	if err != nil {
+		return err
+	}
+	limits, _, err := m.limitsFor(ctx, q, artistID)
+	if err != nil {
+		return err
+	}
+	if duration > time.Duration(limits.MaxMinutes)*time.Minute {
+		return fmt.Errorf("%w: the track is longer than the %d-minute limit", errUnusableSource, limits.MaxMinutes)
+	}
+	streamBytes, err := dirSize(outDir)
+	if err != nil {
+		return err
+	}
 
 	// Replace whatever an earlier attempt or an earlier upload left behind.
 	prefix := hlsPrefix(trackID)
@@ -186,6 +202,9 @@ func (m *Module) convert(ctx context.Context, trackID uuid.UUID, wantETag string
 		}
 		return m.storage.Delete(ctx, pk)
 	}
+	if err := store.New(tx).SetStreamBytes(ctx, store.SetStreamBytesParams{ID: trackID, StreamBytes: &streamBytes}); err != nil {
+		return err
+	}
 	if err := audit.Write(ctx, tx, audit.Entry{
 		Actor: "system", Action: "track.live", SubjectType: "track", SubjectID: trackID.String(),
 		Details: map[string]any{"durationMs": duration.Milliseconds(), "segments": segments},
@@ -245,6 +264,25 @@ func (m *Module) download(ctx context.Context, key, dst, wantETag string) error 
 		return fmt.Errorf("%w: the uploaded file is too large", errUnusableSource)
 	}
 	return nil
+}
+
+// dirSize adds up the files conversion wrote: the stream and the preview.
+func dirSize(dir string) (int64, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0, err
+	}
+	var n int64
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			return 0, err
+		}
+		if info.Mode().IsRegular() {
+			n += info.Size()
+		}
+	}
+	return n, nil
 }
 
 func (m *Module) putFile(ctx context.Context, key, path, contentType string) error {

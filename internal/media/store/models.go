@@ -10,6 +10,17 @@ import (
 	"github.com/google/uuid"
 )
 
+type ArtistLimit struct {
+	ArtistID     uuid.UUID
+	MaxFileMb    *int32
+	MaxMinutes   *int32
+	TracksPerDay *int32
+	StorageMb    *int64
+	Note         string
+	UpdatedBy    *uuid.UUID
+	UpdatedAt    time.Time
+}
+
 type LyricsAutosync struct {
 	ID          uuid.UUID
 	TrackID     uuid.UUID

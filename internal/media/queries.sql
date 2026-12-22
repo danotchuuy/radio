@@ -220,3 +220,53 @@ UPDATE lyrics_autosyncs
 SET status = sqlc.arg(status), result = sqlc.narg(result), error = sqlc.narg(error),
     finished_at = sqlc.arg(now)::timestamptz
 WHERE id = $1 AND status = 'running';
+
+-- Upload limits ---------------------------------------------------------------
+
+-- name: GetArtistLimits :one
+SELECT * FROM artist_limits WHERE artist_id = $1;
+
+-- name: UpsertArtistLimits :one
+INSERT INTO artist_limits (artist_id, max_file_mb, max_minutes, tracks_per_day, storage_mb, note, updated_by, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+ON CONFLICT (artist_id) DO UPDATE
+SET max_file_mb = EXCLUDED.max_file_mb, max_minutes = EXCLUDED.max_minutes,
+    tracks_per_day = EXCLUDED.tracks_per_day, storage_mb = EXCLUDED.storage_mb,
+    note = EXCLUDED.note, updated_by = EXCLUDED.updated_by, updated_at = now()
+RETURNING *;
+
+-- What an artist's tracks take up. A withdrawn (deleted) track stops counting
+-- at once; a taken-down one keeps counting, since its original is kept.
+-- name: ArtistStorageUsed :one
+SELECT COALESCE(SUM(COALESCE(original_bytes, 0) + CASE WHEN hls_prefix IS NOT NULL THEN COALESCE(stream_bytes, 0) ELSE 0 END), 0)::bigint AS used,
+       count(*) FILTER (WHERE original_key IS NOT NULL AND original_bytes IS NULL)::bigint AS unmeasured
+FROM tracks
+WHERE artist_id = sqlc.arg(artist_id) AND deleted_at IS NULL
+  -- A track being uploaded again no longer counts its old file.
+  AND (sqlc.narg(except_id)::uuid IS NULL OR id <> sqlc.narg(except_id)::uuid);
+
+-- Counted plays by paying members, which raise the storage allowance.
+-- name: ArtistCountedPlays :one
+SELECT count(*)::bigint FROM play_sessions WHERE artist_id = $1 AND credited_seconds > 0;
+
+-- name: SetOriginalBytes :exec
+UPDATE tracks SET original_bytes = $2 WHERE id = $1;
+
+-- name: SetStreamBytes :exec
+UPDATE tracks SET stream_bytes = $2 WHERE id = $1;
+
+-- Originals from before sizes were recorded, measured a few at a time.
+-- name: ListUnmeasuredOriginals :many
+SELECT id, original_key FROM tracks
+WHERE original_key IS NOT NULL AND original_bytes IS NULL AND deleted_at IS NULL
+ORDER BY created_at
+LIMIT 50;
+
+-- name: GetArtistIDBySlug :one
+SELECT id, name FROM artists WHERE slug = $1;
+
+-- name: GetTrackArtistID :one
+SELECT artist_id FROM tracks WHERE id = $1;
+
+-- name: CountTracksCreatedSince :one
+SELECT count(*)::bigint FROM tracks WHERE artist_id = $1 AND created_at >= sqlc.arg(since)::timestamptz;

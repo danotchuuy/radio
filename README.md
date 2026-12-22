@@ -56,6 +56,7 @@ what happens when a setting is missing, is in [docs/configuration.md](docs/confi
 | Letting artists' Patreon patrons listen | `PATREON_CLIENT_ID`, `PATREON_CLIENT_SECRET` |
 | Memberships and artist payouts | `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET` |
 | Uploads and conversion | `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, and ffmpeg |
+| Upload limits (defaults apply when unset) | `UPLOAD_MAX_MB`, `UPLOAD_MAX_MINUTES`, `UPLOADS_PER_DAY`, `STORAGE_BASE_MB`, `STORAGE_MB_PER_1000_PLAYS`, `STORAGE_MAX_MB` |
 | Streaming | `MEDIA_BASE_URL`, `TOKEN_SIGNING_KEY`, and the edge Worker's variables |
 | Automatic lyric sync | `LYRICS_SYNC_MODEL`, a whisper model file mounted in the worker; or `LYRICS_SYNC_URL` and `LYRICS_SYNC_TOKEN` for the lyrics service on a faster machine ([deploy/lyrics](deploy/lyrics/README.md)) |
 | Running behind the Cloudflare tunnel | `CLIENT_IP_HEADER=CF-Connecting-IP` |

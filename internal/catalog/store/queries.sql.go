@@ -636,18 +636,24 @@ func (q *Queries) ListUpcomingReleases(ctx context.Context, artistID uuid.UUID) 
 }
 
 const lockArtistForUpload = `-- name: LockArtistForUpload :one
-SELECT terms_accepted_at, suspended_at FROM artists WHERE id = $1 FOR UPDATE
+SELECT a.terms_accepted_at, a.suspended_at, l.tracks_per_day
+FROM artists a
+LEFT JOIN artist_limits l ON l.artist_id = a.id
+WHERE a.id = $1
+FOR UPDATE OF a
 `
 
 type LockArtistForUploadRow struct {
 	TermsAcceptedAt *time.Time
 	SuspendedAt     *time.Time
+	TracksPerDay    *int32
 }
 
+// tracks_per_day is an admin's override (artist_limits belongs to media).
 func (q *Queries) LockArtistForUpload(ctx context.Context, id uuid.UUID) (LockArtistForUploadRow, error) {
 	row := q.db.QueryRow(ctx, lockArtistForUpload, id)
 	var i LockArtistForUploadRow
-	err := row.Scan(&i.TermsAcceptedAt, &i.SuspendedAt)
+	err := row.Scan(&i.TermsAcceptedAt, &i.SuspendedAt, &i.TracksPerDay)
 	return i, err
 }
 
