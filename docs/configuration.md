@@ -163,6 +163,7 @@ from Stripe.
 | `R2_BUCKET` | empty | The one bucket. Prefixes: `originals/`, `hls/`, `previews/`, `art/` |
 | `MEDIA_BASE_URL` | empty | Public address of the edge Worker in front of the bucket |
 | `FFMPEG_PATH` | `ffmpeg` | ffmpeg executable, needed in worker mode. The container image includes it. |
+| `FPCALC_PATH` | `fpcalc` | Chromaprint's fpcalc, for the duplicate check on upload (worker mode). The container image includes it. `off` turns the check off |
 | `TOKEN_SIGNING_KEY` | empty | Base64 Ed25519 seed that signs playback tokens: `openssl rand -base64 32` |
 | `TOKEN_TTL` | `20m` | Lifetime of a playback token |
 | `UPLOADS_PER_DAY` | `10` | New tracks an artist may create per day |

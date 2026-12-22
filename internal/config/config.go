@@ -66,6 +66,7 @@ type Config struct {
 	R2Bucket          string // one bucket; prefixes: originals/, hls/, previews/, art/
 	MediaBaseURL      string // public URL of the edge Worker in front of the bucket
 	FFmpegPath        string
+	FpcalcPath        string // Chromaprint's fpcalc, for the duplicate check; empty turns it off
 
 	// Automatic lyric sync: the worker runs whisper.cpp on the track to
 	// suggest line times. Off unless a model file is set. LyricsSyncModel must
@@ -216,6 +217,7 @@ func Load() (*Config, error) {
 		R2Bucket:          env("R2_BUCKET", ""),
 		MediaBaseURL:      strings.TrimRight(env("MEDIA_BASE_URL", ""), "/"),
 		FFmpegPath:        env("FFMPEG_PATH", "ffmpeg"),
+		FpcalcPath:        fpcalcPath(),
 
 		LyricsSyncModel:    env("LYRICS_SYNC_MODEL", ""),
 		LyricsSyncDTW:      env("LYRICS_SYNC_DTW", ""),
@@ -272,6 +274,16 @@ func Load() (*Config, error) {
 
 func (c *Config) RunsWeb() bool    { return c.Mode == "web" || c.Mode == "all" }
 func (c *Config) RunsWorker() bool { return c.Mode == "worker" || c.Mode == "all" }
+
+// fpcalcPath is FPCALC_PATH, "fpcalc" when unset, and empty (no duplicate
+// check) when it is "off".
+func fpcalcPath() string {
+	v := env("FPCALC_PATH", "fpcalc")
+	if v == "off" {
+		return ""
+	}
+	return v
+}
 
 func env(k, def string) string {
 	if v, ok := os.LookupEnv(k); ok && v != "" {

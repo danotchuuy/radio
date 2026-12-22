@@ -25,9 +25,11 @@ import (
 
 // Module implements app.Module.
 type Module struct {
-	d          *app.Deps
-	storage    Storage
-	transcoder Transcoder
+	d             *app.Deps
+	storage       Storage
+	transcoder    Transcoder
+	fingerprinter Fingerprinter // nil: no duplicate check
+	rejecter      DuplicateRejecter
 	// Hears the words in a track for automatic lyric sync.
 	transcriber Transcriber
 	signer      *signer
@@ -69,8 +71,10 @@ type Options struct {
 	Storage     Storage
 	Transcoder  Transcoder
 	Transcriber Transcriber
-	Now         func() time.Time
-	Rules       *AbuseRules
+	// Fingerprinter for the duplicate check; built from FPCALC_PATH when nil.
+	Fingerprinter Fingerprinter
+	Now           func() time.Time
+	Rules         *AbuseRules
 }
 
 // New builds the module from d.Cfg.
@@ -78,7 +82,7 @@ func New(d *app.Deps) (*Module, error) { return NewWithOptions(d, Options{}) }
 
 func NewWithOptions(d *app.Deps, o Options) (*Module, error) {
 	cfg := d.Cfg
-	m := &Module{d: d, storage: o.Storage, transcoder: o.Transcoder, transcriber: o.Transcriber, now: o.Now}
+	m := &Module{d: d, storage: o.Storage, transcoder: o.Transcoder, transcriber: o.Transcriber, fingerprinter: o.Fingerprinter, now: o.Now}
 
 	if m.now == nil {
 		m.now = time.Now
@@ -93,6 +97,9 @@ func NewWithOptions(d *app.Deps, o Options) (*Module, error) {
 	}
 	if m.transcoder == nil {
 		m.transcoder = ffmpegTranscoder{Path: cfg.FFmpegPath}
+	}
+	if m.fingerprinter == nil && cfg.FpcalcPath != "" {
+		m.fingerprinter = fpcalc{path: cfg.FpcalcPath}
 	}
 	if m.transcriber == nil {
 		var h whisper.Hearer
@@ -153,6 +160,8 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	mux.Handle("GET /api/artist/limits", artist(m.handleArtistLimits))
 	mux.Handle("GET /api/admin/artists/{slug}/limits", web.RequireAdmin(m.handler(m.handleAdminLimitsGet)))
 	mux.Handle("PUT /api/admin/artists/{slug}/limits", web.RequireAdmin(m.handler(m.handleAdminLimitsPut)))
+	mux.Handle("GET /api/admin/duplicates", web.RequireAdmin(m.handler(m.handleListDuplicates)))
+	mux.Handle("POST /api/admin/duplicates/{id}/resolve", web.RequireAdmin(m.handler(m.handleResolveDuplicate)))
 	mux.Handle("POST /api/artist/tracks/{id}/upload", artist(m.handleTrackUpload))
 	mux.Handle("POST /api/artist/tracks/{id}/upload/complete", artist(m.handleTrackUploadComplete))
 	mux.Handle("POST /api/artist/releases/{id}/artwork", artist(m.handleArtworkUpload))
