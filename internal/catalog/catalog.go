@@ -129,7 +129,7 @@ func (m *Module) loadReleases(ctx context.Context, f releaseFilter) ([]Release, 
 	if len(rows) > f.limit {
 		rows = rows[:f.limit]
 		last := rows[len(rows)-1]
-		next = TimeCursor(last.CreatedAt, last.ID)
+		next = TimeCursor(last.OutAt, last.ID)
 	}
 
 	out := make([]Release, len(rows))
@@ -141,7 +141,7 @@ func (m *Module) loadReleases(ctx context.Context, f releaseFilter) ([]Release, 
 			ID: r.ID, Artist: m.urls.Artist(r.ArtistID, r.ArtistSlug, r.ArtistName, r.ArtistImageKey),
 			Title: r.Title, Kind: r.Kind, ArtworkURL: m.urls.Art(r.ArtworkKey),
 			ReleaseDate: dateString(r.ReleaseDate), Tracks: []Track{}, TwitchTier: r.TwitchTier,
-			PatreonMinCents: r.PatreonMinCents, Genres: nonNil(r.Genres),
+			PatreonMinCents: r.PatreonMinCents, Genres: nonNil(r.Genres), PublishAt: future(r.PublishAt),
 		}
 		index[r.ID], artwork[r.ID], ids[i] = i, r.ArtworkKey, r.ID
 	}
@@ -275,9 +275,18 @@ func (m *Module) artistPage(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	rows, err := m.q.ListUpcomingReleases(r.Context(), a.ID)
+	if err != nil {
+		return err
+	}
+	upcoming := []Upcoming{}
+	for _, u := range rows {
+		upcoming = append(upcoming, Upcoming{ID: u.ID, Title: u.Title, Kind: u.Kind, ArtworkURL: m.urls.Art(u.ArtworkKey), PublishAt: u.PublishAt.UTC()})
+	}
 	web.WriteJSON(w, http.StatusOK, ArtistPage{
 		ArtistCard: m.urls.Artist(a.ID, a.Slug, a.Name, a.ImageKey),
 		Bio:        a.Bio, Links: profileLinks(a.Links), Releases: releases, Tracks: tracks, Genres: artistGenres(releases),
+		Upcoming: upcoming,
 	})
 	return nil
 }
@@ -301,7 +310,7 @@ func (m *Module) getTrack(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	t, err := m.q.GetTrack(r.Context(), id)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (t.Status != StatusLive || t.ArtistSuspendedAt != nil)) {
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (t.Status != StatusLive || t.ArtistSuspendedAt != nil || !t.Released)) {
 		return web.ErrNotFound
 	}
 	if err != nil {

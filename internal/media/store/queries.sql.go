@@ -217,7 +217,9 @@ SELECT t.id, t.artist_id, t.hls_prefix, t.duration_ms,
        a.patreon_campaign_id,
        -- The same for patrons: the lowest pledge in cents, 0 for no access.
        (CASE WHEN a.patreon_campaign_id IS NULL THEN 0
-             ELSE COALESCE(r.patreon_min_cents, a.patreon_min_cents, 0) END)::integer AS patreon_min_cents
+             ELSE COALESCE(r.patreon_min_cents, a.patreon_min_cents, 0) END)::integer AS patreon_min_cents,
+       -- A scheduled release's tracks play only for their artist until it is out.
+       radio_release_out(t.release_id) AS released
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -234,6 +236,7 @@ type GetPlayableTrackRow struct {
 	TwitchTier          int16
 	PatreonCampaignID   *string
 	PatreonMinCents     int32
+	Released            bool
 }
 
 // Playable: live, not withdrawn, converted, and the artist is not suspended.
@@ -252,6 +255,7 @@ func (q *Queries) GetPlayableTrack(ctx context.Context, id uuid.UUID) (GetPlayab
 		&i.TwitchTier,
 		&i.PatreonCampaignID,
 		&i.PatreonMinCents,
+		&i.Released,
 	)
 	return i, err
 }
@@ -551,7 +555,8 @@ func (q *Queries) LockMemberListening(ctx context.Context, userID uuid.UUID) err
 const lockPlaySession = `-- name: LockPlaySession :one
 SELECT p.id, p.user_id, p.track_id, p.started_at, p.last_heartbeat_at, p.ended_at, p.seconds_listened,
        p.credited_seconds, t.duration_ms, p.via_twitch, p.via_patreon,
-       (t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL)::boolean AS playable,
+       (t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL
+        AND (radio_release_out(t.release_id) OR a.user_id = p.user_id))::boolean AS playable,
        -- An artist listening to their own music: allowed without a membership, never credited.
        (a.user_id = p.user_id)::boolean AS own_music
 FROM play_sessions p

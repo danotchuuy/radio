@@ -417,26 +417,36 @@ on('GET', '/api/artists/{slug}', (_c, slug) => {
     ...a,
     bio: p.bio,
     links: db.withPlatforms(p.links),
-    releases: db.releases.filter((r) => r.artist.id === a.id).map((r) => db.releaseWithTracks(r, false)).filter((r) => r.tracks.length),
+    releases: publicReleases().filter((r) => r.artist.id === a.id),
     tracks: db.tracks.filter((t) => t.artist.id === a.id && !t.releaseId && t.status === 'live'),
     genres: [] as string[],
+    upcoming: db.releases
+      .filter((r) => r.artist.id === a.id && db.scheduled(r))
+      .sort((x, y) => x.publishAt!.localeCompare(y.publishAt!) || x.id.localeCompare(y.id))
+      .slice(0, 10)
+      .map((r) => ({ id: r.id, title: r.title, kind: r.kind, artworkUrl: r.artworkUrl, publishAt: r.publishAt! })),
   } satisfies T.ArtistPage
   page.genres = artistGenres(page.releases)
   return page
 })
-on('GET', '/api/releases/{id}', (_c, id) => db.releaseWithTracks(db.releases.find((r) => r.id === id) ?? fail(404, 'not_found', 'Release not found.'), false))
-on('GET', '/api/tracks/{id}', (_c, id) => db.tracks.find((t) => t.id === id && t.status === 'live') ?? fail(404, 'not_found', 'Track not found.'))
+on('GET', '/api/releases/{id}', (_c, id) => db.releaseWithTracks(db.releases.find((r) => r.id === id && !db.scheduled(r)) ?? fail(404, 'not_found', 'Release not found.'), false))
+on('GET', '/api/tracks/{id}', (_c, id) => db.tracks.find((t) => t.id === id && db.publicTrack(t)) ?? fail(404, 'not_found', 'Track not found.'))
 on('GET', '/api/tracks/{id}/lyrics', (_c, id) => {
-  const t = db.tracks.find((x) => x.id === id && x.status === 'live') ?? fail(404, 'not_found', 'Track not found.')
+  const t = db.tracks.find((x) => x.id === id && db.publicTrack(x)) ?? fail(404, 'not_found', 'Track not found.')
   return lyricsOf(t.id)
 })
-/** Releases the public can see: those with a live track. */
-const publicReleases = () => db.releases.map((r) => db.releaseWithTracks(r, false)).filter((r) => r.tracks.length)
+/** Releases the public can see: those with a live track that are not scheduled, newest out first. */
+const publicReleases = () =>
+  db.releases
+    .filter((r) => !db.scheduled(r))
+    .sort((a, b) => db.outAt(b).localeCompare(db.outAt(a)))
+    .map((r) => db.releaseWithTracks(r, false))
+    .filter((r) => r.tracks.length)
 on('GET', '/api/browse/recent', (c) => {
   const genre = c.url.searchParams.get('genre') ?? ''
   if (genre && !db.genres.some((g) => g.id === genre)) fail(422, 'invalid', 'Unknown genre.')
   return list(
-    publicReleases().filter((r) => !genre || r.genres.includes(genre)).sort((a, b) => (b.releaseDate ?? '').localeCompare(a.releaseDate ?? '')),
+    publicReleases().filter((r) => !genre || r.genres.includes(genre)),
     c.url,
   )
 })
@@ -486,9 +496,17 @@ on('GET', '/api/search', (c) => {
   return {
     artists: best(db.artists, q, (a) => a.name, 8),
     releases: best(publicReleases(), q, (r) => r.title, 8),
-    tracks: best(db.tracks.filter((t) => t.status === 'live'), q, (t) => t.title, 20),
+    tracks: best(db.tracks.filter(db.publicTrack), q, (t) => t.title, 20),
   } satisfies T.SearchResults
 })
+/** A release's `publishAt` from a request body: RFC 3339, in the future, within a year, kept to the minute. */
+const publishTime = (v: unknown): string => {
+  const ms = typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(v) ? Date.parse(v) : NaN
+  if (Number.isNaN(ms)) fail(422, 'invalid', 'publishAt must be a date and time like 2027-03-14T18:00:00Z.')
+  if (ms <= Date.now()) fail(422, 'invalid', 'Choose a time in the future to schedule the release.')
+  if (ms > Date.now() + 366 * 86_400_000) fail(422, 'invalid', 'A release can be scheduled at most a year ahead.')
+  return new Date(ms - (ms % 60_000)).toISOString().replace('.000Z', 'Z')
+}
 /** A release's `genres` from a request body: undefined when absent; known ids, each once, in order. */
 const releaseGenres = (body: Record<string, unknown>): string[] | undefined => {
   if (!('genres' in body)) return undefined
@@ -543,13 +561,24 @@ on('GET', '/api/artist/releases', (c) => {
 on('POST', '/api/artist/releases', (c) => {
   const { card } = needArtist(c.req)
   if (!String(c.body.title ?? '').trim()) fail(422, 'invalid', 'A title is required.')
-  const r: db.MockRelease = { id: randomUUID(), artist: card, title: String(c.body.title), kind: (c.body.kind as T.ReleaseKind) ?? 'album', artworkUrl: null, releaseDate: (c.body.releaseDate as string) ?? null, twitchTier: releaseTier(c.body) ?? null, patreonMinCents: releaseMin(c.body) ?? null, genres: releaseGenres(c.body) ?? [] }
+  const publishAt = typeof c.body.publishAt === 'string' ? publishTime(c.body.publishAt) : null
+  const r: db.MockRelease = { id: randomUUID(), artist: card, title: String(c.body.title), kind: (c.body.kind as T.ReleaseKind) ?? 'album', artworkUrl: null, releaseDate: (c.body.releaseDate as string) ?? null, twitchTier: releaseTier(c.body) ?? null, patreonMinCents: releaseMin(c.body) ?? null, genres: releaseGenres(c.body) ?? [], publishAt, createdAt: new Date().toISOString() }
   db.releases.unshift(r)
   return db.releaseWithTracks(r, true)
 })
 on('PATCH', '/api/artist/releases/{id}', (c, id) => {
   const r = ownRelease(needArtist(c.req).artistId, id)
   const genres = releaseGenres(c.body)
+  let publishAt: string | null | undefined
+  if (c.body.publishAt === null) {
+    // Publishing now: it came out at this moment, for the order of recent releases.
+    publishAt = db.scheduled(r) ? new Date().toISOString() : r.publishAt
+  } else if (c.body.publishAt !== undefined) {
+    publishAt = publishTime(c.body.publishAt)
+    const out = !db.scheduled(r) && db.tracks.some((t) => t.releaseId === r.id && t.status === 'live')
+    if (out) fail(409, 'conflict', "This release is already out, so it can't be scheduled.")
+  }
+  if (publishAt !== undefined) r.publishAt = publishAt
   if (typeof c.body.title === 'string') r.title = c.body.title
   if (typeof c.body.kind === 'string') r.kind = c.body.kind as T.ReleaseKind
   if (typeof c.body.releaseDate === 'string') r.releaseDate = c.body.releaseDate
@@ -603,7 +632,7 @@ on('POST', '/api/artist/tracks/{id}/single', (c, id) => {
   if (t.status === 'taken_down') fail(409, 'conflict', 'This track was taken down.')
   const title = typeof c.body.title === 'string' ? c.body.title.trim() : t.title
   if (!title) fail(422, 'invalid', 'A title is required.')
-  const r: db.MockRelease = { id: randomUUID(), artist: card, title, kind: 'single', artworkUrl: t.ownArtwork ? t.artworkUrl : null, releaseDate: (c.body.releaseDate as string) ?? null, twitchTier: null, patreonMinCents: null, genres: [] }
+  const r: db.MockRelease = { id: randomUUID(), artist: card, title, kind: 'single', artworkUrl: t.ownArtwork ? t.artworkUrl : null, releaseDate: (c.body.releaseDate as string) ?? null, twitchTier: null, patreonMinCents: null, genres: [], publishAt: null, createdAt: new Date().toISOString() }
   db.releases.unshift(r)
   t.releaseId = r.id
   t.position = 1
@@ -618,8 +647,8 @@ on('DELETE', '/api/artist/tracks/{id}', (c, id) => {
 })
 
 // Library
-/** A track the public can see; the mock has no suspended artists, so that is a live track. */
-const visibleTrack = (id: string) => db.tracks.find((t) => t.id === id && t.status === 'live')
+/** A track the public can see; the mock has no suspended artists, so that is a live track not on a scheduled release. */
+const visibleTrack = (id: string) => db.tracks.find((t) => t.id === id && db.publicTrack(t))
 const ownPlaylist = (u: db.MockUser, id: string) => db.playlists.find((p) => p.id === id && p.userId === u.id) ?? fail(404, 'not_found', 'Playlist not found.')
 const shownItems = (p: db.MockPlaylist) => p.items.flatMap((i) => {
   const track = visibleTrack(i.trackId)
@@ -827,7 +856,8 @@ const issue = (p: Play, ttlMs: number) => {
 }
 on('POST', '/api/play/{id}', (c, id) => {
   const u = need(c.req)
-  const t = db.tracks.find((x) => x.id === id && x.status === 'live') ?? fail(404, 'not_found', 'Track not found.')
+  // A track on a scheduled release is there only for its own artist.
+  const t = db.tracks.find((x) => x.id === id && x.status === 'live' && (db.publicTrack(x) || x.artist.id === u.artistId)) ?? fail(404, 'not_found', 'Track not found.')
   // Artists may play their own music without a membership, Twitch subscribers at the release's tier may play it,
   // and so may patrons who pledge at least the release's amount.
   const tier = db.twitchTierFor(t)

@@ -137,6 +137,7 @@ func (m *Module) createRelease(w http.ResponseWriter, r *http.Request) error {
 		TwitchTier  opt[int16]  `json:"twitchTier"`
 		PatreonMin  opt[int32]  `json:"patreonMinCents"`
 		Genres      []string    `json:"genres"`
+		PublishAt   opt[string] `json:"publishAt"`
 	}
 	if err := web.DecodeJSON(w, r, &in); err != nil {
 		return err
@@ -153,6 +154,11 @@ func (m *Module) createRelease(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	p := store.InsertReleaseParams{ArtistID: me, Title: title, Kind: in.Kind, Genres: genres}
+	if in.PublishAt.Set && !in.PublishAt.Null {
+		if p.PublishAt, err = parsePublishAt(in.PublishAt.Value); err != nil {
+			return err
+		}
+	}
 	if p.TwitchTier, err = twitchTier(in.TwitchTier); err != nil {
 		return err
 	}
@@ -189,6 +195,7 @@ func (m *Module) updateRelease(w http.ResponseWriter, r *http.Request) error {
 		TwitchTier  opt[int16]  `json:"twitchTier"`
 		PatreonMin  opt[int32]  `json:"patreonMinCents"`
 		Genres      *[]string   `json:"genres"`
+		PublishAt   opt[string] `json:"publishAt"`
 	}
 	if err := web.DecodeJSON(w, r, &in); err != nil {
 		return err
@@ -198,6 +205,26 @@ func (m *Module) updateRelease(w http.ResponseWriter, r *http.Request) error {
 	if in.Genres != nil {
 		if p.Genres, err = cleanGenres(*in.Genres); err != nil {
 			return err
+		}
+	}
+	if in.PublishAt.Set {
+		// null publishes now. A future time may not hide a release that
+		// listeners can already hear.
+		p.SetPublishAt = true
+		if !in.PublishAt.Null {
+			if p.PublishAt, err = parsePublishAt(in.PublishAt.Value); err != nil {
+				return err
+			}
+			out, err := m.q.ReleasePublicNow(r.Context(), store.ReleasePublicNowParams{ID: id, ArtistID: me})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return web.ErrNotFound
+			}
+			if err != nil {
+				return err
+			}
+			if out {
+				return conflict("This release is already out, so it can't be scheduled.")
+			}
 		}
 	}
 	if p.TwitchTier, err = twitchTier(in.TwitchTier); err != nil {

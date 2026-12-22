@@ -672,3 +672,25 @@ func TestPatronPlaysWithoutMembershipAndUncredited(t *testing.T) {
 		t.Fatalf("both: patreon %v twitch %v", viaPatreon, viaTwitch)
 	}
 }
+
+func TestScheduledReleasePlaysOnlyForItsArtist(t *testing.T) {
+	e := newEnv(t)
+	artist := e.artist()
+	rel := e.release(artist)
+	track := e.liveTrack(artist, 3*time.Minute)
+	e.exec(`UPDATE tracks SET release_id = $2 WHERE id = $1`, track, rel)
+	e.exec(`UPDATE releases SET publish_at = now() + interval '1 day' WHERE id = $1`, rel)
+	fan := e.member()
+	if code, _ := e.do(fan, "POST", "/api/play/"+track.String(), nil); code != http.StatusNotFound {
+		t.Fatalf("member played a scheduled track: %d", code)
+	}
+	own := e.play(artist, track)
+	if code, _ := e.heartbeat(artist, own); code != http.StatusOK {
+		t.Fatalf("artist heartbeat on their scheduled track: %d", code)
+	}
+	e.exec(`UPDATE releases SET publish_at = now() - interval '1 minute' WHERE id = $1`, rel)
+	sid := e.play(fan, track)
+	if code, _ := e.heartbeat(fan, sid); code != http.StatusOK {
+		t.Fatalf("heartbeat once out: %d", code)
+	}
+}

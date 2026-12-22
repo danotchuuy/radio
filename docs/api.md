@@ -167,8 +167,8 @@ type AuditEntry = { id: number; actor: string; actorUserId: string | null; actio
 | `GET /api/search` | public | `?q=` → `SearchResults`: up to 8 artists, 8 releases and 20 tracks the public can see, best match first. Case and accents are ignored and small typos forgiven. A query under 2 characters finds nothing |
 | `GET /api/genres` | public | → `{items: GenreCount[]}`: the fixed genre list, in display order, with how many public releases each has |
 | `GET /api/artist/releases` | artist | list of `Release` (own, including non-live tracks) |
-| `POST /api/artist/releases` | artist | `{title,kind,releaseDate?,twitchTier?,patreonMinCents?,genres?}` → `Release` |
-| `PATCH /api/artist/releases/{id}` | artist | `{title?,kind?,releaseDate?,twitchTier?,patreonMinCents?,genres?}` → `Release`. `genres` replaces the list; `[]` clears it |
+| `POST /api/artist/releases` | artist | `{title,kind,releaseDate?,twitchTier?,patreonMinCents?,genres?,publishAt?}` → `Release` |
+| `PATCH /api/artist/releases/{id}` | artist | `{title?,kind?,releaseDate?,twitchTier?,patreonMinCents?,genres?,publishAt?}` → `Release`. `genres` replaces the list; `[]` clears it. `publishAt: null` publishes now (a scheduled release then counts as out from now); a time schedules it, 409 when the release is already out |
 | `DELETE /api/artist/releases/{id}` | artist, fresh | → 204 |
 | `GET /api/artist/tracks` | artist | list of `Track` (own, every status, including tracks with no release) |
 | `GET /api/artist/tracks/{id}` | artist | → `Track` (own, any status; used to poll conversion) |
@@ -181,12 +181,16 @@ type AuditEntry = { id: number; actor: string; actorUserId: string | null; actio
 type ArtistCard = { id: string; slug: string; name: string; imageUrl: string | null }
 type ArtistPage = ArtistCard & { bio: string; links: ProfileLink[]; releases: Release[];
   tracks: Track[];   // live tracks that are in no release
-  genres: string[] } // genre ids of the artist's releases, most used first
+  genres: string[];  // genre ids of the artist's releases, most used first
+  upcoming: Upcoming[] } // the artist's scheduled releases, soonest first, without tracks
+type Upcoming = { id: string; title: string; kind: 'album'|'ep'|'single'; artworkUrl: string | null;
+  publishAt: string }
 type Release = { id: string; artist: ArtistCard; title: string; kind: 'album'|'ep'|'single';
   artworkUrl: string | null; releaseDate: string | null; tracks: Track[];
   twitchTier: 0 | 1 | 2 | 3 | null;  // Twitch subscriber access: 0 members only, null the artist's default
   patreonMinCents: number | null;    // patron access: 0 members only, null the artist's rule
-  genres: string[] }                 // up to 3 genre ids, each once, in the artist's order (422 otherwise)
+  genres: string[];                  // up to 3 genre ids, each once, in the artist's order (422 otherwise)
+  publishAt: string | null }         // when a scheduled release goes public; null once out or if not scheduled
 type Genre = { id: string; name: string }
 type GenreCount = Genre & { releases: number }
 type SearchResults = { artists: ArtistCard[]; releases: Release[]; tracks: Track[] }
@@ -230,6 +234,13 @@ type Autosync = { status: 'queued'|'running'|'done'|'failed';
   error?: string;                            // when failed, for the artist
   requestedAt: string; finishedAt?: string }
 ```
+Scheduled releases: `publishAt` (RFC 3339, in the future, at most a year ahead, kept to the minute;
+422 otherwise) hides a release and its tracks from the public until that time: public routes, search,
+genre counts, favorites, playlists and play all treat them as not there (404 where a route names one),
+while the artist sees them, can play them and can read their lyrics. The public artist page lists them
+under `upcoming`. Recent releases are ordered by when they came out (`publishAt`, else when created).
+`releaseDate` stays the date shown on the release and is independent of `publishAt`.
+
 Public routes return only `live` tracks. Deleting a track or release withdraws it (`deleted_at`): the row
 is kept for the ledger and hidden from every route.
 

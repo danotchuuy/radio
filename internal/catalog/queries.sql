@@ -6,7 +6,8 @@
 SELECT a.id, a.slug, a.name, a.image_key, lower(a.name)::text AS sort_name
 FROM artists a
 WHERE a.suspended_at IS NULL
-  AND EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = a.id AND t.status = 'live' AND t.deleted_at IS NULL)
+  AND EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = a.id AND t.status = 'live' AND t.deleted_at IS NULL
+              AND radio_release_out(t.release_id))
   AND (sqlc.arg(pattern)::text = ''
        OR a.name ILIKE sqlc.arg(pattern)::text
        OR a.slug::text ILIKE sqlc.arg(pattern)::text)
@@ -22,7 +23,7 @@ WHERE slug = sqlc.arg(slug);
 
 -- name: ListReleases :many
 SELECT r.id, r.artist_id, r.title, r.kind, r.artwork_key, r.release_date, r.created_at, r.twitch_tier, r.patreon_min_cents,
-       r.genres, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key
+       r.genres, r.publish_at, COALESCE(r.publish_at, r.created_at)::timestamptz AS out_at, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key
 FROM releases r
 JOIN artists a ON a.id = r.artist_id
 WHERE r.deleted_at IS NULL
@@ -32,11 +33,12 @@ WHERE r.deleted_at IS NULL
   AND (sqlc.narg(genre)::text IS NULL OR sqlc.narg(genre)::text = ANY(r.genres))
   AND (NOT sqlc.arg(public_only)::bool
        OR (a.suspended_at IS NULL
+           AND (r.publish_at IS NULL OR r.publish_at <= now())
            AND EXISTS (SELECT 1 FROM tracks t WHERE t.release_id = r.id AND t.status = 'live'
                        AND t.deleted_at IS NULL)))
   AND (NOT sqlc.arg(has_cursor)::bool
-       OR (r.created_at, r.id) < (sqlc.arg(before_time)::timestamptz, sqlc.arg(before_id)::uuid))
-ORDER BY r.created_at DESC, r.id DESC
+       OR (COALESCE(r.publish_at, r.created_at), r.id) < (sqlc.arg(before_time)::timestamptz, sqlc.arg(before_id)::uuid))
+ORDER BY COALESCE(r.publish_at, r.created_at) DESC, r.id DESC
 LIMIT sqlc.arg(max_rows);
 
 -- name: ListTracksForReleases :many
@@ -53,7 +55,8 @@ SELECT t.id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.cr
        t.preview_key,
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
        a.suspended_at AS artist_suspended_at,
-       r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
+       r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics,
+       radio_release_out(t.release_id) AS released
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -76,9 +79,9 @@ ORDER BY t.created_at DESC, t.id DESC
 LIMIT sqlc.arg(max_rows);
 
 -- name: InsertRelease :one
-INSERT INTO releases (artist_id, title, kind, release_date, twitch_tier, patreon_min_cents, genres)
+INSERT INTO releases (artist_id, title, kind, release_date, twitch_tier, patreon_min_cents, genres, publish_at)
 VALUES (sqlc.arg(artist_id), sqlc.arg(title), sqlc.arg(kind), sqlc.narg(release_date), sqlc.narg(twitch_tier),
-        sqlc.narg(patreon_min_cents), sqlc.arg(genres)::text[])
+        sqlc.narg(patreon_min_cents), sqlc.arg(genres)::text[], sqlc.narg(publish_at))
 RETURNING id;
 
 -- name: UpdateRelease :execrows
@@ -91,7 +94,13 @@ UPDATE releases SET
                        THEN sqlc.narg(twitch_tier)::smallint ELSE twitch_tier END,
     patreon_min_cents = CASE WHEN sqlc.arg(set_patreon_min_cents)::bool
                              THEN sqlc.narg(patreon_min_cents)::integer ELSE patreon_min_cents END,
-    genres = COALESCE(sqlc.narg(genres)::text[], genres)
+    genres = COALESCE(sqlc.narg(genres)::text[], genres),
+    -- Publishing a scheduled release now records now as when it came out, so
+    -- it is listed as new; one that is already out keeps its time.
+    publish_at = CASE WHEN NOT sqlc.arg(set_publish_at)::bool THEN publish_at
+                      WHEN sqlc.narg(publish_at)::timestamptz IS NOT NULL THEN sqlc.narg(publish_at)::timestamptz
+                      WHEN publish_at > now() THEN now()
+                      ELSE publish_at END
 WHERE id = sqlc.arg(id) AND artist_id = sqlc.arg(artist_id) AND deleted_at IS NULL;
 
 -- name: LockRelease :one
@@ -157,7 +166,8 @@ UPDATE tracks SET deleted_at = now() WHERE id = sqlc.arg(id);
 -- Lyrics ---------------------------------------------------------------------
 
 -- name: GetTrackLyrics :one
-SELECT t.lyrics, t.status, t.artist_id, a.suspended_at AS artist_suspended_at
+SELECT t.lyrics, t.status, t.artist_id, a.suspended_at AS artist_suspended_at,
+       radio_release_out(t.release_id) AS released
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 WHERE t.id = $1 AND t.deleted_at IS NULL;
@@ -194,7 +204,8 @@ UPDATE releases SET artwork_key = sqlc.narg(artwork_key) WHERE id = sqlc.arg(id)
 SELECT a.id, a.slug, a.name, a.image_key
 FROM artists a
 WHERE a.suspended_at IS NULL
-  AND EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = a.id AND t.status = 'live' AND t.deleted_at IS NULL)
+  AND EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = a.id AND t.status = 'live' AND t.deleted_at IS NULL
+              AND radio_release_out(t.release_id))
   AND (radio_fold(a.name) LIKE '%' || radio_fold(sqlc.arg(pattern)::text) || '%'
        OR radio_fold(sqlc.arg(q)::text) <% radio_fold(a.name))
 ORDER BY radio_fold(a.name) = radio_fold(sqlc.arg(q)::text) DESC,
@@ -207,7 +218,7 @@ LIMIT sqlc.arg(max_rows);
 SELECT r.id
 FROM releases r
 JOIN artists a ON a.id = r.artist_id
-WHERE r.deleted_at IS NULL AND a.suspended_at IS NULL
+WHERE r.deleted_at IS NULL AND a.suspended_at IS NULL AND (r.publish_at IS NULL OR r.publish_at <= now())
   AND EXISTS (SELECT 1 FROM tracks t WHERE t.release_id = r.id AND t.status = 'live' AND t.deleted_at IS NULL)
   AND (radio_fold(r.title) LIKE '%' || radio_fold(sqlc.arg(pattern)::text) || '%'
        OR radio_fold(sqlc.arg(q)::text) <% radio_fold(r.title))
@@ -226,6 +237,7 @@ FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
 WHERE t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL
+  AND radio_release_out(t.release_id)
   AND (radio_fold(t.title) LIKE '%' || radio_fold(sqlc.arg(pattern)::text) || '%'
        OR radio_fold(sqlc.arg(q)::text) <% radio_fold(t.title))
 ORDER BY radio_fold(t.title) = radio_fold(sqlc.arg(q)::text) DESC,
@@ -240,6 +252,25 @@ SELECT g::text AS genre, count(*)::int AS releases
 FROM releases r
 JOIN artists a ON a.id = r.artist_id
 CROSS JOIN LATERAL unnest(r.genres) AS g
-WHERE r.deleted_at IS NULL AND a.suspended_at IS NULL
+WHERE r.deleted_at IS NULL AND a.suspended_at IS NULL AND (r.publish_at IS NULL OR r.publish_at <= now())
   AND EXISTS (SELECT 1 FROM tracks t WHERE t.release_id = r.id AND t.status = 'live' AND t.deleted_at IS NULL)
 GROUP BY g;
+
+-- Scheduled releases ------------------------------------------------------------
+
+-- Whether a release is public now: out (no future publish_at) with a live
+-- track. A future publish_at may not be set on one that is.
+-- name: ReleasePublicNow :one
+SELECT ((r.publish_at IS NULL OR r.publish_at <= now())
+        AND EXISTS (SELECT 1 FROM tracks t WHERE t.release_id = r.id AND t.status = 'live' AND t.deleted_at IS NULL))::boolean AS out
+FROM releases r
+WHERE r.id = sqlc.arg(id) AND r.artist_id = sqlc.arg(artist_id) AND r.deleted_at IS NULL;
+
+-- An artist's releases that are scheduled, soonest first: shown on their page
+-- as "coming soon", without tracks.
+-- name: ListUpcomingReleases :many
+SELECT r.id, r.title, r.kind, r.artwork_key, r.publish_at
+FROM releases r
+WHERE r.artist_id = sqlc.arg(artist_id) AND r.deleted_at IS NULL AND r.publish_at > now()
+ORDER BY r.publish_at, r.id
+LIMIT 10;

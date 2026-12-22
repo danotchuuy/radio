@@ -6,11 +6,13 @@ import { useMoney } from '../../app/site'
 import { ActionError, ErrorView, Loading, Page, Section } from '../../app/states'
 import { useAction, useQuery } from '../../app/useQuery'
 import { ANY_PATRON, describePatreonMin, pledgeTiers, tierAt, tierLabel } from '../../lib/patreon'
+import { formatScheduleShort } from '../../lib/schedule'
 import { Button, ConfirmDialog, Dialog, EmptyState, Link, Notice, Progress, Select, useToast } from '../../ui'
 import { ArtistNav, contentTypeOf, IMAGE_ACCEPT, useUpload } from './common'
 import { GenrePicker } from './GenrePicker'
 import { PictureEditor, type PreviewSpec } from './PictureEditor'
 import { ReleaseFields, validDate } from './Releases'
+import { ReleaseSchedule } from './ReleaseSchedule'
 import { TrackManager } from './Tracks'
 
 /** The release's Twitch subscriber access as a Select value: the artist's default, a tier, or members only. */
@@ -204,7 +206,7 @@ export function ReleaseEdit() {
   }
   const replace = (next: Release) => q.setData((d) => (d ? { ...d, items: d.items.map((r) => (r.id === next.id ? next : r)) } : d))
   return (
-    <Page title={release.title} intro={<Link to={`/releases/${release.id}`}>View public page</Link>}>
+    <Page title={release.title} intro={release.publishAt ? <span className="muted">Public from {formatScheduleShort(release.publishAt)}</span> : <Link to={`/releases/${release.id}`}>View public page</Link>}>
       <ArtistNav />
       <Section title="Tracks">
         <TrackManager
@@ -214,6 +216,7 @@ export function ReleaseEdit() {
           onTracks={(update) => q.setData((d) => (d ? { ...d, items: d.items.map((r) => (r.id === release.id ? { ...r, tracks: update(r.tracks) } : r)) } : d))}
         />
       </Section>
+      <ReleaseSchedule key={`${release.id}:${release.publishAt ?? ''}`} release={release} onSaved={(r) => replace({ ...r, tracks: r.tracks ?? release.tracks })} />
       <Details
         key={release.id}
         release={release}

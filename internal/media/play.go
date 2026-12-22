@@ -84,6 +84,9 @@ func (m *Module) handlePlay(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if !track.Released && (!id.IsArtist() || track.ArtistID != id.ArtistID) {
+		return web.ErrNotFound // scheduled: only its artist can play it yet
+	}
 	viaTwitch, viaPatreon := false, false
 	if !id.MemberActive && (!id.IsArtist() || track.ArtistID != id.ArtistID) {
 		// Asked before the transaction: it may wait on Twitch.

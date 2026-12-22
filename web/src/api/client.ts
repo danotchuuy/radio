@@ -186,10 +186,10 @@ export function createApi(options: ApiOptions = {}) {
     /** The fixed genre list, in display order, with how many public releases each has. */
     genres: (signal?: AbortSignal) => get<{ items: T.GenreCount[] }>('/api/genres', undefined, signal),
     myReleases: (page?: Page, signal?: AbortSignal) => list<T.Release>('/api/artist/releases', page, signal),
-    createRelease: (body: { title: string; kind: T.ReleaseKind; releaseDate?: string; twitchTier?: T.Release['twitchTier']; patreonMinCents?: number | null; genres?: string[] }) =>
+    createRelease: (body: { title: string; kind: T.ReleaseKind; releaseDate?: string; twitchTier?: T.Release['twitchTier']; patreonMinCents?: number | null; genres?: string[]; publishAt?: string }) =>
       post<T.Release>('/api/artist/releases', body),
     /** `twitchTier: null` and `patreonMinCents: null` go back to the artist's default. `genres` replaces the list; `[]` clears it. */
-    updateRelease: (releaseId: string, body: { title?: string; kind?: T.ReleaseKind; releaseDate?: string; twitchTier?: T.Release['twitchTier']; patreonMinCents?: number | null; genres?: string[] }) =>
+    updateRelease: (releaseId: string, body: { title?: string; kind?: T.ReleaseKind; releaseDate?: string; twitchTier?: T.Release['twitchTier']; patreonMinCents?: number | null; genres?: string[]; publishAt?: string | null }) =>
       patch<T.Release>(`/api/artist/releases/${id(releaseId)}`, body),
     deleteRelease: (releaseId: string) => del(`/api/artist/releases/${id(releaseId)}`),
     createTrack: (body: { title: string; releaseId?: string; position?: number; credits?: T.Credit[] }) =>

@@ -64,7 +64,7 @@ func (q *Queries) CountPlaylists(ctx context.Context, userID uuid.UUID) (int64, 
 
 const countVisibleTracks = `-- name: CountVisibleTracks :one
 SELECT count(*) FROM tracks t JOIN artists a ON a.id = t.artist_id
-WHERE t.id = ANY($1::uuid[]) AND t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL
+WHERE t.id = ANY($1::uuid[]) AND t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL AND radio_release_out(t.release_id)
 `
 
 func (q *Queries) CountVisibleTracks(ctx context.Context, ids []uuid.UUID) (int64, error) {
@@ -131,7 +131,7 @@ func (q *Queries) DeleteUserPlaylists(ctx context.Context, userID uuid.UUID) err
 const favoriteIDs = `-- name: FavoriteIDs :many
 SELECT f.track_id FROM favorites f
 JOIN tracks t ON t.id = f.track_id JOIN artists a ON a.id = t.artist_id
-WHERE f.user_id = $1 AND t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL
+WHERE f.user_id = $1 AND t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL AND radio_release_out(t.release_id)
 ORDER BY f.created_at DESC, f.track_id DESC
 `
 
@@ -217,7 +217,7 @@ func (q *Queries) InsertPlaylist(ctx context.Context, arg InsertPlaylistParams) 
 }
 
 const itemOrder = `-- name: ItemOrder :many
-SELECT i.id, (t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL)::boolean AS shown
+SELECT i.id, (t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL AND radio_release_out(t.release_id))::boolean AS shown
 FROM playlist_items i
 JOIN tracks t ON t.id = i.track_id
 JOIN artists a ON a.id = t.artist_id
@@ -261,7 +261,7 @@ JOIN tracks t ON t.id = f.track_id
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
 WHERE f.user_id = $1
-  AND t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL
+  AND t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL AND radio_release_out(t.release_id)
   AND (NOT $2::bool
        OR (f.created_at, f.track_id) < ($3::timestamptz, $4::uuid))
 ORDER BY f.created_at DESC, f.track_id DESC
@@ -348,7 +348,7 @@ JOIN tracks t ON t.id = i.track_id
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
 WHERE i.playlist_id = $1
-  AND t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL
+  AND t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL AND radio_release_out(t.release_id)
 ORDER BY i.position, i.id
 `
 
@@ -508,7 +508,7 @@ JOIN tracks t ON t.id = i.track_id
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
 WHERE i.playlist_id = ANY($1::uuid[])
-  AND t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL
+  AND t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL AND radio_release_out(t.release_id)
 GROUP BY i.playlist_id
 `
 
@@ -603,12 +603,12 @@ const trackVisible = `-- name: TrackVisible :one
 
 SELECT EXISTS (
     SELECT 1 FROM tracks t JOIN artists a ON a.id = t.artist_id
-    WHERE t.id = $1 AND t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL
+    WHERE t.id = $1 AND t.status = 'live' AND t.deleted_at IS NULL AND a.suspended_at IS NULL AND radio_release_out(t.release_id)
 )
 `
 
 // Library: favorites and playlists. A track is shown only when the public can
-// see it: live, not withdrawn, and its artist not suspended.
+// see it: live, not withdrawn, its artist not suspended and its release out.
 // Favorites ------------------------------------------------------------------
 func (q *Queries) TrackVisible(ctx context.Context, id uuid.UUID) (bool, error) {
 	row := q.db.QueryRow(ctx, trackVisible, id)
