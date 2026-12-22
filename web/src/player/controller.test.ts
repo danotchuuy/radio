@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api/client'
 import type { HeartbeatResult, PlayGrant, StationBatch, StationReason, Track, User } from '../api/types'
-import { activeRepeat, activeShuffle, PlayerController, type PlayerDeps } from './controller'
+import { activeShuffle, PlayerController, type PlayerDeps } from './controller'
 import { PlaybackUnsupportedError, type HlsCallbacks } from './hls'
 
 const artist = { id: 'a1', slug: 'a', name: 'A', imageUrl: null }
@@ -748,21 +748,34 @@ describe('PlayerController', () => {
       expect(player.getState().queue).toHaveLength(2)
     })
 
-    it('repeat all does not apply; repeat one replays; the cycle is off and one', async () => {
+    it('repeat all loops the station tracks queued so far without refilling; repeat one replays; leaving repeat all refills', async () => {
       const { player, api, audio } = setup(member)
+      api.stationNext.mockResolvedValueOnce(batch(stationTracks(1, 4)))
+      await player.startStation('genre:folk')
+      // Four queued, at most three ahead: the station would refill now, but the request is held.
+      api.stationNext.mockClear()
       player.cycleRepeat()
       expect(player.getState().repeat).toBe('all')
-      api.stationNext.mockResolvedValueOnce(batch(stationTracks(1, 8)))
-      await player.startStation('genre:folk')
-      expect(activeRepeat(player.getState())).toBe('off')
+      for (let i = 0; i < 3; i++) {
+        audio.fire('ended')
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      expect(player.getState().index).toBe(3)
+      expect(player.hasNext()).toBe(true)
+      audio.fire('ended')
+      await vi.advanceTimersByTimeAsync(0)
+      // Back to the first station track, and nothing was fetched.
+      expect(player.getState().index).toBe(0)
+      expect(api.stationNext).not.toHaveBeenCalled()
       player.cycleRepeat()
-      expect(activeRepeat(player.getState())).toBe('one')
+      expect(player.getState().repeat).toBe('one')
+      // Leaving repeat all lets the station refill again.
+      expect(api.stationNext).toHaveBeenCalledTimes(1)
       audio.fire('ended')
       await vi.advanceTimersByTimeAsync(0)
       expect(player.getState().index).toBe(0)
-      expect(api.play).toHaveBeenCalledTimes(2)
       player.cycleRepeat()
-      expect(activeRepeat(player.getState())).toBe('off')
+      expect(player.getState().repeat).toBe('off')
       audio.fire('ended')
       await vi.advanceTimersByTimeAsync(0)
       expect(player.getState().index).toBe(1)
