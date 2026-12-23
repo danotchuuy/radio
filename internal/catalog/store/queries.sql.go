@@ -97,7 +97,7 @@ func (q *Queries) GenreCounts(ctx context.Context) ([]GenreCountsRow, error) {
 }
 
 const getArtistBySlug = `-- name: GetArtistBySlug :one
-SELECT id, slug, name, bio, links, image_key, suspended_at
+SELECT id, slug, name, bio, links, image_key, image_color, suspended_at
 FROM artists
 WHERE slug = $1
 `
@@ -109,6 +109,7 @@ type GetArtistBySlugRow struct {
 	Bio         string
 	Links       []byte
 	ImageKey    *string
+	ImageColor  *string
 	SuspendedAt *time.Time
 }
 
@@ -122,6 +123,7 @@ func (q *Queries) GetArtistBySlug(ctx context.Context, slug string) (GetArtistBy
 		&i.Bio,
 		&i.Links,
 		&i.ImageKey,
+		&i.ImageColor,
 		&i.SuspendedAt,
 	)
 	return i, err

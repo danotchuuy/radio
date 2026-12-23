@@ -26,10 +26,12 @@ type ArtistCard struct {
 
 type ArtistPage struct {
 	ArtistCard
-	Bio      string    `json:"bio"`
-	Links    []Link    `json:"links"`
-	Releases []Release `json:"releases"`
-	Tracks   []Track   `json:"tracks"` // live tracks that are in no release
+	// The colour of the artist's photo, when it has one and it is known.
+	ImageColor *string   `json:"imageColor,omitempty"`
+	Bio        string    `json:"bio"`
+	Links      []Link    `json:"links"`
+	Releases   []Release `json:"releases"`
+	Tracks     []Track   `json:"tracks"` // live tracks that are in no release
 	// Genres of the artist's releases, most used first.
 	Genres []string `json:"genres"`
 	// Scheduled releases, soonest first.

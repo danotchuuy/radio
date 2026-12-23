@@ -291,6 +291,7 @@ func (m *Module) artistPage(w http.ResponseWriter, r *http.Request) error {
 	}
 	web.WriteJSON(w, http.StatusOK, ArtistPage{
 		ArtistCard: m.urls.Artist(a.ID, a.Slug, a.Name, a.ImageKey),
+		ImageColor: ArtColor(a.ImageKey, a.ImageColor),
 		Bio:        a.Bio, Links: profileLinks(a.Links), Releases: releases, Tracks: tracks, Genres: artistGenres(releases),
 		Upcoming: upcoming,
 	})
