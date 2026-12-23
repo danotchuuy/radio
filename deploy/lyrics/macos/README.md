@@ -33,13 +33,13 @@ Everything goes in `~/radio-lyrics`:
 | Part | Size |
 | --- | --- |
 | `bin/radio` | 20 MB |
-| whisper model `ggml-large-v3-turbo.bin` | 1.6 GB (`--model large-v3-turbo-q5_0`: 574 MB) |
+| whisper model `ggml-small.bin` | 488 MB (`--model large-v3-turbo`: 1.6 GB) |
 | with `--with-separation`: sherpa-onnx (two files) | 30 MB |
 | with `--with-separation`: Spleeter 2-stems | 79 MB |
 | logs | at most about 40 MB (two files of 20 MB) |
 
-So about 1.7 GB with separation, plus Homebrew's ffmpeg and whisper-cpp, which are already
-installed.
+So about 0.6 GB with separation (1.7 GB with `large-v3-turbo`), plus Homebrew's ffmpeg and
+whisper-cpp.
 
 ## Install
 
@@ -55,14 +55,15 @@ installed.
    ```
    tar xzf radio-lyrics-macos-<version>.tar.gz
    cd radio-lyrics-macos
-   ./install.sh --allow-from <worker subnet, such as 10.20.0.0/16> --with-separation
+   ./install.sh --allow-from <worker subnet, such as 10.20.0.0/16>
    ```
 
    It checks Homebrew's programs and that `whisper-cli` has the options the service needs. It
    copies the programs, downloads the model (and with `--with-separation`, sherpa-onnx and
    Spleeter), checks each download's SHA-256, and writes the settings to
-   `~/radio-lyrics/lyrics.env`, with a new token, mode 600. Leave out `--with-separation` to
-   install without separation.
+   `~/radio-lyrics/lyrics.env`, with a new token, mode 600. Add `--with-separation` to install
+   vocal separation too; on the one song measured it made results worse (below), so it is
+   not the default.
 
 3. Run the two sudo commands it prints, once. sudo asks for the password:
 
@@ -155,7 +156,7 @@ described in docs/configuration.md.
 | --- | --- |
 | `LISTEN_ADDR` | `:8090` (`--port`) |
 | `LYRICS_SYNC_ALLOW_FROM` | `--allow-from` |
-| `LYRICS_SYNC_MODEL` | `~/radio-lyrics/models/ggml-large-v3-turbo.bin` (`--model`) |
+| `LYRICS_SYNC_MODEL` | `~/radio-lyrics/models/ggml-small.bin` (`--model`) |
 | `LYRICS_SYNC_THREADS` | the Mac's performance cores |
 | `LYRICS_SYNC_SEPARATION_MODEL`, `LYRICS_SYNC_SEPARATOR` | Spleeter and `bin/separate` (`--with-separation`). Remove both lines to turn separation off |
 | `LYRICS_SYNC_SEPARATION_PROVIDER` | `cpu`; `coreml` uses ONNX Runtime's Core ML provider. Compare both with `install.sh test` first |
@@ -194,30 +195,61 @@ Homebrew's ffmpeg and whisper-cpp are left installed.
   by default, switches DTW off. `install.sh` refuses a `whisper-cli` without the options the
   service uses. The cost: a `brew upgrade` changes whisper under the service. The warm-up at
   start, `/healthz` and `install.sh test` show quickly if that breaks anything.
-- **Separation is sherpa-onnx with Spleeter 2-stems**, not Python Demucs:
+- **Separation, when installed, is sherpa-onnx with Spleeter 2-stems**, not Python Demucs:
   - sherpa-onnx's prebuilt arm64 program is signed and needs no Python. Only two of its files
     are kept, 30 MB, against about 600 MB for PyTorch.
   - Spleeter's authors publish its models under MIT and trained them on Deezer's own data. The
     Demucs weights are research-only. See deploy/lyrics/README.md#vocal-separation, including
     why the Spleeter grant still needs the owner's judgement.
-  - Spleeter is light: on the build host's CPU (Linux, 6 threads) a 3:55 song took 8.8 s, so it
-    does not need the GPU. Core ML can be tried with `LYRICS_SYNC_SEPARATION_PROVIDER=coreml`.
-  - The catch: Spleeter separates less cleanly than Demucs (htdemucs). The owner's finding that
-    separation plus large-v3-turbo heard "Starship Phonk" from its first line was made with
-    Demucs. Whether Spleeter does as well is not measured yet.
-- **Model**: `large-v3-turbo`. On the owner's test it took 7.8 s for a 3:39 song on the M6's
-  GPU, and with separated vocals it was the only combination that heard the dense song from the
-  start.
-- **Warm-up at start**: yes. The first whisper run after boot took about 14 s against 6.5 s.
-  The service takes that run on a second of silence before any request, and learns from it
-  whether Metal is used.
+  - It is fast on the M6: 3.5 s for a 3:39 song on the CPU. Core ML was no faster in
+    `install.sh test`, so the CPU is the default.
+  - But it is **not on by default**: on the song measured, Spleeter's vocals were heard worse
+    than the full mix (below). Demucs' vocals did nearly as well as the full mix, so
+    separation itself is not useless; Spleeter's quality is the limit.
+- **Model: `small`**, not `large-v3-turbo`. On the song measured, `large-v3-turbo` with the
+  lyrics prompt fell into repeating one line ("No more waiting time") and heard little, on the
+  full mix and on Spleeter's vocals. `small` on the full mix placed the most lines, in 7.4 s.
+  `-mc 0` (no conditioning on earlier text) rescued `large-v3-turbo` partly but made `small`
+  worse, so it is not used.
+- **Warm-up at start**: yes. It costs about a second on the M6, and it tells `/healthz` whether
+  Metal is used.
+
+## Measured on the Mac
+
+Apple M6, 16 GB, macOS 27.3.1, Homebrew whisper.cpp 1.9.6 on Metal, 4 threads, 2026-12-23.
+One song, Starship Phonk (3:39), with the lyrics from its own tags (61 lyric lines; the test
+on the site counted 57, so its lyrics differed a little). Counted as the features doc does:
+lines placed with confidence, marked Check, not placed. Each run goes through the worker's
+matching. The first row went from the worker's client over the network to the service. The
+others ran the same steps in one process.
+
+| Audio heard | Model | Time | Confident | Check | Not placed |
+| --- | --- | --- | --- | --- | --- |
+| Spleeter vocals, via the service | large-v3-turbo | 18.0 s | 5 | 1 | 55 |
+| Full mix | **small** | **7.4 s** | **50** | **6** | **5** |
+| Full mix, CPU only (`-ng`) | small | 47.4 s | 49 | 8 | 4 |
+| Full mix | large-v3-turbo | 7.3 s | 0 | 6 | 55 |
+| Full mix, `-mc 0` | large-v3-turbo | 8.5 s | 34 | 5 | 22 |
+| Spleeter vocals | small | 18.9 s | 25 | 24 | 12 |
+| Spleeter vocals, `-mc 0` | large-v3-turbo | 13.9 s | 30 | 17 | 14 |
+| Demucs vocals (the owner's earlier stem) | large-v3-turbo | 11.6 s | 45 | 10 | 6 |
+| Demucs vocals | small | 12.1 s | 36 | 20 | 5 |
+
+Repeated runs gave the same counts. Peak memory: whisper `small` 1.0 GB, `large-v3-turbo`
+2.1 GB, Spleeter 1.9 GB. The earlier result on the test instance (small, full mix, CPU: 14
+confident, 29 Check, 14 not placed) is not explained by CPU against GPU (row 3); the lyrics
+used there may differ. Not measured: "Bah Humbug, Baby" and "I Finally Broke the Internet"
+(not on the Mac), and launchd.
 
 ## Not tested
 
-No Apple-silicon Mac could be reached while this was written, so none of this has run on one:
-Metal from SSH or from launchd, Core ML, `install.sh` and `uninstall.sh` on macOS, and the three
-test songs. What was tested, on the build host (Linux):
-- the darwin/arm64 binary cross-compiles and carries its ad-hoc signature;
-- the service, with this folder's `separate` and the Linux build of the same sherpa-onnx,
-  separated and heard a real song;
-- `install.sh` ran end to end with stand-ins for the macOS tools.
+- launchd: the daemon, and whether Metal works for it after a restart with nobody logged in.
+  Both need sudo. Use the steps in "Check it" above.
+- The other two test songs.
+
+Tested on the Mac:
+- `install.sh` (first install and update), `install.sh test` and `uninstall.sh`;
+- whisper on Metal from SSH;
+- the service started by hand, with its warm-up and `/healthz` reporting `MTL0 (Apple M6)`;
+- 403 for a caller outside the allowed network;
+- Starship Phonk from the worker's client to the service (above).

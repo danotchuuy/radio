@@ -14,8 +14,8 @@
 #   --allow-from LIST    networks allowed to send work, comma-separated, such
 #                        as the worker's subnet (required the first time)
 #   --port N             port to listen on (default 8090)
-#   --model NAME         whisper model: large-v3-turbo (default),
-#                        large-v3-turbo-q5_0, large-v3-turbo-q8_0 or small
+#   --model NAME         whisper model: small (default), large-v3-turbo,
+#                        large-v3-turbo-q5_0 or large-v3-turbo-q8_0
 #   --with-separation    also install vocal separation (sherpa-onnx and
 #                        Spleeter, about 110 MB) and turn it on
 #   --agent              install as a user agent instead of a daemon (only
@@ -142,7 +142,10 @@ selftest() {
 		tail -n 5 "$t/whisper.log"
 		fail "whisper-cli failed"
 	}
-	backend=$(sed -n 's/.*whisper_backend_init_gpu: \(using .* backend\|no GPU found\).*/\1/p' "$t/whisper.log" | head -n 1)
+	# (macOS sed has no \| alternation; grep -E does.)
+	backend=$(grep -oE 'whisper_backend_init_gpu: (using [^ ]+ backend|no GPU found)' "$t/whisper.log" | head -n 1 | sed 's/^whisper_backend_init_gpu: //')
+	device=$(sed -n 's/.*ggml_metal_init: picking default device: //p' "$t/whisper.log" | head -n 1)
+	if [ -n "$device" ]; then backend="$backend ($device)"; fi
 	say "whisper: ${backend:-the log does not say} ($(($(date +%s) - start)) s including loading the model)"
 	if [ -n "$(env_get LYRICS_SYNC_SEPARATION_MODEL)" ]; then
 		ffmpeg -v error -f lavfi -i "sine=f=220:d=60" -f lavfi -i "sine=f=330:d=60" -filter_complex amerge=inputs=2 \
@@ -242,10 +245,10 @@ fi
 # 3. The whisper model.
 if [ -z "$MODEL" ]; then
 	current=$(env_get LYRICS_SYNC_MODEL)
-	MODEL=$(basename "${current:-ggml-large-v3-turbo.bin}" .bin)
+	MODEL=$(basename "${current:-ggml-small.bin}" .bin)
 	MODEL=${MODEL#ggml-}
 fi
-sha=$(model_sha "$MODEL") || fail "unknown model $MODEL (large-v3-turbo, large-v3-turbo-q5_0, large-v3-turbo-q8_0 or small)"
+sha=$(model_sha "$MODEL") || fail "unknown model $MODEL (small, large-v3-turbo, large-v3-turbo-q5_0 or large-v3-turbo-q8_0)"
 fetch "$WHISPER_MODELS/ggml-$MODEL.bin" "$sha" "$DIR/models/ggml-$MODEL.bin"
 
 # 4. Vocal separation: only sherpa-onnx's separation program and the ONNX
@@ -370,7 +373,10 @@ else
 fi
 
 if [ -n "$FIRST" ]; then
-	ip=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || echo "<this Mac's LAN address>")
+	# The address of the interface the default route uses (en0 is not always it).
+	ifc=$(route -n get default 2>/dev/null | sed -n 's/.*interface: //p')
+	ip=$(ipconfig getifaddr "${ifc:-en0}" 2>/dev/null || true)
+	ip=${ip:-"<this Mac's LAN address>"}
 	say ""
 	say "Set these on the worker and the web process, then restart them:"
 	say ""

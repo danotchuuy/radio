@@ -23,12 +23,19 @@ import (
 //	RADIO_MEASURE_DIR      songs as <name>.<flac|wav|mp3|m4a> with lyrics in <name>.txt
 //	RADIO_WHISPER_MODEL    a ggml whisper model
 //	RADIO_SEPARATION_MODEL a demucs.cpp model; empty: no separation
+//	RADIO_SEPARATOR        optional: a separation program (whisper.Command) instead of demucs.cpp
 //	RADIO_THREADS          threads for both (default 6)
 //	RADIO_MEASURE_OUT      optional: write the results there as JSON
+//
+// Or through a running lyrics service, as the worker calls it (the service's
+// own settings then decide the model and separation):
+//
+//	RADIO_LYRICS_URL, RADIO_LYRICS_TOKEN  the service's address and token
 func TestLyricSyncMeasure(t *testing.T) {
 	dir, model := os.Getenv("RADIO_MEASURE_DIR"), os.Getenv("RADIO_WHISPER_MODEL")
-	if dir == "" || model == "" {
-		t.Skip("RADIO_MEASURE_DIR and RADIO_WHISPER_MODEL are not set")
+	service := os.Getenv("RADIO_LYRICS_URL")
+	if dir == "" || (model == "" && service == "") {
+		t.Skip("RADIO_MEASURE_DIR and RADIO_WHISPER_MODEL (or RADIO_LYRICS_URL) are not set")
 	}
 	threads := 6
 	if n, err := strconv.Atoi(os.Getenv("RADIO_THREADS")); err == nil && n > 0 {
@@ -41,7 +48,15 @@ func TestLyricSyncMeasure(t *testing.T) {
 	timed := &timedSeparator{}
 	if sm := os.Getenv("RADIO_SEPARATION_MODEL"); sm != "" {
 		timed.Separator = whisper.Demucs{Path: envOr("DEMUCS_PATH", "demucs_mt.cpp.main"), Model: sm, Threads: threads}
+		if prog := os.Getenv("RADIO_SEPARATOR"); prog != "" {
+			timed.Separator = whisper.Command{Path: prog, Model: sm, Threads: threads}
+		}
 		local.Separator = timed
+	}
+	var recognizer whisper.Recognizer = local
+	if service != "" {
+		recognizer = whisper.Client{URL: service, Token: os.Getenv("RADIO_LYRICS_TOKEN"), FFmpeg: envOr("FFMPEG_PATH", "ffmpeg")}
+		model = "service at " + service
 	}
 
 	entries, err := os.ReadDir(dir)
@@ -73,7 +88,7 @@ func TestLyricSyncMeasure(t *testing.T) {
 		timed.seconds = 0
 		work := t.TempDir()
 		start := time.Now()
-		heard, err := local.Recognize(context.Background(), filepath.Join(dir, e.Name()), work, whisper.Prompt(sung))
+		heard, err := recognizer.Recognize(context.Background(), filepath.Join(dir, e.Name()), work, whisper.Prompt(sung))
 		r := result{Song: name, Model: filepath.Base(model), Seconds: time.Since(start).Seconds(), SeparationSeconds: timed.seconds,
 			Separation: heard.Separation, SeparationError: heard.SeparationError, Heard: len(heard.Units), Gated: heard.Gated}
 		var got []LineSuggestion

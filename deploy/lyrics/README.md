@@ -81,9 +81,9 @@ told to try again later.
 
 `small` (466 MiB, needs about 1 GiB while it runs) is the suggested default on a CPU. A faster
 machine can afford `ggml-medium.bin` (1.5 GiB) or `ggml-large-v3-turbo.bin` (1.6 GiB), which
-hear sung words better but take several times longer on a CPU. On a Mac's GPU
-`large-v3-turbo` is the default: it heard a 3:39 song in 7.8 s there, against 6.5 s for
-`small` (measured by the site's owner, see [macos/](macos/README.md)). Their DTW presets (`medium`,
+hear sung words better but take several times longer on a CPU. On a Mac's GPU `small` is
+also the default: on a dense 3:39 song it placed more lines than `large-v3-turbo`, which fell
+into repeating one line and heard little ([macos/](macos/README.md#measured-on-the-mac)). Their DTW presets (`medium`,
 `large.v3.turbo`) are worked out from those file names. Models come from
 `https://huggingface.co/ggerganov/whisper.cpp/resolve/main/<file>`.
 
@@ -183,4 +183,11 @@ the darwin/arm64 binary cross-compiles and is signed ad hoc; the real service wi
 `separate` script and sherpa-onnx's Linux build of the same version separated a 26-second song in
 1.2 s and heard the vocals (a 3:55 track: 8.8 s, 1.9 GB peak memory for separation); requests
 from outside `LYRICS_SYNC_ALLOW_FROM` got 403; `install.sh` ran end to end with stand-ins for
-the macOS tools. Not tested on a Mac: Metal, Core ML, launchd, and the three test songs.
+the macOS tools.
+
+On the Mac itself (Apple M6, 16 GB, macOS 27.3.1, Homebrew whisper.cpp 1.9.6): `install.sh`,
+`install.sh test` and `uninstall.sh`; whisper on Metal from SSH; the service started by hand,
+warm-up and `/healthz` reporting `MTL0 (Apple M6)`; 403 for a caller outside the allowed
+network; and Starship Phonk from the worker's client to the service. Results:
+[macos/](macos/README.md#measured-on-the-mac). Not tested: launchd (it needs sudo) and the
+other two songs.
