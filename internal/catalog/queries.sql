@@ -17,7 +17,7 @@ ORDER BY lower(a.name), a.id
 LIMIT sqlc.arg(max_rows);
 
 -- name: GetArtistBySlug :one
-SELECT id, slug, name, bio, links, image_key, suspended_at
+SELECT id, slug, name, bio, links, image_key, image_color, suspended_at
 FROM artists
 WHERE slug = sqlc.arg(slug);
 

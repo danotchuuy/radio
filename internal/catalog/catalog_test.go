@@ -750,6 +750,15 @@ func TestArtworkColorFollowsArtwork(t *testing.T) {
 		t.Fatalf("release colour = %+v", page.Releases)
 	}
 	checkAll("artist page", append(page.Releases[0].Tracks, page.Tracks...))
+	if page.ImageColor != nil {
+		t.Errorf("imageColor without a photo = %s", *page.ImageColor)
+	}
+	e.exec(`UPDATE artists SET image_key = 'art/me.jpg', image_color = '#445566' WHERE id = $1`, a.ArtistID)
+	var withPhoto ArtistPage
+	e.want(200, e.do(anon, "GET", "/api/artists/alpha", nil, &withPhoto), "artist page with photo")
+	if str(withPhoto.ImageColor) != "#445566" {
+		t.Errorf("imageColor = %s", str(withPhoto.ImageColor))
+	}
 	if len(page.Releases[0].Tracks)+len(page.Tracks) != 5 {
 		t.Fatalf("tracks: %d + %d", len(page.Releases[0].Tracks), len(page.Tracks))
 	}

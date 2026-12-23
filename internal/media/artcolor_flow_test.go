@@ -111,6 +111,39 @@ func TestTrackArtworkColor(t *testing.T) {
 	}
 }
 
+func (e *env) artistImageColumns(id uuid.UUID) (key, color *string) {
+	e.t.Helper()
+	e.scan(`SELECT image_key, image_color FROM artists WHERE id = $1`, []any{id}, &key, &color)
+	return key, color
+}
+
+func TestArtistImageColor(t *testing.T) {
+	e := newEnv(t)
+	artist := e.artist()
+
+	key := e.uploadArt(artist, "/api/artist/image", redArt)
+	code, body := e.do(artist, "POST", "/api/artist/image/complete", map[string]any{"key": key})
+	if code != http.StatusOK || body["imageColor"] != redHex {
+		t.Fatalf("complete: %d %v", code, body)
+	}
+	if k, c := e.artistImageColumns(artist.ArtistID); k == nil || *k != key || c == nil || *c != redHex {
+		t.Fatalf("stored %v %v", k, c)
+	}
+
+	// A photo whose colour cannot be worked out replaces the old colour with none.
+	key2 := e.uploadArt(artist, "/api/artist/image", pngBytes)
+	code, body = e.do(artist, "POST", "/api/artist/image/complete", map[string]any{"key": key2})
+	if code != http.StatusOK {
+		t.Fatalf("undecodable image: %d %v", code, body)
+	}
+	if _, ok := body["imageColor"]; ok {
+		t.Errorf("imageColor without a colour: %v", body)
+	}
+	if k, c := e.artistImageColumns(artist.ArtistID); k == nil || *k != key2 || c != nil {
+		t.Fatalf("stored %v %v; the old colour must not outlive its photo", k, c)
+	}
+}
+
 func (e *env) backfill() int {
 	e.t.Helper()
 	n, err := e.m.backfillArtworkColors(context.Background())
@@ -153,6 +186,8 @@ func TestArtworkColorBackfill(t *testing.T) {
 	track := e.liveTrack(artist, time.Minute)
 	put("art/track.png", blueArt)
 	e.exec(`UPDATE tracks SET artwork_key = 'art/track.png' WHERE id = $1`, track)
+	put("art/artist.png", redArt)
+	e.exec(`UPDATE artists SET image_key = 'art/artist.png' WHERE id = $1`, artist.ArtistID)
 	// Already coloured: left alone.
 	done := e.release(artist)
 	e.exec(`UPDATE releases SET artwork_key = 'art/done.png', artwork_color = '#123456' WHERE id = $1`, done)
@@ -186,6 +221,9 @@ func TestArtworkColorBackfill(t *testing.T) {
 	}
 	if _, c := e.artworkColumns("tracks", track); c == nil || *c != blueHex {
 		t.Errorf("track colour = %v", c)
+	}
+	if _, c := e.artistImageColumns(artist.ArtistID); c == nil || *c != redHex {
+		t.Errorf("artist photo colour = %v", c)
 	}
 	for _, id := range []uuid.UUID{broken, missing} {
 		if _, c := e.artworkColumns("releases", id); c != nil {

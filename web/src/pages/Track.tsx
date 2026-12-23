@@ -84,7 +84,7 @@ function TrackView({ track }: { track: Track }) {
 
   const art = artStyle(track.artworkColor)
   return (
-    <div className={art ? 'page art-page' : 'page'} style={art}>
+    <div className="page art-page" style={art}>
       <header className="hero track-hero">
         {track.artworkUrl ? <img className="hero-art" src={track.artworkUrl} alt={`Artwork of ${track.title}`} /> : <div className="hero-art art-fallback" aria-hidden="true" />}
         <div className="stack tight">

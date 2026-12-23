@@ -132,7 +132,8 @@ export type ArtistCard = { id: string; slug: string; name: string; imageUrl: str
  * `tracks`: live tracks that are in no release. `genres`: genre ids of the artist's releases, most used first.
  * `upcoming`: the artist's scheduled releases, soonest first, without tracks.
  */
-export type ArtistPage = ArtistCard & { bio: string; links: ProfileLink[]; releases: Release[]; tracks: Track[]; genres: string[]; upcoming: Upcoming[] }
+/** `imageColor`: the photo's most prominent colour, `#rrggbb`, like `Release.artworkColor`. */
+export type ArtistPage = ArtistCard & { imageColor?: string; bio: string; links: ProfileLink[]; releases: Release[]; tracks: Track[]; genres: string[]; upcoming: Upcoming[] }
 
 /** A scheduled release as the public artist page teases it. `publishAt`: RFC 3339 UTC. */
 export type Upcoming = { id: string; title: string; kind: ReleaseKind; artworkUrl: string | null; artworkColor?: string; publishAt: string }

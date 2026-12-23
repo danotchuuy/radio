@@ -61,7 +61,7 @@ SELECT EXISTS (SELECT 1 FROM tracks WHERE id = $1 AND artist_id = $2 AND deleted
 SELECT id, image_key FROM artists WHERE id = $1 FOR UPDATE;
 
 -- name: SetArtistImage :exec
-UPDATE artists SET image_key = $2 WHERE id = $1;
+UPDATE artists SET image_key = sqlc.narg(image_key), image_color = sqlc.narg(image_color) WHERE id = sqlc.arg(id);
 
 -- name: GetPlayableTrack :one
 -- Playable: live, not withdrawn, converted, and the artist is not suspended.
@@ -356,3 +356,14 @@ WHERE id = sqlc.arg(id) AND artwork_key = sqlc.arg(artwork_key) AND artwork_colo
 -- name: SetTrackArtworkColor :exec
 UPDATE tracks SET artwork_color = sqlc.arg(artwork_color)
 WHERE id = sqlc.arg(id) AND artwork_key = sqlc.arg(artwork_key) AND artwork_color IS NULL;
+
+-- name: ListArtistsWithoutImageColor :many
+SELECT id, image_key::text AS image_key FROM artists
+WHERE image_key IS NOT NULL AND image_color IS NULL
+  AND NOT (image_key = ANY(COALESCE(sqlc.arg(skip_keys)::text[], '{}')))
+ORDER BY id
+LIMIT sqlc.arg(max_rows);
+
+-- name: SetArtistImageColor :exec
+UPDATE artists SET image_color = sqlc.arg(image_color)
+WHERE id = sqlc.arg(id) AND image_key = sqlc.arg(image_key) AND image_color IS NULL;

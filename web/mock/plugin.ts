@@ -24,7 +24,7 @@ import { isSung, isSynced } from '../src/lib/lyrics.ts'
 import { PLATFORM_NAMES, platformOf } from '../src/lib/platforms.ts'
 import { foldText, searchable } from '../src/lib/search.ts'
 import * as db from './data.ts'
-import { artSvg, encryptedSegment, withArtworkColors, playlist, previewWav, SEGMENT_COUNT, solidPng, STREAM_MS, trackKey } from './media.ts'
+import { artColor, artSvg, encryptedSegment, withArtworkColors, playlist, previewWav, SEGMENT_COUNT, solidPng, STREAM_MS, trackKey } from './media.ts'
 
 type Sess = { id: string; userId: string; device: string; createdAt: string; lastUsedAt: string; freshUntil: number }
 type MailLink = { token: string; to: string; purpose: T.LinkPurpose; next: string; userId?: string; sessionId?: string; changeId?: string; signupId?: string; used: boolean; at: string }
@@ -925,7 +925,7 @@ on('POST', '/api/artist/image/complete', (c) => {
   const { artistId, card } = needArtist(c.req)
   uploaded(c.body.key, 'image', artistId)
   card.imageUrl = db.profiles.get(artistId)!.imageUrl = `/mock-media/art/${card.slug}-${String(c.body.key).slice(0, 6)}.svg`
-  return { imageUrl: card.imageUrl }
+  return { imageUrl: card.imageUrl, imageColor: artColor(`${card.slug}-${String(c.body.key).slice(0, 6)}`) }
 })
 // Access grants and codes, as internal/access/access.go answers.
 const CODE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'

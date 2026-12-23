@@ -15,8 +15,8 @@ import (
 )
 
 // Artwork uploaded before colours were worked out gets one from a periodic
-// job: every artColorInterval it colours up to artColorBatch releases and
-// artColorBatch tracks whose artwork has no colour yet.
+// job: every artColorInterval it colours up to artColorBatch releases,
+// artColorBatch tracks and artColorBatch artist photos that have no colour yet.
 //
 // An object that is missing, or that cannot be decoded (corrupt, too large,
 // fully transparent), would come back in every batch and, being first by id,
@@ -102,6 +102,10 @@ func (m *Module) backfillArtworkColors(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	artists, err := q.ListArtistsWithoutImageColor(ctx, store.ListArtistsWithoutImageColorParams{SkipKeys: skip, MaxRows: artColorBatch})
+	if err != nil {
+		return 0, err
+	}
 
 	done := 0
 	run := func(targets []artColorTarget, set func(id uuid.UUID, key, color string) error) error {
@@ -137,8 +141,17 @@ func (m *Module) backfillArtworkColors(ctx context.Context) (int, error) {
 	for i, t := range tracks {
 		trackTargets[i] = artColorTarget{t.ID, t.ArtworkKey}
 	}
-	err = run(trackTargets, func(id uuid.UUID, key, color string) error {
+	if err := run(trackTargets, func(id uuid.UUID, key, color string) error {
 		return q.SetTrackArtworkColor(ctx, store.SetTrackArtworkColorParams{ID: id, ArtworkKey: &key, ArtworkColor: &color})
+	}); err != nil {
+		return done, err
+	}
+	artistTargets := make([]artColorTarget, len(artists))
+	for i, a := range artists {
+		artistTargets[i] = artColorTarget{a.ID, a.ImageKey}
+	}
+	err = run(artistTargets, func(id uuid.UUID, key, color string) error {
+		return q.SetArtistImageColor(ctx, store.SetArtistImageColorParams{ID: id, ImageKey: &key, ImageColor: &color})
 	})
 	return done, err
 }

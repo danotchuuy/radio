@@ -663,6 +663,44 @@ func (q *Queries) LatestAutosync(ctx context.Context, trackID uuid.UUID) (Lyrics
 	return i, err
 }
 
+const listArtistsWithoutImageColor = `-- name: ListArtistsWithoutImageColor :many
+SELECT id, image_key::text AS image_key FROM artists
+WHERE image_key IS NOT NULL AND image_color IS NULL
+  AND NOT (image_key = ANY(COALESCE($1::text[], '{}')))
+ORDER BY id
+LIMIT $2
+`
+
+type ListArtistsWithoutImageColorParams struct {
+	SkipKeys []string
+	MaxRows  int32
+}
+
+type ListArtistsWithoutImageColorRow struct {
+	ID       uuid.UUID
+	ImageKey string
+}
+
+func (q *Queries) ListArtistsWithoutImageColor(ctx context.Context, arg ListArtistsWithoutImageColorParams) ([]ListArtistsWithoutImageColorRow, error) {
+	rows, err := q.db.Query(ctx, listArtistsWithoutImageColor, arg.SkipKeys, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListArtistsWithoutImageColorRow
+	for rows.Next() {
+		var i ListArtistsWithoutImageColorRow
+		if err := rows.Scan(&i.ID, &i.ImageKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOpenMatches = `-- name: ListOpenMatches :many
 SELECT m.id, m.track_id, m.matched_track_id, m.score, m.reason, m.created_at,
        t.title AS track_title, t.preview_key AS track_preview, a.id AS artist_id, a.slug AS artist_slug, a.name AS artist_name,
@@ -1277,16 +1315,33 @@ func (q *Queries) ResolveMatches(ctx context.Context, arg ResolveMatchesParams) 
 }
 
 const setArtistImage = `-- name: SetArtistImage :exec
-UPDATE artists SET image_key = $2 WHERE id = $1
+UPDATE artists SET image_key = $1, image_color = $2 WHERE id = $3
 `
 
 type SetArtistImageParams struct {
-	ID       uuid.UUID
-	ImageKey *string
+	ImageKey   *string
+	ImageColor *string
+	ID         uuid.UUID
 }
 
 func (q *Queries) SetArtistImage(ctx context.Context, arg SetArtistImageParams) error {
-	_, err := q.db.Exec(ctx, setArtistImage, arg.ID, arg.ImageKey)
+	_, err := q.db.Exec(ctx, setArtistImage, arg.ImageKey, arg.ImageColor, arg.ID)
+	return err
+}
+
+const setArtistImageColor = `-- name: SetArtistImageColor :exec
+UPDATE artists SET image_color = $1
+WHERE id = $2 AND image_key = $3 AND image_color IS NULL
+`
+
+type SetArtistImageColorParams struct {
+	ImageColor *string
+	ID         uuid.UUID
+	ImageKey   *string
+}
+
+func (q *Queries) SetArtistImageColor(ctx context.Context, arg SetArtistImageColorParams) error {
+	_, err := q.db.Exec(ctx, setArtistImageColor, arg.ImageColor, arg.ID, arg.ImageKey)
 	return err
 }
 

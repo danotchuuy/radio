@@ -518,7 +518,7 @@ func (m *Module) handleArtistImageUpload(w http.ResponseWriter, r *http.Request)
 func (m *Module) handleArtistImageComplete(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	id := web.IdentityFrom(ctx)
-	key, _, err := m.confirmImage(w, r, id.ArtistID, "artist", false)
+	key, color, err := m.confirmImage(w, r, id.ArtistID, "artist", true)
 	if err != nil {
 		return err
 	}
@@ -535,14 +535,18 @@ func (m *Module) handleArtistImageComplete(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		return err
 	}
-	if err := q.SetArtistImage(ctx, store.SetArtistImageParams{ID: id.ArtistID, ImageKey: &key}); err != nil {
+	if err := q.SetArtistImage(ctx, store.SetArtistImageParams{ID: id.ArtistID, ImageKey: &key, ImageColor: color}); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	m.replaceOld(ctx, artist.ImageKey, key)
-	web.WriteJSON(w, http.StatusOK, map[string]string{"imageUrl": m.mediaURL(key)})
+	resp := map[string]string{"imageUrl": m.mediaURL(key)}
+	if color != nil {
+		resp["imageColor"] = *color
+	}
+	web.WriteJSON(w, http.StatusOK, resp)
 	return nil
 }
 

@@ -37,7 +37,8 @@
 .hero h1 { font-size: clamp(30px, 6vw, 56px); line-height: 1.02; }
 
 /* ---- Cover colour ---- */
-/* A band of the cover's colour behind the page header, fading into the page. */
+/* A band of the cover's colour behind the page header, fading into the page; the accent when there
+   is no colour. Artist pages use the photo's colour, else their newest cover's. */
 .shell { overflow-x: clip; }
 .art-page { position: relative; isolation: isolate; }
 .art-page::before {
@@ -50,23 +51,25 @@
   height: 460px;
   transform: translateX(-50%);
   background: linear-gradient(180deg,
-    light-dark(color-mix(in oklch, var(--art) 32%, var(--color-background-body)), color-mix(in oklch, var(--art) 45%, var(--color-background-body))) 0%,
-    light-dark(color-mix(in oklch, var(--art) 12%, var(--color-background-body)), color-mix(in oklch, var(--art) 18%, var(--color-background-body))) 55%,
+    light-dark(color-mix(in oklab, var(--art, var(--tint)) 32%, var(--color-background-body)), color-mix(in oklab, var(--art, var(--tint)) 45%, var(--color-background-body))) 0%,
+    light-dark(color-mix(in oklab, var(--art, var(--tint)) 12%, var(--color-background-body)), color-mix(in oklab, var(--art, var(--tint)) 18%, var(--color-background-body))) 55%,
     var(--color-background-body) 100%);
   pointer-events: none;
 }
 @media (max-width: 720px) { .art-page::before { top: -16px; height: 560px; } }
 
-.hero-art { border-radius: var(--radius-container); box-shadow: 0 22px 44px -14px color-mix(in oklch, var(--art, #000) 70%, rgb(0 0 0 / 0.5)); }
+.hero-art { border-radius: var(--radius-container); box-shadow: 0 22px 44px -14px color-mix(in oklab, var(--art, #000) 70%, rgb(0 0 0 / 0.5)); }
 .tile-art { box-shadow: 0 1px 2px rgb(0 0 0 / 0.08); }
-.tile:hover .tile-art, .tile:focus-visible .tile-art { transform: translateY(-3px); box-shadow: 0 14px 28px -10px color-mix(in oklch, var(--art, #000) 65%, rgb(0 0 0 / 0.45)); }
+.tile:hover .tile-art, .tile:focus-visible .tile-art { transform: translateY(-3px); box-shadow: 0 14px 28px -10px color-mix(in oklab, var(--art, #000) 65%, rgb(0 0 0 / 0.45)); }
 
 /* The player and the full-screen queue take on the colour of what is playing. */
-.player { background: light-dark(color-mix(in oklch, var(--art, var(--color-background-surface)) 9%, var(--color-background-surface)), color-mix(in oklch, var(--art, var(--color-background-surface)) 16%, var(--color-background-surface))); transition: background-color 600ms ease; }
-.player-art { box-shadow: 0 4px 12px -4px color-mix(in oklch, var(--art, #000) 70%, transparent); }
+.player { background: light-dark(color-mix(in oklab, var(--art, var(--color-background-surface)) 9%, var(--color-background-surface)), color-mix(in oklab, var(--art, var(--color-background-surface)) 16%, var(--color-background-surface))); transition: background-color 600ms ease; }
+.now-title { font-family: var(--font-family-heading); font-weight: 750; letter-spacing: -0.035em; }
+.now-art { box-shadow: 0 26px 50px -16px color-mix(in oklab, var(--art, #000) 75%, rgb(0 0 0 / 0.5)); }
+.player-art { box-shadow: 0 4px 12px -4px color-mix(in oklab, var(--art, #000) 70%, transparent); }
 .queue.is-full {
   background: linear-gradient(180deg,
-    light-dark(color-mix(in oklch, var(--art, var(--color-background-body)) 22%, var(--color-background-body)), color-mix(in oklch, var(--art, var(--color-background-body)) 34%, var(--color-background-body))) 0%,
+    light-dark(color-mix(in oklab, var(--art, var(--color-background-body)) 22%, var(--color-background-body)), color-mix(in oklab, var(--art, var(--color-background-body)) 34%, var(--color-background-body))) 0%,
     var(--color-background-body) 70%);
 }
 .queue.is-full .queue-head { background: color-mix(in oklch, var(--color-background-body) 55%, transparent); backdrop-filter: blur(12px); }

@@ -180,6 +180,7 @@ type AuditEntry = { id: number; actor: string; actorUserId: string | null; actio
 ```ts
 type ArtistCard = { id: string; slug: string; name: string; imageUrl: string | null }
 type ArtistPage = ArtistCard & { bio: string; links: ProfileLink[]; releases: Release[];
+  imageColor?: string; // a representative colour of the photo imageUrl shows, `#rrggbb`, like Release.artworkColor
   tracks: Track[];   // live tracks that are in no release
   genres: string[];  // genre ids of the artist's releases, most used first
   upcoming: Upcoming[] } // the artist's scheduled releases, soonest first, without tracks
@@ -374,7 +375,7 @@ type StationBatch = { seed: { kind: 'track'|'artist'|'release'|'genre'; id: stri
 | `POST /api/artist/tracks/{id}/artwork/complete` | artist | `{key}` → `Track` (`ownArtwork: true`) |
 | `DELETE /api/artist/tracks/{id}/artwork` | artist | → `Track`, showing its release's artwork again |
 | `POST /api/artist/image` | artist | `{contentType,sizeBytes}` → upload link as above, plus `key` |
-| `POST /api/artist/image/complete` | artist | `{key}` → `{imageUrl}` |
+| `POST /api/artist/image/complete` | artist | `{key}` → `{imageUrl, imageColor?}` |
 | `POST /api/play/{trackId}` | member, the track's artist, a Twitch subscriber at the release's tier, a patron pledging enough, or a listener the artist gave access (never credited) | `{device?}` → `PlayGrant` (402 for anyone else) |
 | `POST /api/play/sessions/{id}/heartbeat` | as for play | `{positionMs,segment}` → `{token?,expiresAt?}` (new token when near expiry) |
 | `POST /api/play/sessions/{id}/end` | as for play | → 204 |

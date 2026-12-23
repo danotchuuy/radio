@@ -93,7 +93,7 @@ export function artColor(id: string): string {
   return `#${f(0)}${f(8)}${f(4)}`
 }
 
-/** Adds `artworkColor` beside every mock `artworkUrl` in a response, as the server does. */
+/** Adds `artworkColor` beside every mock `artworkUrl` in a response, and `imageColor` on artist pages, as the server does. */
 export function withArtworkColors(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(withArtworkColors)
   if (!value || typeof value !== 'object') return value
@@ -101,6 +101,9 @@ export function withArtworkColors(value: unknown): unknown {
   for (const [k, v] of Object.entries(value)) out[k] = withArtworkColors(v)
   const m = typeof out.artworkUrl === 'string' ? /^\/mock-media\/art\/(.+)\.svg$/.exec(out.artworkUrl) : null
   if (m) out.artworkColor = artColor(m[1]!)
+  // An artist page (an ArtistCard with a bio) carries its photo's colour too.
+  const photo = 'bio' in out && typeof out.imageUrl === 'string' ? /^\/mock-media\/art\/(.+)\.svg$/.exec(out.imageUrl) : null
+  if (photo) out.imageColor = artColor(photo[1]!)
   return out
 }
 
