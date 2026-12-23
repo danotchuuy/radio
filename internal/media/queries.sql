@@ -31,7 +31,8 @@ UPDATE tracks SET status = 'failed' WHERE id = $1 AND status = 'processing';
 -- name: GetTrackView :one
 SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
        a.id AS artist_id, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key AS release_artwork_key, t.artwork_key AS track_artwork_key,
+       r.artwork_key AS release_artwork_key, r.artwork_color AS release_artwork_color,
+       t.artwork_key AS track_artwork_key, t.artwork_color AS track_artwork_color,
        (t.lyrics IS NOT NULL)::boolean AS has_lyrics
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
@@ -41,14 +42,17 @@ WHERE t.id = $1;
 -- name: LockReleaseForArtist :one
 SELECT id, artwork_key FROM releases WHERE id = $1 AND artist_id = $2 AND deleted_at IS NULL FOR UPDATE;
 
+-- The colour belongs to the key: both change together.
 -- name: SetReleaseArtwork :exec
-UPDATE releases SET artwork_key = $2 WHERE id = $1;
+UPDATE releases SET artwork_key = sqlc.narg(artwork_key), artwork_color = sqlc.narg(artwork_color)
+WHERE id = sqlc.arg(id);
 
 -- name: LockTrackArtwork :one
 SELECT id, artwork_key FROM tracks WHERE id = $1 AND artist_id = $2 AND deleted_at IS NULL FOR UPDATE;
 
 -- name: SetTrackArtwork :exec
-UPDATE tracks SET artwork_key = $2 WHERE id = $1;
+UPDATE tracks SET artwork_key = sqlc.narg(artwork_key), artwork_color = sqlc.narg(artwork_color)
+WHERE id = sqlc.arg(id);
 
 -- name: TrackOwnedByArtist :one
 SELECT EXISTS (SELECT 1 FROM tracks WHERE id = $1 AND artist_id = $2 AND deleted_at IS NULL);
@@ -325,3 +329,30 @@ WHERE id = $1 AND status = 'held';
 
 -- name: CountHeldUploads :one
 SELECT count(DISTINCT track_id) FROM upload_matches WHERE resolved_at IS NULL;
+
+-- Artwork colours ---------------------------------------------------------------
+-- Artwork stored before colours were worked out, a batch at a time. Keys in
+-- skip_keys failed earlier in this process and are left out.
+
+-- name: ListReleasesWithoutArtworkColor :many
+SELECT id, artwork_key::text AS artwork_key FROM releases
+WHERE artwork_key IS NOT NULL AND artwork_color IS NULL AND deleted_at IS NULL
+  AND NOT (artwork_key = ANY(COALESCE(sqlc.arg(skip_keys)::text[], '{}')))
+ORDER BY id
+LIMIT sqlc.arg(max_rows);
+
+-- name: ListTracksWithoutArtworkColor :many
+SELECT id, artwork_key::text AS artwork_key FROM tracks
+WHERE artwork_key IS NOT NULL AND artwork_color IS NULL AND deleted_at IS NULL
+  AND NOT (artwork_key = ANY(COALESCE(sqlc.arg(skip_keys)::text[], '{}')))
+ORDER BY id
+LIMIT sqlc.arg(max_rows);
+
+-- Only while the artwork is still the one the colour was worked out from.
+-- name: SetReleaseArtworkColor :exec
+UPDATE releases SET artwork_color = sqlc.arg(artwork_color)
+WHERE id = sqlc.arg(id) AND artwork_key = sqlc.arg(artwork_key) AND artwork_color IS NULL;
+
+-- name: SetTrackArtworkColor :exec
+UPDATE tracks SET artwork_color = sqlc.arg(artwork_color)
+WHERE id = sqlc.arg(id) AND artwork_key = sqlc.arg(artwork_key) AND artwork_color IS NULL;

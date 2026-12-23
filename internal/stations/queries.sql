@@ -39,7 +39,7 @@ WHERE a.slug = $1 AND a.suspended_at IS NULL;
 -- name: Candidates :many
 SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
        t.artist_id, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics,
+       r.artwork_key, r.artwork_color, t.artwork_key AS track_artwork_key, t.artwork_color AS track_artwork_color, (t.lyrics IS NOT NULL)::boolean AS has_lyrics,
        COALESCE(r.genres, '{}')::text[] AS genres,
        cardinality(ARRAY(SELECT unnest(COALESCE(r.genres, '{}')) INTERSECT SELECT unnest(sqlc.arg(seed_genres)::text[])))::int AS shared,
        EXISTS (SELECT 1 FROM track_ratings tr WHERE tr.user_id = sqlc.narg(user_id)::uuid AND tr.track_id = t.id AND tr.rating = 1)::boolean AS liked,

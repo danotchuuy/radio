@@ -36,7 +36,7 @@ ORDER BY f.created_at DESC, f.track_id DESC;
 SELECT f.created_at AS favorited_at,
        t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
        t.artist_id, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
+       r.artwork_key, r.artwork_color, t.artwork_key AS track_artwork_key, t.artwork_color AS track_artwork_color, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
 FROM favorites f
 JOIN tracks t ON t.id = f.track_id
 JOIN artists a ON a.id = t.artist_id
@@ -124,7 +124,7 @@ WHERE i.id = o.id AND i.playlist_id = sqlc.arg(playlist_id);
 SELECT i.id AS item_id,
        t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
        t.artist_id, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
+       r.artwork_key, r.artwork_color, t.artwork_key AS track_artwork_key, t.artwork_color AS track_artwork_color, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
 FROM playlist_items i
 JOIN tracks t ON t.id = i.track_id
 JOIN artists a ON a.id = t.artist_id

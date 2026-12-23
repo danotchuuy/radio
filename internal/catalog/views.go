@@ -56,13 +56,16 @@ func profileLinks(stored []byte) []Link {
 }
 
 type Release struct {
-	ID          uuid.UUID  `json:"id"`
-	Artist      ArtistCard `json:"artist"`
-	Title       string     `json:"title"`
-	Kind        string     `json:"kind"`
-	ArtworkURL  *string    `json:"artworkUrl"`
-	ReleaseDate *string    `json:"releaseDate"` // YYYY-MM-DD
-	Tracks      []Track    `json:"tracks"`
+	ID         uuid.UUID  `json:"id"`
+	Artist     ArtistCard `json:"artist"`
+	Title      string     `json:"title"`
+	Kind       string     `json:"kind"`
+	ArtworkURL *string    `json:"artworkUrl"`
+	// A representative colour of the artwork, "#rrggbb"; nil when there is
+	// no artwork or it has not been worked out yet.
+	ArtworkColor *string `json:"artworkColor,omitempty"`
+	ReleaseDate  *string `json:"releaseDate"` // YYYY-MM-DD
+	Tracks       []Track `json:"tracks"`
 	// Twitch subscriber access: 0 members only, 1-3 the lowest tier, nil
 	// the artist's default.
 	TwitchTier *int16 `json:"twitchTier"`
@@ -85,7 +88,9 @@ type Upcoming struct {
 	Title      string    `json:"title"`
 	Kind       string    `json:"kind"`
 	ArtworkURL *string   `json:"artworkUrl"`
-	PublishAt  time.Time `json:"publishAt"`
+	// See Release.ArtworkColor.
+	ArtworkColor *string   `json:"artworkColor,omitempty"`
+	PublishAt    time.Time `json:"publishAt"`
 }
 
 type Credit struct {
@@ -105,6 +110,8 @@ type Track struct {
 	PreviewURL *string    `json:"previewUrl"`
 	// The track's own artwork if it has one, else its release's.
 	ArtworkURL *string `json:"artworkUrl"`
+	// The colour of the artwork ArtworkURL shows (see Release.ArtworkColor).
+	ArtworkColor *string `json:"artworkColor,omitempty"`
 	// Whether ArtworkURL is the track's own.
 	OwnArtwork bool `json:"ownArtwork"`
 	// Whether GET /api/tracks/{id}/lyrics has lyrics for it.
@@ -134,6 +141,15 @@ func (u URLs) Art(key *string) *string {
 	return &s
 }
 
+// ArtColor returns the stored colour of the artwork at key, or nil when there
+// is no artwork (so a colour never shows without its artwork URL).
+func ArtColor(key, color *string) *string {
+	if key == nil || *key == "" {
+		return nil
+	}
+	return color
+}
+
 // Preview returns the preview clip URL of a live track that has one.
 func (u URLs) Preview(trackID uuid.UUID, status string, previewKey *string) *string {
 	if status != StatusLive || previewKey == nil || *previewKey == "" {
@@ -159,8 +175,11 @@ type TrackFields struct {
 	PreviewKey      *string
 	ArtworkKey      *string // the release's artwork
 	TrackArtworkKey *string // the track's own, which takes precedence
-	HasLyrics       bool
-	ISRC            *string
+	// The colours of those two artworks.
+	ArtworkColor      *string
+	TrackArtworkColor *string
+	HasLyrics         bool
+	ISRC              *string
 }
 
 func (u URLs) Track(f TrackFields, artist ArtistCard) Track {
@@ -173,13 +192,15 @@ func (u URLs) Track(f TrackFields, artist ArtistCard) Track {
 	t := Track{
 		ID: f.ID, Artist: artist, ReleaseID: f.ReleaseID, Title: f.Title, Position: f.Position,
 		DurationMs: f.DurationMs, Credits: credits, Status: f.Status,
-		PreviewURL: u.Preview(f.ID, f.Status, f.PreviewKey),
-		ArtworkURL: u.Art(f.ArtworkKey),
-		HasLyrics:  f.HasLyrics,
-		ISRC:       f.ISRC,
+		PreviewURL:   u.Preview(f.ID, f.Status, f.PreviewKey),
+		ArtworkURL:   u.Art(f.ArtworkKey),
+		ArtworkColor: ArtColor(f.ArtworkKey, f.ArtworkColor),
+		HasLyrics:    f.HasLyrics,
+		ISRC:         f.ISRC,
 	}
 	if f.TrackArtworkKey != nil {
 		t.ArtworkURL, t.OwnArtwork = u.Art(f.TrackArtworkKey), true
+		t.ArtworkColor = ArtColor(f.TrackArtworkKey, f.TrackArtworkColor)
 	}
 	return t
 }

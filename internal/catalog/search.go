@@ -80,6 +80,7 @@ func (m *Module) search(w http.ResponseWriter, r *http.Request) error {
 			ID: t.ID, ReleaseID: t.ReleaseID, Title: t.Title, Position: t.Position, DurationMs: t.DurationMs,
 			Credits: t.Credits, Status: t.Status, PreviewKey: t.PreviewKey,
 			ArtworkKey: t.ArtworkKey, TrackArtworkKey: t.TrackArtworkKey, HasLyrics: t.HasLyrics,
+			ArtworkColor: t.ArtworkColor, TrackArtworkColor: t.TrackArtworkColor,
 		}, m.urls.Artist(t.ArtistID, t.ArtistSlug, t.ArtistName, t.ArtistImageKey)))
 	}
 	web.WriteJSON(w, http.StatusOK, out)

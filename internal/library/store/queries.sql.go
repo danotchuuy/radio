@@ -255,7 +255,7 @@ const listFavorites = `-- name: ListFavorites :many
 SELECT f.created_at AS favorited_at,
        t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
        t.artist_id, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
+       r.artwork_key, r.artwork_color, t.artwork_key AS track_artwork_key, t.artwork_color AS track_artwork_color, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
 FROM favorites f
 JOIN tracks t ON t.id = f.track_id
 JOIN artists a ON a.id = t.artist_id
@@ -277,22 +277,24 @@ type ListFavoritesParams struct {
 }
 
 type ListFavoritesRow struct {
-	FavoritedAt     time.Time
-	ID              uuid.UUID
-	ReleaseID       *uuid.UUID
-	Title           string
-	Position        int32
-	DurationMs      int32
-	Credits         []byte
-	Status          string
-	PreviewKey      *string
-	ArtistID        uuid.UUID
-	ArtistSlug      string
-	ArtistName      string
-	ArtistImageKey  *string
-	ArtworkKey      *string
-	TrackArtworkKey *string
-	HasLyrics       bool
+	FavoritedAt       time.Time
+	ID                uuid.UUID
+	ReleaseID         *uuid.UUID
+	Title             string
+	Position          int32
+	DurationMs        int32
+	Credits           []byte
+	Status            string
+	PreviewKey        *string
+	ArtistID          uuid.UUID
+	ArtistSlug        string
+	ArtistName        string
+	ArtistImageKey    *string
+	ArtworkKey        *string
+	ArtworkColor      *string
+	TrackArtworkKey   *string
+	TrackArtworkColor *string
+	HasLyrics         bool
 }
 
 func (q *Queries) ListFavorites(ctx context.Context, arg ListFavoritesParams) ([]ListFavoritesRow, error) {
@@ -325,7 +327,9 @@ func (q *Queries) ListFavorites(ctx context.Context, arg ListFavoritesParams) ([
 			&i.ArtistName,
 			&i.ArtistImageKey,
 			&i.ArtworkKey,
+			&i.ArtworkColor,
 			&i.TrackArtworkKey,
+			&i.TrackArtworkColor,
 			&i.HasLyrics,
 		); err != nil {
 			return nil, err
@@ -342,7 +346,7 @@ const listItems = `-- name: ListItems :many
 SELECT i.id AS item_id,
        t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
        t.artist_id, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
+       r.artwork_key, r.artwork_color, t.artwork_key AS track_artwork_key, t.artwork_color AS track_artwork_color, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
 FROM playlist_items i
 JOIN tracks t ON t.id = i.track_id
 JOIN artists a ON a.id = t.artist_id
@@ -353,22 +357,24 @@ ORDER BY i.position, i.id
 `
 
 type ListItemsRow struct {
-	ItemID          uuid.UUID
-	ID              uuid.UUID
-	ReleaseID       *uuid.UUID
-	Title           string
-	Position        int32
-	DurationMs      int32
-	Credits         []byte
-	Status          string
-	PreviewKey      *string
-	ArtistID        uuid.UUID
-	ArtistSlug      string
-	ArtistName      string
-	ArtistImageKey  *string
-	ArtworkKey      *string
-	TrackArtworkKey *string
-	HasLyrics       bool
+	ItemID            uuid.UUID
+	ID                uuid.UUID
+	ReleaseID         *uuid.UUID
+	Title             string
+	Position          int32
+	DurationMs        int32
+	Credits           []byte
+	Status            string
+	PreviewKey        *string
+	ArtistID          uuid.UUID
+	ArtistSlug        string
+	ArtistName        string
+	ArtistImageKey    *string
+	ArtworkKey        *string
+	ArtworkColor      *string
+	TrackArtworkKey   *string
+	TrackArtworkColor *string
+	HasLyrics         bool
 }
 
 func (q *Queries) ListItems(ctx context.Context, playlistID uuid.UUID) ([]ListItemsRow, error) {
@@ -395,7 +401,9 @@ func (q *Queries) ListItems(ctx context.Context, playlistID uuid.UUID) ([]ListIt
 			&i.ArtistName,
 			&i.ArtistImageKey,
 			&i.ArtworkKey,
+			&i.ArtworkColor,
 			&i.TrackArtworkKey,
+			&i.TrackArtworkColor,
 			&i.HasLyrics,
 		); err != nil {
 			return nil, err
