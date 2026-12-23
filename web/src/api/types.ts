@@ -135,7 +135,7 @@ export type ArtistCard = { id: string; slug: string; name: string; imageUrl: str
 export type ArtistPage = ArtistCard & { bio: string; links: ProfileLink[]; releases: Release[]; tracks: Track[]; genres: string[]; upcoming: Upcoming[] }
 
 /** A scheduled release as the public artist page teases it. `publishAt`: RFC 3339 UTC. */
-export type Upcoming = { id: string; title: string; kind: ReleaseKind; artworkUrl: string | null; publishAt: string }
+export type Upcoming = { id: string; title: string; kind: ReleaseKind; artworkUrl: string | null; artworkColor?: string; publishAt: string }
 
 export type ReleaseKind = 'album' | 'ep' | 'single'
 
@@ -145,6 +145,8 @@ export type Release = {
   title: string
   kind: ReleaseKind
   artworkUrl: string | null
+  /** The cover's most prominent colour, `#rrggbb`; absent without artwork or until the server has worked it out. */
+  artworkColor?: string
   /** `YYYY-MM-DD` */
   releaseDate: string | null
   tracks: Track[]
@@ -185,6 +187,8 @@ export type Track = {
   previewUrl: string | null
   /** The track's own artwork if it has one, else its release's. */
   artworkUrl: string | null
+  /** The cover's most prominent colour, `#rrggbb`; absent without artwork or until the server has worked it out. */
+  artworkColor?: string
   /** Whether `artworkUrl` is the track's own. */
   ownArtwork?: boolean
   /** Whether the track has lyrics (`api.lyrics`). */

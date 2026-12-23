@@ -75,12 +75,40 @@ export function playlist(): string {
   return lines.join('\n')
 }
 
+/** The cover's base hue, from its id (FNV-1a, so ids that differ in one digit get far-apart hues). */
+export function artHue(id: string): number {
+  let h = 0x811c9dc5
+  for (const ch of id) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193) >>> 0
+  return h % 360
+}
+
+/** What the server would report as the cover's colour: its most prominent tone, as `#rrggbb`. */
+export function artColor(id: string): string {
+  const h = artHue(id), s = 0.7, l = 0.4
+  const f = (n: number) => {
+    const k = (n + h / 30) % 12
+    const v = l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1))
+    return Math.round(v * 255).toString(16).padStart(2, '0')
+  }
+  return `#${f(0)}${f(8)}${f(4)}`
+}
+
+/** Adds `artworkColor` beside every mock `artworkUrl` in a response, as the server does. */
+export function withArtworkColors(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withArtworkColors)
+  if (!value || typeof value !== 'object') return value
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(value)) out[k] = withArtworkColors(v)
+  const m = typeof out.artworkUrl === 'string' ? /^\/mock-media\/art\/(.+)\.svg$/.exec(out.artworkUrl) : null
+  if (m) out.artworkColor = artColor(m[1]!)
+  return out
+}
+
 /** Square cover art as SVG, coloured from the id. */
 export function artSvg(id: string, label: string): string {
-  let h = 0
-  for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) % 360
+  const h = artHue(id)
   const esc = label.replace(/[<>&"]/g, '')
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="hsl(${h} 70% 45%)"/><stop offset="1" stop-color="hsl(${(h + 70) % 360} 70% 25%)"/></linearGradient></defs><rect width="400" height="400" fill="url(#g)"/><circle cx="${100 + (h % 200)}" cy="${120 + (h % 160)}" r="${60 + (h % 80)}" fill="rgb(255 255 255 / 0.12)"/><text x="24" y="368" font-family="system-ui,sans-serif" font-size="28" font-weight="700" fill="rgb(255 255 255 / 0.92)">${esc.slice(0, 22)}</text></svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="hsl(${h} 70% 40%)"/><stop offset="1" stop-color="hsl(${(h + 70) % 360} 70% 25%)"/></linearGradient></defs><rect width="400" height="400" fill="url(#g)"/><circle cx="${100 + (h % 200)}" cy="${120 + (h % 160)}" r="${60 + (h % 80)}" fill="rgb(255 255 255 / 0.12)"/><text x="24" y="368" font-family="system-ui,sans-serif" font-size="28" font-weight="700" fill="rgb(255 255 255 / 0.92)">${esc.slice(0, 22)}</text></svg>`
 }
 
 /** A square PNG of one colour: the app icons the server would generate. */
