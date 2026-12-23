@@ -3,7 +3,7 @@
 // Starts `vite` with VITE_MOCK=1 on its own port, drives the main flows in headless Chromium,
 // and stops the server again. Set CHROMIUM to a browser binary if Playwright's own is not installed.
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -1372,6 +1372,53 @@ try {
     await dialog.getByRole('button', { name: 'Add and upload' }).click()
     await ap.getByText('Artwork set from the file').first().waitFor()
     await ap.getByAltText('Artwork for Cover Song').waitFor()
+  })
+
+  await step('artist: lyrics in a file’s tags (as Suno writes them) are offered when adding the track, and can be imported in the editor', async () => {
+    // tagged.mp3 with its ID3 tag swapped for one holding a title and unsynced lyrics (USLT).
+    const base = readFileSync(join(root, 'e2e', 'fixtures', 'tagged.mp3'))
+    const syncsafe = (b) => ((b[6] & 0x7f) << 21) | ((b[7] & 0x7f) << 14) | ((b[8] & 0x7f) << 7) | (b[9] & 0x7f)
+    const audio = base.subarray(10 + syncsafe(base))
+    const frame = (id, body) => { const h = Buffer.alloc(10); h.write(id, 0, 'latin1'); h.writeUInt32BE(body.length, 4); return Buffer.concat([h, body]) }
+    const lyrics = '[Verse 1]\r\nNeon on the water\r\n(oh-oh)\r\n\r\n[Chorus]\r\nWe ride the static home\r\nAll the way home'
+    const frames = Buffer.concat([
+      frame('TIT2', Buffer.concat([Buffer.from([0]), Buffer.from('Neon Static', 'latin1')])),
+      frame('USLT', Buffer.concat([Buffer.from([0]), Buffer.from('eng', 'latin1'), Buffer.from([0]), Buffer.from(lyrics, 'latin1')])),
+    ])
+    const n = frames.length
+    const head = Buffer.from([0x49, 0x44, 0x33, 3, 0, 0, (n >> 21) & 0x7f, (n >> 14) & 0x7f, (n >> 7) & 0x7f, n & 0x7f])
+    const suno = { name: 'neon-static.mp3', mimeType: 'audio/mpeg', buffer: Buffer.concat([head, frames, audio]) }
+
+    await ap.goto('/artist/releases')
+    await ap.getByRole('button', { name: 'Add a track' }).click()
+    const dialog = ap.getByRole('dialog')
+    await dialog.getByLabel('Audio file').setInputFiles(suno)
+    await dialog.getByText(/Filled in from the file/).waitFor()
+    assert((await dialog.getByLabel('Title').inputValue()) === 'Neon Static', 'the title was not read from the tags')
+    const useLyrics = dialog.getByLabel('Add the lyrics from the file (4 lines)')
+    assert(await useLyrics.isChecked(), 'the lyrics from the file are not offered by default')
+    await dialog.getByRole('button', { name: 'Add and upload' }).click()
+    await ap.getByRole('button', { name: 'Edit lyrics for Neon Static' }).click()
+    const editor = ap.getByRole('dialog', { name: /Lyrics for/ })
+    const words = editor.getByLabel('Lyrics', { exact: true })
+    await words.waitFor()
+    assert((await words.inputValue()) === lyrics.replace(/\r\n/g, '\n'), `the saved lyrics differ: ${await words.inputValue()}`)
+    await editor.getByRole('button', { name: 'Cancel' }).click()
+
+    // A track without lyrics: import them from the audio file in the editor.
+    await ap.getByRole('button', { name: 'Add lyrics for Cover Song' }).click()
+    const empty = ap.getByRole('dialog', { name: /Lyrics for/ })
+    await empty.getByLabel(/Or import them from a lyrics file/).setInputFiles(suno)
+    await ap.waitForFunction(() => document.querySelector('.lyrics-editor textarea')?.value.includes('[Chorus]'))
+    await empty.getByRole('button', { name: 'Save lyrics' }).click()
+    await ap.getByRole('button', { name: 'Edit lyrics for Cover Song' }).waitFor()
+
+    // An audio file without lyrics says so.
+    await ap.getByRole('button', { name: 'Edit lyrics for Cover Song' }).click()
+    const again = ap.getByRole('dialog', { name: /Lyrics for/ })
+    await again.getByLabel(/Or import them from a lyrics file/).setInputFiles(join(root, 'e2e', 'fixtures', 'tagged.mp3'))
+    await again.getByText('That audio file has no lyrics in its tags.').waitFor()
+    await again.getByRole('button', { name: 'Cancel' }).click()
   })
 
   await step('artist: a track in no release can be added to a release', async () => {

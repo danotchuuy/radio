@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { COVER_MAX_BYTES, detailsFromTags, pickCover, titleFromFileName } from './audioTags'
+import { COVER_MAX_BYTES, detailsFromTags, lyricsFromTags, pickCover, titleFromFileName } from './audioTags'
+import { isSynced, parseLyrics } from './lyrics'
 
 describe('titleFromFileName', () => {
   it('drops the extension and a leading track number', () => {
@@ -25,6 +26,7 @@ describe('detailsFromTags', () => {
       fromTags: true,
       cover: null,
       isrc: null,
+      lyrics: null,
       credits: [
         { role: 'Written by', name: 'A. Writer' },
         { role: 'Written by', name: 'B. Writer' },
@@ -54,6 +56,40 @@ describe('detailsFromTags', () => {
     const d = detailsFromTags({ title: 'x', trackNumber: 0, composers: ['Ada', 'ada '] }, 'x.mp3')
     expect(d.trackNumber).toBeNull()
     expect(d.credits).toEqual([{ role: 'Written by', name: 'Ada' }])
+  })
+})
+
+describe('lyricsFromTags', () => {
+  const suno = '[Verse 1]\r\nNeon on the water\r\n(oh-oh)\r\n\r\n[Chorus]\r\nWe ride the static home'
+
+  it('takes plain lyrics, as Suno writes them, with their section tags', () => {
+    const text = lyricsFromTags([{ text: suno, syncText: [], timeStampFormat: 0 }])
+    expect(text).toBe('[Verse 1]\nNeon on the water\n(oh-oh)\n\n[Chorus]\nWe ride the static home')
+    const lines = parseLyrics(text!)
+    expect(lines.map((l) => l.text)).toEqual(['[Verse 1]', 'Neon on the water', '(oh-oh)', '', '[Chorus]', 'We ride the static home'])
+  })
+
+  it('prefers timed lyrics in milliseconds, as LRC that keeps the times', () => {
+    const text = lyricsFromTags([
+      { text: 'plain words', syncText: [] },
+      { syncText: [{ text: 'First line', timestamp: 12_340 }, { text: 'Second line', timestamp: 61_000 }], timeStampFormat: 2 },
+    ])
+    expect(text).toBe('[0:12.34]First line\n[1:01.00]Second line')
+    const lines = parseLyrics(text!)
+    expect(isSynced(lines)).toBe(true)
+    expect(lines.map((l) => l.timeMs)).toEqual([12_340, 61_000])
+  })
+
+  it('ignores timed lyrics counted in MPEG frames, and empty or missing tags', () => {
+    expect(lyricsFromTags([{ syncText: [{ text: 'x', timestamp: 500 }], timeStampFormat: 1 }, { text: 'words' }])).toBe('words')
+    expect(lyricsFromTags([{ text: '  \n ' }])).toBeNull()
+    expect(lyricsFromTags(undefined)).toBeNull()
+    expect(lyricsFromTags([{ text: 'x'.repeat(100_001) }])).toBeNull()
+  })
+
+  it('comes through detailsFromTags', () => {
+    expect(detailsFromTags({ title: 'Song', lyrics: [{ text: suno }] }, 'a.mp3').lyrics).toContain('[Chorus]')
+    expect(detailsFromTags(null, 'a.mp3').lyrics).toBeNull()
   })
 })
 

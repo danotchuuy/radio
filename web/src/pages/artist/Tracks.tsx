@@ -5,6 +5,7 @@ import type { Credit, Track } from '../../api/types'
 import { ActionError, errorMessage, ErrorView, Loading } from '../../app/states'
 import { useAction, useQuery } from '../../app/useQuery'
 import { readFileDetails } from '../../lib/audioTags'
+import { isSung, isSynced, parseLyrics } from '../../lib/lyrics'
 import { formatDuration } from '../../lib/format'
 import { readAudioDuration } from '../../lib/audioDuration'
 import { checkAudioFile, formatBytes, minutesText } from '../../lib/limits'
@@ -76,6 +77,10 @@ function TrackDialog(props: {
   const [taggedNumber, setTaggedNumber] = useState<number | null>(null)
   const [cover, setCover] = useState<Blob | null>(null)
   const [coverUse, setCoverUse] = useState<CoverUse>('none')
+  // Lyrics found in the file's tags, offered for the new track.
+  const [fileLyrics, setFileLyrics] = useState<string | null>(null)
+  const [useLyrics, setUseLyrics] = useState(true)
+  const lyricLines = fileLyrics ? parseLyrics(fileLyrics) : []
   const [refused, setRefused] = useState<string | null>(null)
   const limits = useUploadLimits()?.data
   const latest = useRef(0)
@@ -101,6 +106,7 @@ function TrackDialog(props: {
       setReading(false)
       setCover(null)
       setCoverUse('none')
+      setFileLyrics(null)
       return setRefused(problem)
     }
     setFile(f)
@@ -113,6 +119,8 @@ function TrackDialog(props: {
     setTaggedNumber(d.trackNumber)
     setCover(d.cover)
     setCoverUse(d.cover ? coverChoices(props.artwork)[0]!.value : 'none')
+    setFileLyrics(d.lyrics)
+    setUseLyrics(true)
     setFilled(d.fromTags ? 'Filled in from the file’s tags. Check the details before adding.' : 'This file has no title tag, so the title comes from its name.')
   }
 
@@ -153,6 +161,15 @@ function TrackDialog(props: {
           toast('The cover in the file could not be used. You can add artwork yourself below.', { tone: 'error' })
         }
       }
+      if (useLyrics && lyricLines.some(isSung)) {
+        // Like the cover: the track is created either way.
+        try {
+          await api.saveLyrics(saved.id, lyricLines)
+          saved = { ...saved, hasLyrics: true }
+        } catch (e) {
+          toast(`“${saved.title}” was added without the lyrics from the file. ${errorMessage(e)}`, { tone: 'error' })
+        }
+      }
       props.onSaved(saved, file ?? undefined)
     }
     props.onClose()
@@ -186,6 +203,14 @@ function TrackDialog(props: {
                   <Checkbox label="Use this cover as the track’s artwork" checked={coverUse === 'track'} onChange={(on) => setCoverUse(on ? 'track' : 'none')} />
                 )}
               </div>
+            ) : null}
+            {lyricLines.some(isSung) ? (
+              <Checkbox
+                label={`Add the lyrics from the file (${lyricLines.filter(isSung).length} lines${isSynced(lyricLines) ? ', already synced' : ''})`}
+                description="You can edit them and sync them to the music afterwards."
+                checked={useLyrics}
+                onChange={setUseLyrics}
+              />
             ) : null}
           </div>
         )}

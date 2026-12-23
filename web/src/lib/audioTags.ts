@@ -1,5 +1,6 @@
 import type { Credit } from '../api/types'
 import { cleanISRC } from './identifiers'
+import { formatLyricTime } from './lyrics'
 
 /** What an audio file says about itself, used to pre-fill the track form. */
 export type FileDetails = {
@@ -14,6 +15,8 @@ export type FileDetails = {
   cover: Blob | null
   /** The first well-formed ISRC in the tags, as 12 characters, when there is one. */
   isrc: string | null
+  /** Lyrics in the tags (Suno and many taggers put them there), as text or LRC; see `lyricsFromTags`. */
+  lyrics: string | null
 }
 
 /** A picture embedded in an audio file (music-metadata's shape). */
@@ -58,9 +61,32 @@ export type CommonTags = {
   arrangers?: string[]
   conductors?: string[]
   isrcs?: string[]
+  lyrics?: LyricsTag[]
 }
 
-const ROLES: [Exclude<keyof CommonTags, 'title' | 'album' | 'artists' | 'trackNumber' | 'isrcs'>, string][] = [
+/** A lyrics tag (music-metadata's shape): plain text, or lines with times. */
+export type LyricsTag = { text?: string; syncText?: { text: string; timestamp?: number }[]; timeStampFormat?: number }
+
+/** music-metadata's TimestampFormat.milliseconds; the other timed format counts MPEG frames. */
+const MILLISECONDS = 2
+const MAX_LYRICS_CHARS = 100_000
+
+/**
+ * The lyrics in a file's tags, or null. Timed lyrics (ID3 SYLT) come back as LRC so their times
+ * are kept; otherwise the first tag with text is used (ID3 USLT, Vorbis LYRICS, MP4 ©lyr), which
+ * may itself be LRC. Section tags like [Verse] are left as they are, for the editor to read.
+ */
+export function lyricsFromTags(tags: LyricsTag[] | undefined): string | null {
+  const all = tags ?? []
+  const timed = all.find((t) => t.timeStampFormat === MILLISECONDS && t.syncText?.some((l) => l.text.trim() && typeof l.timestamp === 'number'))
+  const text = timed
+    ? timed.syncText!.map((l) => (typeof l.timestamp === 'number' ? `[${formatLyricTime(l.timestamp)}]${l.text.trim()}` : l.text.trim())).join('\n')
+    : all.map((t) => t.text ?? '').find((t) => t.trim()) ?? ''
+  const clean = text.replace(/\r\n?/g, '\n').trim()
+  return clean && clean.length <= MAX_LYRICS_CHARS ? clean : null
+}
+
+const ROLES: [Exclude<keyof CommonTags, 'title' | 'album' | 'artists' | 'trackNumber' | 'isrcs' | 'lyrics'>, string][] = [
   ['composers', 'Written by'],
   ['writers', 'Written by'],
   ['lyricists', 'Lyrics by'],
@@ -108,6 +134,7 @@ export function detailsFromTags(tags: CommonTags | null, fileName: string, cover
     fromTags: tagTitle !== '',
     cover,
     isrc: isrc?.ok ? isrc.value : null,
+    lyrics: lyricsFromTags(tags?.lyrics),
   }
 }
 
@@ -125,5 +152,19 @@ export async function readFileDetails(file: File): Promise<FileDetails> {
     return detailsFromTags(common, file.name, coverBlob(meta.common.picture))
   } catch {
     return detailsFromTags(null, file.name)
+  }
+}
+
+/**
+ * Only the lyrics in an audio file's tags, read in the browser; null when there are none or the
+ * file cannot be read.
+ */
+export async function readFileLyrics(file: File): Promise<string | null> {
+  try {
+    const { parseBlob } = await import('music-metadata')
+    const meta = await parseBlob(file, { duration: false, skipCovers: true })
+    return lyricsFromTags(meta.common.lyrics)
+  } catch {
+    return null
   }
 }
