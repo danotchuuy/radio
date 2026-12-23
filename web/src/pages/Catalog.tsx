@@ -45,8 +45,10 @@ function ArtistView({ artist }: { artist: ArtistPage }) {
   const player = usePlayer()
   const loose = artist.tracks ?? []
   const all = [...artist.releases.flatMap((r) => r.tracks), ...loose]
+  // The photo's colour, else the newest cover's; with neither the band takes the site's accent.
+  const art = artStyle(artist.imageColor ?? [...artist.releases, ...(artist.upcoming ?? [])].find((r) => r.artworkColor)?.artworkColor)
   return (
-    <div className="page page-wide">
+    <div className="page page-wide art-page" style={art}>
       <header className="hero">
         {artist.imageUrl ? <img className="hero-art" src={artist.imageUrl} alt="" /> : <div className="hero-art art-fallback" aria-hidden="true" />}
         <div className="stack tight">
@@ -108,7 +110,7 @@ function ReleaseView({ release }: { release: Release }) {
   const total = release.tracks.reduce((a, t) => a + t.durationMs, 0)
   const art = artStyle(release.artworkColor)
   return (
-    <div className={art ? 'page art-page' : 'page'} style={art}>
+    <div className="page art-page" style={art}>
       <header className="hero">
         {release.artworkUrl ? <img className="hero-art" src={release.artworkUrl} alt={`Cover of ${release.title}`} /> : <div className="hero-art art-fallback" aria-hidden="true" />}
         <div className="stack tight">

@@ -219,6 +219,30 @@ body { margin: 0; font-family: var(--font-family-body); background: var(--color-
 .queue.is-full .queue-list li.is-current { background: var(--color-background-surface); }
 .queue-remove-space { flex: none; width: 36px; }
 body:has(.queue.is-full) { overflow: hidden; }
+/* The now-playing view is the full-screen queue with the track large on top. It slides up from
+   behind the bar, which stays on top and usable. */
+.player-row { position: relative; z-index: 1; background: inherit; cursor: pointer; }
+.player-art-button { padding: 0; border: 0; background: none; border-radius: var(--radius-inner); cursor: pointer; flex: none; display: block; }
+.player-art-button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.queue.is-full { animation: now-up 340ms var(--ease-out) both; }
+.queue.is-full.is-leaving { animation: now-down 220ms ease-in both; }
+@keyframes now-up { from { transform: translateY(100%); } to { transform: none; } }
+@keyframes now-down { from { transform: none; } to { transform: translateY(100%); } }
+.now-hero { max-width: 760px; margin: 0 auto; padding: 28px 20px 8px; display: flex; gap: 28px; align-items: flex-end; }
+.now-art { width: min(300px, 40vw); aspect-ratio: 1; height: auto; object-fit: cover; border-radius: var(--radius-container); flex: none; }
+.now-meta { min-width: 0; display: grid; gap: 6px; justify-items: start; }
+.now-title { margin: 0; font-size: clamp(26px, 5vw, 44px); line-height: 1.05; overflow-wrap: anywhere; }
+.now-title a, .now-artist, .now-release { color: inherit; text-decoration: none; }
+.now-title a:hover, .now-artist:hover, .now-release:hover { text-decoration: underline; }
+.now-artist { font-size: 18px; font-weight: 600; }
+.now-release { font-size: 14px; color: var(--color-text-secondary); }
+.now-list-head { max-width: 760px; margin: 20px auto 0; padding: 0 20px; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--color-text-secondary); }
+@media (max-width: 720px) {
+  .now-hero { flex-direction: column; align-items: center; text-align: center; gap: 18px; padding-top: 16px; }
+  .now-art { width: min(76vw, 340px); }
+  .now-meta { justify-items: center; }
+}
+@media (prefers-reduced-motion: reduce) { .queue.is-full, .queue.is-full.is-leaving { animation: none; } }
 @media (max-width: 720px) {
   .player-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: 'now side' 'controls controls'; gap: 6px 12px; }
   .player-now { grid-area: now; } .player-controls { grid-area: controls; } .player-side { grid-area: side; }

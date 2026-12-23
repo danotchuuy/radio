@@ -64,8 +64,12 @@ export function PlayerBar() {
   // One panel at a time above the bar: the queue or the lyrics.
   const [panel, setPanel] = useState<'queue' | 'lyrics' | null>(null)
   const queueOpen = panel === 'queue'
-  // The queue can fill the screen above the bar; closing it goes back to the small panel next time.
+  // The queue can fill the screen above the bar as the now-playing view (the track large, the queue in
+  // rows below); closing it goes back to the small panel next time. Clicking the bar opens it too.
   const [queueFull, setQueueFull] = useState(false)
+  // The view slides back down before it goes.
+  const [leaving, setLeaving] = useState(false)
+  const leaveTimer = useRef<number | undefined>(undefined)
   const queueRef = useRef<HTMLDivElement>(null)
   const queueId = useId()
   const lyricsId = useId()
@@ -73,6 +77,21 @@ export function PlayerBar() {
   const hasLyrics = useHasLyrics(current)
   const genreNames = useGenreNames()
 
+  const openNow = () => {
+    window.clearTimeout(leaveTimer.current)
+    setLeaving(false)
+    setPanel('queue')
+    setQueueFull(true)
+  }
+  const closeNow = () => {
+    setLeaving(true)
+    window.clearTimeout(leaveTimer.current)
+    leaveTimer.current = window.setTimeout(() => {
+      setPanel(null)
+      setQueueFull(false)
+      setLeaving(false)
+    }, 220)
+  }
   // Keyboard: space or K play/pause, J and L seek 10 s, Shift+N / Shift+P next and previous, M mute,
   // Shift+S shuffle, Shift+R repeat.
   useEffect(() => {
@@ -96,23 +115,25 @@ export function PlayerBar() {
     return () => window.removeEventListener('keydown', onKey)
   }, [player])
 
-  // Escape leaves the full-screen queue for the small panel.
+  // Escape closes the now-playing view.
   useEffect(() => {
-    if (!queueOpen || !queueFull) return
+    if (!queueOpen || !queueFull || leaving) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
       e.preventDefault()
-      setQueueFull(false)
+      closeNow()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [queueOpen, queueFull])
+  }, [queueOpen, queueFull, leaving])
 
   // Opening or resizing the queue brings the current track into view.
   useEffect(() => {
     if (!queueOpen) return
     queueRef.current?.querySelector('.is-current')?.scrollIntoView({ block: 'nearest' })
   }, [queueOpen, queueFull])
+
+  useEffect(() => () => window.clearTimeout(leaveTimer.current), [])
 
   // Media Session: OS media controls, lock screens, media keys and headphone buttons.
   useEffect(() => connectMediaSession(player, { album: site.name }), [player, site.name])
@@ -127,6 +148,14 @@ export function PlayerBar() {
   const repeat = s.repeat
   const repeatLabel = repeat === 'one' ? 'Repeat one' : repeat === 'all' ? 'Repeat: all' : 'Repeat: off'
   const shuffleTitle = station ? 'Shuffle is off during a station' : 'Shuffle'
+  const nowOpen = queueOpen && queueFull && !leaving
+
+  // A click on the bar itself, not on one of its controls or links, opens or closes the view.
+  const onBarClick = (e: React.MouseEvent) => {
+    if (e.target instanceof Element && e.target.closest('button,a,input,label,select,textarea')) return
+    if (nowOpen) closeNow()
+    else openNow()
+  }
 
   return (
     <aside className="player t-rise" aria-label="Player" style={artStyle(current.artworkColor)}>
@@ -148,9 +177,11 @@ export function PlayerBar() {
         </div>
       ) : null}
 
-      <div className="player-row">
+      <div className="player-row" onClick={onBarClick}>
         <div className="player-now">
-          {current.artworkUrl ? <img className="player-art" src={current.artworkUrl} alt="" /> : <div className="player-art art-fallback" aria-hidden="true" />}
+          <button type="button" className="player-art-button" aria-label={nowOpen ? 'Close now playing' : 'Open now playing'} aria-expanded={nowOpen} aria-controls={queueId} onClick={() => (nowOpen ? closeNow() : openNow())}>
+            {current.artworkUrl ? <img className="player-art" src={current.artworkUrl} alt="" /> : <span className="player-art art-fallback" aria-hidden="true" />}
+          </button>
           <div className="player-meta">
             <div className="player-title" title={current.title}>
               {current.releaseId ? <Link to={`/releases/${current.releaseId}`}>{current.title}</Link> : current.title}
@@ -223,7 +254,10 @@ export function PlayerBar() {
             <ShareButton icon title={`${current.title} — ${current.artist.name}`} name={current.title} path={trackPath(current.id)} />
           </span>
           {hasLyrics ? (
-            <button type="button" className="icon-button" aria-label="Lyrics" aria-expanded={panel === 'lyrics'} aria-controls={lyricsId} onClick={() => setPanel((p) => (p === 'lyrics' ? null : 'lyrics'))}>
+            <button type="button" className="icon-button" aria-label="Lyrics" aria-expanded={panel === 'lyrics'} aria-controls={lyricsId} onClick={() => {
+                setQueueFull(false)
+                setPanel((p) => (p === 'lyrics' ? null : 'lyrics'))
+              }}>
               <LyricsIcon />
             </button>
           ) : null}
@@ -238,9 +272,11 @@ export function PlayerBar() {
 
       {panel === 'lyrics' && hasLyrics ? <LyricsPanel track={current} id={lyricsId} onClose={() => setPanel(null)} /> : null}
       {queueOpen ? (
-        <div id={queueId} ref={queueRef} className={queueFull ? 'queue is-full' : 'queue t-pop'} role="region" aria-label="Queue">
+        <div id={queueId} ref={queueRef} className={queueFull ? `queue is-full${leaving ? ' is-leaving' : ''}` : 'queue t-pop'} role="region" aria-label={queueFull ? 'Now playing' : 'Queue'} style={queueFull ? artStyle(current.artworkColor) : undefined}>
           <div className="queue-head">
-            {station ? (
+            {queueFull && !station ? (
+              <strong>Now playing</strong>
+            ) : station ? (
               <span className="queue-station">
                 <strong>{stationName(station.title)}</strong>
                 <span className="muted" role="status">
@@ -264,18 +300,42 @@ export function PlayerBar() {
               <button
                 type="button"
                 className="icon-button"
-                aria-label="Close queue"
+                aria-label={queueFull ? 'Close now playing' : 'Close queue'}
                 onClick={() => {
+                  if (queueFull) return closeNow()
                   setPanel(null)
-                  setQueueFull(false)
                 }}
               >
                 <CloseIcon />
               </button>
             </span>
           </div>
+          {queueFull ? (
+            <div className="now-hero">
+              {current.artworkUrl ? <img className="now-art" src={current.artworkUrl} alt={`Cover of ${current.title}`} /> : <div className="now-art art-fallback" aria-hidden="true" />}
+              <div className="now-meta">
+                <h2 className="now-title">
+                  <Link to={trackPath(current.id)} onClick={() => closeNow()}>
+                    {current.title}
+                  </Link>
+                </h2>
+                <Link className="now-artist" to={`/artists/${current.artist.slug}`} onClick={() => closeNow()}>
+                  {current.artist.name}
+                </Link>
+                <span className="muted">
+                  {[s.mode === 'preview' ? 'Preview' : null, duration ? formatDuration(duration) : null].filter(Boolean).join(' · ')}
+                </span>
+                {current.releaseId ? (
+                  <Link className="now-release" to={`/releases/${current.releaseId}`} onClick={() => closeNow()}>
+                    Go to the release
+                  </Link>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+          {queueFull ? <h3 className="now-list-head">{station ? 'Up next on this station' : 'Queue'}</h3> : null}
           {/* In play order, so what follows the current track is what plays next, shuffled or not. */}
-          <ol className="queue-list">
+          <ol className="queue-list" aria-label={queueFull ? 'Queue' : undefined}>
             {s.order.map((i) => ({ i, t: s.queue[i]! })).map(({ i, t }) => (
               <li key={`${t.id}-${i}`} className={i === s.index ? 'is-current' : undefined}>
                 <button type="button" className="queue-item" aria-current={i === s.index ? 'true' : undefined} onClick={() => void player.playAt(i)}>
