@@ -278,16 +278,19 @@ func (q *Queries) FingerprintCandidates(ctx context.Context, arg FingerprintCand
 const finishAutosync = `-- name: FinishAutosync :execrows
 UPDATE lyrics_autosyncs
 SET status = $2, result = $3, error = $4,
-    finished_at = $5::timestamptz
+    separation = $5, separation_error = $6,
+    finished_at = $7::timestamptz
 WHERE id = $1 AND status = 'running'
 `
 
 type FinishAutosyncParams struct {
-	ID     uuid.UUID
-	Status string
-	Result []byte
-	Error  *string
-	Now    time.Time
+	ID              uuid.UUID
+	Status          string
+	Result          []byte
+	Error           *string
+	Separation      *string
+	SeparationError *string
+	Now             time.Time
 }
 
 func (q *Queries) FinishAutosync(ctx context.Context, arg FinishAutosyncParams) (int64, error) {
@@ -296,6 +299,8 @@ func (q *Queries) FinishAutosync(ctx context.Context, arg FinishAutosyncParams) 
 		arg.Status,
 		arg.Result,
 		arg.Error,
+		arg.Separation,
+		arg.SeparationError,
 		arg.Now,
 	)
 	if err != nil {
@@ -343,7 +348,7 @@ func (q *Queries) GetArtistLimits(ctx context.Context, artistID uuid.UUID) (Arti
 }
 
 const getAutosync = `-- name: GetAutosync :one
-SELECT id, track_id, artist_id, status, lines, result, error, requested_at, started_at, finished_at FROM lyrics_autosyncs WHERE id = $1
+SELECT id, track_id, artist_id, status, lines, result, error, requested_at, started_at, finished_at, separation, separation_error FROM lyrics_autosyncs WHERE id = $1
 `
 
 func (q *Queries) GetAutosync(ctx context.Context, id uuid.UUID) (LyricsAutosync, error) {
@@ -360,6 +365,8 @@ func (q *Queries) GetAutosync(ctx context.Context, id uuid.UUID) (LyricsAutosync
 		&i.RequestedAt,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.Separation,
+		&i.SeparationError,
 	)
 	return i, err
 }
@@ -640,7 +647,7 @@ func (q *Queries) InsertUploadMatch(ctx context.Context, arg InsertUploadMatchPa
 }
 
 const latestAutosync = `-- name: LatestAutosync :one
-SELECT id, track_id, artist_id, status, lines, result, error, requested_at, started_at, finished_at FROM lyrics_autosyncs
+SELECT id, track_id, artist_id, status, lines, result, error, requested_at, started_at, finished_at, separation, separation_error FROM lyrics_autosyncs
 WHERE track_id = $1 AND status <> 'superseded'
 ORDER BY requested_at DESC LIMIT 1
 `
@@ -659,6 +666,8 @@ func (q *Queries) LatestAutosync(ctx context.Context, trackID uuid.UUID) (Lyrics
 		&i.RequestedAt,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.Separation,
+		&i.SeparationError,
 	)
 	return i, err
 }

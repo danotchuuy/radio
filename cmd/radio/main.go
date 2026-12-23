@@ -87,8 +87,15 @@ func run(log *slog.Logger) error {
 				log.Warn("lyric sync: the lyrics service is not ready", "LYRICS_SYNC_URL", cfg.LyricsSyncURL, "err", err)
 			}
 			cancel()
-		} else if err := cfg.WhisperRunner().Check(); err != nil {
-			log.Warn("lyric sync: whisper cannot run here", "LYRICS_SYNC_MODEL", cfg.LyricsSyncModel, "WHISPER_PATH", cfg.WhisperPath, "err", err)
+		} else {
+			if err := cfg.WhisperRunner().Check(); err != nil {
+				log.Warn("lyric sync: whisper cannot run here", "LYRICS_SYNC_MODEL", cfg.LyricsSyncModel, "WHISPER_PATH", cfg.WhisperPath, "err", err)
+			}
+			if sep := cfg.Separator(); sep != nil {
+				if err := sep.Check(); err != nil {
+					log.Warn("lyric sync: vocal separation cannot run here; the full mix will be heard", "LYRICS_SYNC_SEPARATION_MODEL", cfg.LyricsSyncSeparationModel, "DEMUCS_PATH", cfg.DemucsPath, "err", err)
+				}
+			}
 		}
 	}
 
@@ -303,9 +310,20 @@ func runLyrics(log *slog.Logger) error {
 	if err := runner.Check(); err != nil {
 		log.Warn("lyrics: whisper cannot run yet", "err", err)
 	}
+	local := cfg.LocalRecognizer(log)
+	var sepCheck func() error
+	if local.Separator != nil {
+		sepCheck = local.SeparationCheck
+		if err := sepCheck(); err != nil {
+			log.Warn("lyrics: vocal separation cannot run yet; the full mix will be heard", "err", err)
+		}
+	}
+	allow, _ := whisper.ParseAllowFrom(cfg.LyricsSyncAllowFrom) // checked by LoadLyrics
+	service := &whisper.Server{Hearer: runner, Recognizer: local, Token: cfg.LyricsSyncToken, Check: runner.Check,
+		SeparationCheck: sepCheck, AllowFrom: allow, Log: log}
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
-		Handler:           (&whisper.Server{Hearer: runner, Token: cfg.LyricsSyncToken, Check: runner.Check, Log: log}).Handler(),
+		Handler:           service.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		// No write timeout: hearing a long track takes minutes.
 		IdleTimeout: 2 * time.Minute,
@@ -318,7 +336,12 @@ func runLyrics(log *slog.Logger) error {
 			errc <- err
 		}
 	}()
-	log.Info("started", "version", version, "mode", "lyrics", "addr", cfg.ListenAddr, "model", cfg.LyricsSyncModel, "dtw", runner.DTW, "threads", runner.Threads)
+	log.Info("started", "version", version, "mode", "lyrics", "addr", cfg.ListenAddr, "model", cfg.LyricsSyncModel, "dtw", runner.DTW, "threads", runner.Threads,
+		"separation_model", cfg.LyricsSyncSeparationModel, "separator", cfg.LyricsSyncSeparator, "separation_threads", cfg.LyricsSyncSeparationThreads,
+		"allow_from", cfg.LyricsSyncAllowFrom)
+	// The first run after boot is the slow one; take it before any artist
+	// waits on it, and learn whether whisper uses the GPU.
+	go service.WarmUp(ctx, runner.Warm)
 	select {
 	case <-ctx.Done():
 	case err := <-errc:

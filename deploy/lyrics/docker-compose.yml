@@ -20,6 +20,11 @@ services:
       LYRICS_SYNC_TOKEN: ${LYRICS_SYNC_TOKEN:?set LYRICS_SYNC_TOKEN}
       LYRICS_SYNC_THREADS: ${LYRICS_SYNC_THREADS:-4}
       LYRICS_SYNC_LANGUAGE: ${LYRICS_SYNC_LANGUAGE:-auto}
+      # Networks allowed to send work, such as the sites' worker subnets; empty: any.
+      LYRICS_SYNC_ALLOW_FROM: ${LYRICS_SYNC_ALLOW_FROM:-}
+      # Vocal separation: off unless a model is set. Not licensed for a paid
+      # site; see "Vocal separation" in README.md.
+      LYRICS_SYNC_SEPARATION_MODEL: ${LYRICS_SYNC_SEPARATION_MODEL:-}
     volumes:
       - ./models:/models:ro
     ports:

@@ -215,13 +215,17 @@ func (w *autosyncWorker) Work(ctx context.Context, job *river.Job[AutosyncArgs])
 		return err // superseded or already finished
 	}
 
-	suggestions, err := m.autosync(ctx, a)
+	suggestions, how, err := m.autosync(ctx, a)
+	sep, sepErr := separationOf(how)
+	if how.Separation == whisper.FullMix {
+		m.d.Log.Warn("media: lyric sync heard the full mix: vocal separation failed", "track", a.TrackID, "request", a.ID, "err", how.SeparationError)
+	}
 	if err == nil {
 		res, merr := json.Marshal(suggestions)
 		if merr != nil {
 			return merr
 		}
-		_, err = q.FinishAutosync(ctx, store.FinishAutosyncParams{ID: a.ID, Status: "done", Result: res, Now: m.now()})
+		_, err = q.FinishAutosync(ctx, store.FinishAutosyncParams{ID: a.ID, Status: "done", Result: res, Separation: sep, SeparationError: sepErr, Now: m.now()})
 		return err
 	}
 	lastAttempt := job.JobRow == nil || job.Attempt >= job.MaxAttempts
@@ -234,7 +238,7 @@ func (w *autosyncWorker) Work(ctx context.Context, job *river.Job[AutosyncArgs])
 	if final != nil {
 		msg = final.message
 	}
-	if _, ferr := q.FinishAutosync(ctx, store.FinishAutosyncParams{ID: a.ID, Status: "failed", Error: &msg, Now: m.now()}); ferr != nil {
+	if _, ferr := q.FinishAutosync(ctx, store.FinishAutosyncParams{ID: a.ID, Status: "failed", Error: &msg, Separation: sep, SeparationError: sepErr, Now: m.now()}); ferr != nil {
 		return ferr
 	}
 	if final != nil {
@@ -253,30 +257,33 @@ type autosyncFailure struct {
 func (f *autosyncFailure) Error() string { return f.message + ": " + f.err.Error() }
 func (f *autosyncFailure) Unwrap() error { return f.err }
 
-func (m *Module) autosync(ctx context.Context, a store.LyricsAutosync) ([]LineSuggestion, error) {
+// autosync listens to the track and suggests line times. It also returns
+// how the track was heard (with or without separation), when it got that far.
+func (m *Module) autosync(ctx context.Context, a store.LyricsAutosync) ([]LineSuggestion, whisper.Heard, error) {
+	var none whisper.Heard
 	var lines []string
 	if err := json.Unmarshal(a.Lines, &lines); err != nil {
-		return nil, &autosyncFailure{"The lyrics could not be read.", err}
+		return nil, none, &autosyncFailure{"The lyrics could not be read.", err}
 	}
 	t, err := store.New(m.d.Pool).GetTrackForAutosync(ctx, a.TrackID)
 	if err != nil {
-		return nil, err
+		return nil, none, err
 	}
 	if t.Status != "live" || t.DeletedAt != nil || t.OriginalKey == nil {
-		return nil, &autosyncFailure{"The track is no longer live.", errors.New(t.Status)}
+		return nil, none, &autosyncFailure{"The track is no longer live.", errors.New(t.Status)}
 	}
 
 	dir, err := os.MkdirTemp("", "radio-lyrics-")
 	if err != nil {
-		return nil, err
+		return nil, none, err
 	}
 	defer os.RemoveAll(dir)
 	src := filepath.Join(dir, "source")
 	if err := m.download(ctx, *t.OriginalKey, src, ""); err != nil {
 		if errors.Is(err, errUnusableSource) {
-			return nil, &autosyncFailure{"The track's audio could not be read.", err}
+			return nil, none, &autosyncFailure{"The track's audio could not be read.", err}
 		}
-		return nil, err
+		return nil, none, err
 	}
 	sung := make([]string, len(lines))
 	for i, l := range lines {
@@ -285,22 +292,39 @@ func (m *Module) autosync(ctx context.Context, a store.LyricsAutosync) ([]LineSu
 	heard, err := m.transcriber.Transcribe(ctx, src, dir, whisper.Prompt(sung))
 	switch {
 	case errors.Is(err, whisper.ErrUnavailable):
-		return nil, &autosyncFailure{"Automatic syncing is not available right now. Sync by tapping along instead.", err}
+		return nil, none, &autosyncFailure{"Automatic syncing is not available right now. Sync by tapping along instead.", err}
 	case errors.Is(err, whisper.ErrBadAudio):
-		return nil, &autosyncFailure{"The track's audio could not be read for syncing.", err}
+		return nil, none, &autosyncFailure{"The track's audio could not be read for syncing.", err}
 	case err != nil:
-		return nil, err
+		return nil, none, err
 	}
-	suggestions, err := alignLyrics(lines, heard)
+	how := whisper.Heard{Separation: heard.Separation, SeparationError: heard.SeparationError, Gated: heard.Gated}
+	suggestions, err := alignLyrics(lines, heard.Units)
 	switch {
 	case errors.Is(err, errNothingHeard):
-		return nil, &autosyncFailure{"No singing could be made out in this track. Sync by tapping along instead.", err}
+		return nil, how, &autosyncFailure{"No singing could be made out in this track. Sync by tapping along instead.", err}
 	case errors.Is(err, errNoMatch):
-		return nil, &autosyncFailure{"The singing could not be matched to these lyrics. Check the words, or sync by tapping along.", err}
+		return nil, how, &autosyncFailure{"The singing could not be matched to these lyrics. Check the words, or sync by tapping along.", err}
 	case errors.Is(err, errTooManyWords):
-		return nil, &autosyncFailure{"These lyrics are too long to sync automatically.", err}
+		return nil, how, &autosyncFailure{"These lyrics are too long to sync automatically.", err}
 	case err != nil:
-		return nil, err
+		return nil, how, err
 	}
-	return suggestions, nil
+	return suggestions, how, nil
+}
+
+// separationOf is how a request is recorded: NULL when separation was off.
+func separationOf(h whisper.Heard) (sep, sepErr *string) {
+	if h.Separation == "" {
+		return nil, nil
+	}
+	sep = &h.Separation
+	if h.SeparationError != "" {
+		e := h.SeparationError
+		if len(e) > 1000 {
+			e = e[:1000]
+		}
+		sepErr = &e
+	}
+	return sep, sepErr
 }

@@ -22,14 +22,16 @@ type ArtistLimit struct {
 }
 
 type LyricsAutosync struct {
-	ID          uuid.UUID
-	TrackID     uuid.UUID
-	ArtistID    uuid.UUID
-	Status      string
-	Lines       []byte
-	Result      []byte
-	Error       *string
-	RequestedAt time.Time
-	StartedAt   *time.Time
-	FinishedAt  *time.Time
+	ID              uuid.UUID
+	TrackID         uuid.UUID
+	ArtistID        uuid.UUID
+	Status          string
+	Lines           []byte
+	Result          []byte
+	Error           *string
+	RequestedAt     time.Time
+	StartedAt       *time.Time
+	FinishedAt      *time.Time
+	Separation      *string
+	SeparationError *string
 }

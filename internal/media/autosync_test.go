@@ -23,19 +23,22 @@ import (
 type fakeTranscriber struct {
 	mu      sync.Mutex
 	heard   []whisper.Unit
+	how     whisper.Heard // separation, error and gated count to report
 	err     error
 	calls   int
 	srcData string
 	prompt  string
 }
 
-func (f *fakeTranscriber) Transcribe(_ context.Context, src, _ string, prompt string) ([]whisper.Unit, error) {
+func (f *fakeTranscriber) Transcribe(_ context.Context, src, _ string, prompt string) (whisper.Heard, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
 	b, _ := os.ReadFile(src)
 	f.srcData, f.prompt = string(b), prompt
-	return f.heard, f.err
+	h := f.how
+	h.Units = f.heard
+	return h, f.err
 }
 
 func withTranscriber(tr Transcriber) envOpt {
@@ -247,4 +250,57 @@ func TestAutosyncRequests(t *testing.T) {
 			t.Errorf("a day later: %d", code)
 		}
 	})
+}
+
+// Each request records what was heard: the separated vocals, the full mix
+// after a failed separation (with why), or nothing with separation off. A
+// fallback still finishes the sync.
+func TestAutosyncRecordsSeparation(t *testing.T) {
+	for name, c := range map[string]struct {
+		how     whisper.Heard
+		sep     *string
+		sepErr  *string
+		heard   string
+		status  string
+		message string
+	}{
+		"separation off":   {whisper.Heard{}, nil, nil, "hello world", "done", ""},
+		"vocals separated": {whisper.Heard{Separation: whisper.SeparatedVocals, Gated: 3}, ptr("vocals"), nil, "hello world", "done", ""},
+		"fell back":        {whisper.Heard{Separation: whisper.FullMix, SeparationError: "separation took longer than 15m0s"}, ptr("full_mix"), ptr("separation took longer than 15m0s"), "hello world", "done", ""},
+		"fell back, no match": {whisper.Heard{Separation: whisper.FullMix, SeparationError: "demucs: out of memory"}, ptr("full_mix"), ptr("demucs: out of memory"),
+			"thank you for watching", "failed", "The singing could not be matched"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr := &fakeTranscriber{heard: heardOf(c.heard, 1000, 1000), how: c.how}
+			e := newEnv(t, withTranscriber(tr))
+			a := e.artist()
+			track := e.syncableTrack(a.ArtistID)
+			path := "/api/artist/tracks/" + track.String() + "/lyrics/autosync"
+			if code, got := e.do(a, "POST", path, map[string]any{"lines": []string{"Hello", "World"}}); code != 202 {
+				t.Fatalf("start: %d %v", code, got)
+			}
+			req := e.lastRequest(track)
+			_ = (&autosyncWorker{m: e.m}).Work(context.Background(), autosyncJob(req, 1))
+			var status string
+			var sep, sepErr, msg *string
+			e.scan(`SELECT status, separation, separation_error, error FROM lyrics_autosyncs WHERE id = $1`, []any{req}, &status, &sep, &sepErr, &msg)
+			if status != c.status || !samePtr(sep, c.sep) || !samePtr(sepErr, c.sepErr) {
+				t.Errorf("recorded %s, separation %v, error %v", status, deref(sep), deref(sepErr))
+			}
+			if c.message != "" && (msg == nil || !strings.Contains(*msg, c.message)) {
+				t.Errorf("message %v", deref(msg))
+			}
+		})
+	}
+}
+
+func ptr(s string) *string { return &s }
+
+func samePtr(a, b *string) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
+
+func deref(p *string) string {
+	if p == nil {
+		return "<nil>"
+	}
+	return *p
 }

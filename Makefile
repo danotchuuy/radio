@@ -24,7 +24,7 @@ DEV_DB_IMAGE ?= postgres:17
 
 SQLC_DIRS = $(patsubst %/sqlc.yaml,%,$(wildcard internal/*/sqlc.yaml))
 
-.PHONY: help build test vet web web-test sqlc sqlc-diff dev-db run image push lyrics-image push-lyrics version clean
+.PHONY: help build test vet web web-test sqlc sqlc-diff dev-db run image push lyrics-image push-lyrics lyrics-macos version clean
 
 help:
 	@echo "build     front end + static binary at $(BIN)"
@@ -38,6 +38,7 @@ help:
 	@echo "push      image, then push <version> to the registry and move :latest to it (NO_LATEST=1 leaves :latest alone)"
 	@echo "lyrics-image  build the lyrics service image <version>-lyrics"
 	@echo "push-lyrics   lyrics-image, then push it and move :lyrics to it (NO_LATEST=1 leaves :lyrics alone)"
+	@echo "lyrics-macos  the lyrics service for an Apple-silicon Mac: $(MACOS_BUNDLE) (see deploy/lyrics/macos)"
 
 build: web
 	CGO_ENABLED=0 go build $(GOFLAGS_BUILD) -o $(BIN) ./cmd/radio
@@ -117,6 +118,21 @@ push-lyrics: lyrics-image
 		$(DOCKER_BUILD) tag $(IMAGE):$(VERSION)-lyrics $(IMAGE):lyrics && $(DOCKER_BUILD) push $(IMAGE):lyrics; \
 	else echo ":lyrics left alone (NO_LATEST is set)"; fi
 	@echo "pushed $(IMAGE):$(VERSION)-lyrics (revision $(REVISION))"
+
+# The lyrics service as a native Mac program, so whisper can use the GPU
+# (containers on a Mac cannot). Cross-compiled here without cgo; the Go linker
+# signs it ad hoc, which Apple silicon requires. Copy the bundle to the Mac and
+# run its install script (deploy/lyrics/macos/README.md).
+MACOS_BUNDLE ?= bin/radio-lyrics-macos-$(VERSION).tar.gz
+lyrics-macos:
+	@rm -rf bin/radio-lyrics-macos && mkdir -p bin/radio-lyrics-macos/bin
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build $(GOFLAGS_BUILD) -o bin/radio-lyrics-macos/bin/radio ./cmd/radio
+	cp deploy/lyrics/macos/install.sh deploy/lyrics/macos/uninstall.sh deploy/lyrics/macos/README.md bin/radio-lyrics-macos/
+	cp deploy/lyrics/macos/run deploy/lyrics/macos/separate bin/radio-lyrics-macos/bin/
+	echo "$(VERSION) $(REVISION)" > bin/radio-lyrics-macos/VERSION
+	tar -C bin -czf $(MACOS_BUNDLE) radio-lyrics-macos
+	@rm -rf bin/radio-lyrics-macos
+	@echo "built $(MACOS_BUNDLE) ($(VERSION), revision $(REVISION))"
 
 clean:
 	rm -rf bin web/dist

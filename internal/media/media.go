@@ -104,18 +104,22 @@ func NewWithOptions(d *app.Deps, o Options) (*Module, error) {
 		m.fingerprinter = fpcalc{path: cfg.FpcalcPath}
 	}
 	if m.transcriber == nil {
-		var h whisper.Hearer
+		var r whisper.Recognizer
 		if cfg.LyricsSyncURL != "" {
-			// The lyrics service on another machine (radio -mode=lyrics).
-			h = whisper.Client{URL: cfg.LyricsSyncURL, Token: cfg.LyricsSyncToken}
+			// The lyrics service on another machine (radio -mode=lyrics),
+			// which separates the vocals itself when it is set up to.
+			r = whisper.Client{URL: cfg.LyricsSyncURL, Token: cfg.LyricsSyncToken, FFmpeg: cfg.FFmpegPath}
+			if cfg.LyricsSyncSeparationModel != "" {
+				d.Log.Warn("media: LYRICS_SYNC_SEPARATION_MODEL is ignored with LYRICS_SYNC_URL; set it on the lyrics service")
+			}
 		} else {
-			r := cfg.WhisperRunner()
-			if cfg.LyricsSyncModel != "" && r.DTW == "" {
+			local := cfg.LocalRecognizer(d.Log)
+			if cfg.LyricsSyncModel != "" && cfg.WhisperRunner().DTW == "" {
 				d.Log.Warn("media: LYRICS_SYNC_DTW is not set and the model's file name does not say which it is; lyric times will be rough", "model", cfg.LyricsSyncModel)
 			}
-			h = r
+			r = local
 		}
-		m.transcriber = speechTranscriber{FFmpeg: cfg.FFmpegPath, Hearer: h}
+		m.transcriber = recognizerTranscriber{r}
 	}
 
 	seed := cfg.TokenSigningKey
