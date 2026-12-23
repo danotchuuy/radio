@@ -2622,9 +2622,20 @@ try {
     await d.getByRole('heading', { level: 1, name: 'Low Tide Radio' }).waitFor()
     await d.getByRole('button', { name: 'Play preview of Slipway' }).click()
     await d.locator('.player').waitFor()
-    const bg = await d.evaluate(() => getComputedStyle(document.body).backgroundColor)
-    const [r, g, b] = bg.match(/\d+/g).map(Number)
-    assert(r + g + b < 200, `dark mode background is ${bg}`)
+    // The theme mixes colours in oklch, so read the background back as RGB through a canvas.
+    const [bg, r, g, b] = await d.evaluate(() => {
+      const css = getComputedStyle(document.body).backgroundColor
+      const ctx = document.createElement('canvas').getContext('2d')
+      ctx.fillStyle = css
+      ctx.fillRect(0, 0, 1, 1)
+      return [css, ...ctx.getImageData(0, 0, 1, 1).data.slice(0, 3)]
+    })
+    assert(r + g + b < 200, `dark mode background is ${bg} (${r}, ${g}, ${b})`)
+    // The cover's colour from the API tints the page header and the player.
+    const rel = await (await fetch(`${BASE}/api/releases/r1000000-0000-4000-8000-000000000001`)).json()
+    assert(/^#[0-9a-f]{6}$/.test(rel.artworkColor), `the release has no artworkColor: ${rel.artworkColor}`)
+    const art = await d.evaluate(() => [document.querySelector('.art-page')?.style.getPropertyValue('--art'), document.querySelector('.player')?.style.getPropertyValue('--art')])
+    assert(art[0] === rel.artworkColor && art[1] === rel.artworkColor, `the cover colour is not applied: ${JSON.stringify(art)} vs ${rel.artworkColor}`)
     const overflow = await d.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
     assert(overflow <= 1, `page overflows sideways by ${overflow}px on a phone`)
     await d.screenshot({ path: join(out, 'dark-mobile.png'), fullPage: false })

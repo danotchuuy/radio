@@ -184,9 +184,11 @@ type ArtistPage = ArtistCard & { bio: string; links: ProfileLink[]; releases: Re
   genres: string[];  // genre ids of the artist's releases, most used first
   upcoming: Upcoming[] } // the artist's scheduled releases, soonest first, without tracks
 type Upcoming = { id: string; title: string; kind: 'album'|'ep'|'single'; artworkUrl: string | null;
+  artworkColor?: string;             // see Release
   publishAt: string }
 type Release = { id: string; artist: ArtistCard; title: string; kind: 'album'|'ep'|'single';
   artworkUrl: string | null; releaseDate: string | null; tracks: Track[];
+  artworkColor?: string;             // a representative colour of the artwork, `#rrggbb`, absent when there is no artwork or it has not been worked out yet
   twitchTier: 0 | 1 | 2 | 3 | null;  // Twitch subscriber access: 0 members only, null the artist's default
   patreonMinCents: number | null;    // patron access: 0 members only, null the artist's rule
   genres: string[];                  // up to 3 genre ids, each once, in the artist's order (422 otherwise)
@@ -200,6 +202,7 @@ type Track = { id: string; artist: ArtistCard; releaseId: string | null; title: 
     | 'held';                          // converted, waiting for an admin: it sounds like another artist's or a taken-down track
   previewUrl: string | null;
   artworkUrl: string | null;  // the track's own artwork if it has one, else its release's
+  artworkColor?: string;      // a representative colour of the artwork artworkUrl shows, `#rrggbb`, absent when there is no artwork or it has not been worked out yet
   ownArtwork: boolean;        // whether artworkUrl is the track's own
   hasLyrics: boolean }        // whether GET /api/tracks/{id}/lyrics has lyrics
 type LyricLine = { text: string;   // "" is a gap between verses; see markings below
@@ -366,7 +369,7 @@ type StationBatch = { seed: { kind: 'track'|'artist'|'release'|'genre'; id: stri
 | `POST /api/admin/duplicates/{id}/resolve` | admin | `{action:'release'|'reject', note?}` → 204. `release` publishes the upload; `reject` takes it down and counts a strike against its artist, like an upheld notice. 409 once decided |
 | `PUT /api/admin/artists/{slug}/limits` | admin | `LimitsOverride` → `AdminLimits`. Replaces the artist's overrides; `{}` returns them to the site settings |
 | `POST /api/artist/releases/{id}/artwork` | artist | `{contentType,sizeBytes}` → upload link as above, plus `key` |
-| `POST /api/artist/releases/{id}/artwork/complete` | artist | `{key}` → `{artworkUrl}` |
+| `POST /api/artist/releases/{id}/artwork/complete` | artist | `{key}` → `{artworkUrl, artworkColor?}` |
 | `POST /api/artist/tracks/{id}/artwork` | artist | `{contentType,sizeBytes}` → upload link as above, plus `key` |
 | `POST /api/artist/tracks/{id}/artwork/complete` | artist | `{key}` → `Track` (`ownArtwork: true`) |
 | `DELETE /api/artist/tracks/{id}/artwork` | artist | → `Track`, showing its release's artwork again |

@@ -15,6 +15,7 @@ require (
 	github.com/riverqueue/river/riverdriver/riverpgxv5 v0.51.3
 	github.com/riverqueue/river/rivertype v0.51.3
 	github.com/stripe/stripe-go/v86 v86.4.2
+	golang.org/x/image v0.49.0
 )
 
 require (

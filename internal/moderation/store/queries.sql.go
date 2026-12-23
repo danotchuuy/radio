@@ -227,7 +227,7 @@ SELECT td.id, td.claimant_name, td.notice_text, td.received_at, td.status, td.ac
        t.id AS track_id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.credits,
        t.status AS track_status, t.preview_key,
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key, t.artwork_key AS track_artwork_key
+       r.artwork_key, r.artwork_color, t.artwork_key AS track_artwork_key, t.artwork_color AS track_artwork_color
 FROM takedowns td
 JOIN tracks t ON t.id = td.track_id
 JOIN artists a ON a.id = t.artist_id
@@ -257,27 +257,29 @@ type ListTakedownsParams struct {
 }
 
 type ListTakedownsRow struct {
-	ID              uuid.UUID
-	ClaimantName    string
-	NoticeText      string
-	ReceivedAt      time.Time
-	Status          string
-	ActionNote      string
-	CounterNotice   *string
-	TrackID         uuid.UUID
-	ArtistID        uuid.UUID
-	ReleaseID       *uuid.UUID
-	Title           string
-	Position        int32
-	DurationMs      int32
-	Credits         []byte
-	TrackStatus     string
-	PreviewKey      *string
-	ArtistSlug      string
-	ArtistName      string
-	ArtistImageKey  *string
-	ArtworkKey      *string
-	TrackArtworkKey *string
+	ID                uuid.UUID
+	ClaimantName      string
+	NoticeText        string
+	ReceivedAt        time.Time
+	Status            string
+	ActionNote        string
+	CounterNotice     *string
+	TrackID           uuid.UUID
+	ArtistID          uuid.UUID
+	ReleaseID         *uuid.UUID
+	Title             string
+	Position          int32
+	DurationMs        int32
+	Credits           []byte
+	TrackStatus       string
+	PreviewKey        *string
+	ArtistSlug        string
+	ArtistName        string
+	ArtistImageKey    *string
+	ArtworkKey        *string
+	ArtworkColor      *string
+	TrackArtworkKey   *string
+	TrackArtworkColor *string
 }
 
 func (q *Queries) ListTakedowns(ctx context.Context, arg ListTakedownsParams) ([]ListTakedownsRow, error) {
@@ -319,7 +321,9 @@ func (q *Queries) ListTakedowns(ctx context.Context, arg ListTakedownsParams) ([
 			&i.ArtistName,
 			&i.ArtistImageKey,
 			&i.ArtworkKey,
+			&i.ArtworkColor,
 			&i.TrackArtworkKey,
+			&i.TrackArtworkColor,
 		); err != nil {
 			return nil, err
 		}

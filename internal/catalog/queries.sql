@@ -22,7 +22,7 @@ FROM artists
 WHERE slug = sqlc.arg(slug);
 
 -- name: ListReleases :many
-SELECT r.id, r.artist_id, r.title, r.kind, r.artwork_key, r.release_date, r.created_at, r.twitch_tier, r.patreon_min_cents,
+SELECT r.id, r.artist_id, r.title, r.kind, r.artwork_key, r.artwork_color, r.release_date, r.created_at, r.twitch_tier, r.patreon_min_cents,
        r.genres, r.publish_at, r.upc, COALESCE(r.publish_at, r.created_at)::timestamptz AS out_at, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key
 FROM releases r
 JOIN artists a ON a.id = r.artist_id
@@ -43,7 +43,8 @@ LIMIT sqlc.arg(max_rows);
 
 -- name: ListTracksForReleases :many
 SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
-       t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics, t.isrc
+       t.artwork_key AS track_artwork_key, t.artwork_color AS track_artwork_color,
+       (t.lyrics IS NOT NULL)::boolean AS has_lyrics, t.isrc
 FROM tracks t
 WHERE t.release_id = ANY(sqlc.arg(release_ids)::uuid[])
   AND t.deleted_at IS NULL
@@ -55,7 +56,7 @@ SELECT t.id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.cr
        t.preview_key,
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
        a.suspended_at AS artist_suspended_at,
-       r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics,
+       r.artwork_key, r.artwork_color, t.artwork_key AS track_artwork_key, t.artwork_color AS track_artwork_color, (t.lyrics IS NOT NULL)::boolean AS has_lyrics,
        radio_release_out(t.release_id) AS released, t.isrc
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
@@ -66,7 +67,7 @@ WHERE t.id = sqlc.arg(id) AND t.deleted_at IS NULL;
 SELECT t.id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status,
        t.preview_key, t.created_at,
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics, t.isrc
+       r.artwork_key, r.artwork_color, t.artwork_key AS track_artwork_key, t.artwork_color AS track_artwork_color, (t.lyrics IS NOT NULL)::boolean AS has_lyrics, t.isrc
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -186,18 +187,19 @@ WHERE id = sqlc.arg(id) AND artist_id = sqlc.arg(artist_id) AND deleted_at IS NU
 -- Release as single -----------------------------------------------------------
 
 -- name: LockTrackForSingle :one
-SELECT id, title, release_id, status, artwork_key FROM tracks
+SELECT id, title, release_id, status, artwork_key, artwork_color FROM tracks
 WHERE id = sqlc.arg(id) AND artist_id = sqlc.arg(artist_id) AND deleted_at IS NULL FOR UPDATE;
 
 -- The track becomes the release's only track. Its own artwork, if any, moves
 -- to the release: the track shows it from there. The key is moved, never
--- shared, because replacing artwork deletes the old image.
+-- shared, because replacing artwork deletes the old image. Its colour goes
+-- with it.
 -- name: MakeTrackSingle :exec
-UPDATE tracks SET release_id = sqlc.arg(release_id), position = 1, artwork_key = NULL
+UPDATE tracks SET release_id = sqlc.arg(release_id), position = 1, artwork_key = NULL, artwork_color = NULL
 WHERE id = sqlc.arg(id);
 
 -- name: SetNewReleaseArtwork :exec
-UPDATE releases SET artwork_key = sqlc.narg(artwork_key) WHERE id = sqlc.arg(id);
+UPDATE releases SET artwork_key = sqlc.narg(artwork_key), artwork_color = sqlc.narg(artwork_color) WHERE id = sqlc.arg(id);
 
 -- Search and genres ----------------------------------------------------------
 --
@@ -239,7 +241,7 @@ LIMIT sqlc.arg(max_rows);
 SELECT t.id, t.artist_id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status,
        t.preview_key,
        a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key, t.artwork_key AS track_artwork_key, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
+       r.artwork_key, r.artwork_color, t.artwork_key AS track_artwork_key, t.artwork_color AS track_artwork_color, (t.lyrics IS NOT NULL)::boolean AS has_lyrics
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
@@ -276,7 +278,7 @@ WHERE r.id = sqlc.arg(id) AND r.artist_id = sqlc.arg(artist_id) AND r.deleted_at
 -- An artist's releases that are scheduled, soonest first: shown on their page
 -- as "coming soon", without tracks.
 -- name: ListUpcomingReleases :many
-SELECT r.id, r.title, r.kind, r.artwork_key, r.publish_at
+SELECT r.id, r.title, r.kind, r.artwork_key, r.artwork_color, r.publish_at
 FROM releases r
 WHERE r.artist_id = sqlc.arg(artist_id) AND r.deleted_at IS NULL AND r.publish_at > now()
 ORDER BY r.publish_at, r.id

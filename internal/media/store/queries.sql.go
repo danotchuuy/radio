@@ -505,7 +505,8 @@ func (q *Queries) GetTrackStatusForArtist(ctx context.Context, arg GetTrackStatu
 const getTrackView = `-- name: GetTrackView :one
 SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
        a.id AS artist_id, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
-       r.artwork_key AS release_artwork_key, t.artwork_key AS track_artwork_key,
+       r.artwork_key AS release_artwork_key, r.artwork_color AS release_artwork_color,
+       t.artwork_key AS track_artwork_key, t.artwork_color AS track_artwork_color,
        (t.lyrics IS NOT NULL)::boolean AS has_lyrics
 FROM tracks t
 JOIN artists a ON a.id = t.artist_id
@@ -514,21 +515,23 @@ WHERE t.id = $1
 `
 
 type GetTrackViewRow struct {
-	ID                uuid.UUID
-	ReleaseID         *uuid.UUID
-	Title             string
-	Position          int32
-	DurationMs        int32
-	Credits           []byte
-	Status            string
-	PreviewKey        *string
-	ArtistID          uuid.UUID
-	ArtistSlug        string
-	ArtistName        string
-	ArtistImageKey    *string
-	ReleaseArtworkKey *string
-	TrackArtworkKey   *string
-	HasLyrics         bool
+	ID                  uuid.UUID
+	ReleaseID           *uuid.UUID
+	Title               string
+	Position            int32
+	DurationMs          int32
+	Credits             []byte
+	Status              string
+	PreviewKey          *string
+	ArtistID            uuid.UUID
+	ArtistSlug          string
+	ArtistName          string
+	ArtistImageKey      *string
+	ReleaseArtworkKey   *string
+	ReleaseArtworkColor *string
+	TrackArtworkKey     *string
+	TrackArtworkColor   *string
+	HasLyrics           bool
 }
 
 func (q *Queries) GetTrackView(ctx context.Context, id uuid.UUID) (GetTrackViewRow, error) {
@@ -548,7 +551,9 @@ func (q *Queries) GetTrackView(ctx context.Context, id uuid.UUID) (GetTrackViewR
 		&i.ArtistName,
 		&i.ArtistImageKey,
 		&i.ReleaseArtworkKey,
+		&i.ReleaseArtworkColor,
 		&i.TrackArtworkKey,
+		&i.TrackArtworkColor,
 		&i.HasLyrics,
 	)
 	return i, err
@@ -731,6 +736,48 @@ func (q *Queries) ListOpenMatches(ctx context.Context) ([]ListOpenMatchesRow, er
 	return items, nil
 }
 
+const listReleasesWithoutArtworkColor = `-- name: ListReleasesWithoutArtworkColor :many
+
+SELECT id, artwork_key::text AS artwork_key FROM releases
+WHERE artwork_key IS NOT NULL AND artwork_color IS NULL AND deleted_at IS NULL
+  AND NOT (artwork_key = ANY(COALESCE($1::text[], '{}')))
+ORDER BY id
+LIMIT $2
+`
+
+type ListReleasesWithoutArtworkColorParams struct {
+	SkipKeys []string
+	MaxRows  int32
+}
+
+type ListReleasesWithoutArtworkColorRow struct {
+	ID         uuid.UUID
+	ArtworkKey string
+}
+
+// Artwork colours ---------------------------------------------------------------
+// Artwork stored before colours were worked out, a batch at a time. Keys in
+// skip_keys failed earlier in this process and are left out.
+func (q *Queries) ListReleasesWithoutArtworkColor(ctx context.Context, arg ListReleasesWithoutArtworkColorParams) ([]ListReleasesWithoutArtworkColorRow, error) {
+	rows, err := q.db.Query(ctx, listReleasesWithoutArtworkColor, arg.SkipKeys, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReleasesWithoutArtworkColorRow
+	for rows.Next() {
+		var i ListReleasesWithoutArtworkColorRow
+		if err := rows.Scan(&i.ID, &i.ArtworkKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTracksToPurge = `-- name: ListTracksToPurge :many
 SELECT id FROM tracks
 WHERE (status = 'taken_down' OR deleted_at IS NOT NULL)
@@ -779,6 +826,44 @@ func (q *Queries) ListTracksToReconvert(ctx context.Context, limit int32) ([]uui
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTracksWithoutArtworkColor = `-- name: ListTracksWithoutArtworkColor :many
+SELECT id, artwork_key::text AS artwork_key FROM tracks
+WHERE artwork_key IS NOT NULL AND artwork_color IS NULL AND deleted_at IS NULL
+  AND NOT (artwork_key = ANY(COALESCE($1::text[], '{}')))
+ORDER BY id
+LIMIT $2
+`
+
+type ListTracksWithoutArtworkColorParams struct {
+	SkipKeys []string
+	MaxRows  int32
+}
+
+type ListTracksWithoutArtworkColorRow struct {
+	ID         uuid.UUID
+	ArtworkKey string
+}
+
+func (q *Queries) ListTracksWithoutArtworkColor(ctx context.Context, arg ListTracksWithoutArtworkColorParams) ([]ListTracksWithoutArtworkColorRow, error) {
+	rows, err := q.db.Query(ctx, listTracksWithoutArtworkColor, arg.SkipKeys, arg.MaxRows)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTracksWithoutArtworkColorRow
+	for rows.Next() {
+		var i ListTracksWithoutArtworkColorRow
+		if err := rows.Scan(&i.ID, &i.ArtworkKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1220,16 +1305,36 @@ func (q *Queries) SetOriginalBytes(ctx context.Context, arg SetOriginalBytesPara
 }
 
 const setReleaseArtwork = `-- name: SetReleaseArtwork :exec
-UPDATE releases SET artwork_key = $2 WHERE id = $1
+UPDATE releases SET artwork_key = $1, artwork_color = $2
+WHERE id = $3
 `
 
 type SetReleaseArtworkParams struct {
-	ID         uuid.UUID
-	ArtworkKey *string
+	ArtworkKey   *string
+	ArtworkColor *string
+	ID           uuid.UUID
 }
 
+// The colour belongs to the key: both change together.
 func (q *Queries) SetReleaseArtwork(ctx context.Context, arg SetReleaseArtworkParams) error {
-	_, err := q.db.Exec(ctx, setReleaseArtwork, arg.ID, arg.ArtworkKey)
+	_, err := q.db.Exec(ctx, setReleaseArtwork, arg.ArtworkKey, arg.ArtworkColor, arg.ID)
+	return err
+}
+
+const setReleaseArtworkColor = `-- name: SetReleaseArtworkColor :exec
+UPDATE releases SET artwork_color = $1
+WHERE id = $2 AND artwork_key = $3 AND artwork_color IS NULL
+`
+
+type SetReleaseArtworkColorParams struct {
+	ArtworkColor *string
+	ID           uuid.UUID
+	ArtworkKey   *string
+}
+
+// Only while the artwork is still the one the colour was worked out from.
+func (q *Queries) SetReleaseArtworkColor(ctx context.Context, arg SetReleaseArtworkColorParams) error {
+	_, err := q.db.Exec(ctx, setReleaseArtworkColor, arg.ArtworkColor, arg.ID, arg.ArtworkKey)
 	return err
 }
 
@@ -1248,16 +1353,34 @@ func (q *Queries) SetStreamBytes(ctx context.Context, arg SetStreamBytesParams) 
 }
 
 const setTrackArtwork = `-- name: SetTrackArtwork :exec
-UPDATE tracks SET artwork_key = $2 WHERE id = $1
+UPDATE tracks SET artwork_key = $1, artwork_color = $2
+WHERE id = $3
 `
 
 type SetTrackArtworkParams struct {
-	ID         uuid.UUID
-	ArtworkKey *string
+	ArtworkKey   *string
+	ArtworkColor *string
+	ID           uuid.UUID
 }
 
 func (q *Queries) SetTrackArtwork(ctx context.Context, arg SetTrackArtworkParams) error {
-	_, err := q.db.Exec(ctx, setTrackArtwork, arg.ID, arg.ArtworkKey)
+	_, err := q.db.Exec(ctx, setTrackArtwork, arg.ArtworkKey, arg.ArtworkColor, arg.ID)
+	return err
+}
+
+const setTrackArtworkColor = `-- name: SetTrackArtworkColor :exec
+UPDATE tracks SET artwork_color = $1
+WHERE id = $2 AND artwork_key = $3 AND artwork_color IS NULL
+`
+
+type SetTrackArtworkColorParams struct {
+	ArtworkColor *string
+	ID           uuid.UUID
+	ArtworkKey   *string
+}
+
+func (q *Queries) SetTrackArtworkColor(ctx context.Context, arg SetTrackArtworkColorParams) error {
+	_, err := q.db.Exec(ctx, setTrackArtworkColor, arg.ArtworkColor, arg.ID, arg.ArtworkKey)
 	return err
 }
 

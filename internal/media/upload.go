@@ -1,6 +1,7 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -242,8 +243,10 @@ type trackJSON struct {
 	Status     string          `json:"status"`
 	PreviewURL *string         `json:"previewUrl"`
 	ArtworkURL *string         `json:"artworkUrl"`
-	OwnArtwork bool            `json:"ownArtwork"`
-	HasLyrics  bool            `json:"hasLyrics"`
+	// Mirrors ArtworkURL: the colour of whichever artwork that is.
+	ArtworkColor *string `json:"artworkColor,omitempty"`
+	OwnArtwork   bool    `json:"ownArtwork"`
+	HasLyrics    bool    `json:"hasLyrics"`
 }
 
 type artistCardJSON struct {
@@ -265,9 +268,9 @@ func (m *Module) writeTrack(ctx context.Context, w http.ResponseWriter, trackID 
 	if len(credits) == 0 {
 		credits = json.RawMessage("[]")
 	}
-	artwork := t.ReleaseArtworkKey
+	artwork, color := t.ReleaseArtworkKey, t.ReleaseArtworkColor
 	if t.TrackArtworkKey != nil {
-		artwork = t.TrackArtworkKey
+		artwork, color = t.TrackArtworkKey, t.TrackArtworkColor
 	}
 	web.WriteJSON(w, http.StatusOK, trackJSON{
 		ID: t.ID,
@@ -277,8 +280,9 @@ func (m *Module) writeTrack(ctx context.Context, w http.ResponseWriter, trackID 
 		ReleaseID: t.ReleaseID, Title: t.Title, Position: t.Position, DurationMs: t.DurationMs,
 		Credits: credits, Status: t.Status,
 		PreviewURL: m.mediaURLPtr(t.PreviewKey), ArtworkURL: m.mediaURLPtr(artwork),
-		OwnArtwork: t.TrackArtworkKey != nil,
-		HasLyrics:  t.HasLyrics,
+		ArtworkColor: artworkColorOrNil(artwork, color),
+		OwnArtwork:   t.TrackArtworkKey != nil,
+		HasLyrics:    t.HasLyrics,
 	})
 	return nil
 }
@@ -313,37 +317,56 @@ type imageCompleteRequest struct {
 // so one artist cannot adopt (and later cause the deletion of) another's
 // image, and the bytes are sniffed so the public art/ prefix only ever holds
 // real images of the declared type.
-func (m *Module) confirmImage(w http.ResponseWriter, r *http.Request, artistID uuid.UUID, target string) (string, error) {
+//
+// With withColor it also works out the image's colour (see artworkColor)
+// from the same read; the colour is nil when that fails, which never fails
+// the upload.
+func (m *Module) confirmImage(w http.ResponseWriter, r *http.Request, artistID uuid.UUID, target string, withColor bool) (string, *string, error) {
 	var req imageCompleteRequest
 	if err := web.DecodeJSON(w, r, &req); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if !artKeyRE.MatchString(req.Key) {
-		return "", errInvalid("key is not an image upload.")
+		return "", nil, errInvalid("key is not an image upload.")
 	}
 	ctx := r.Context()
 	body, info, err := m.storage.Get(ctx, req.Key)
 	if errors.Is(err, ErrObjectNotFound) {
-		return "", errConflict("The upload has not arrived yet.")
+		return "", nil, errConflict("The upload has not arrived yet.")
 	}
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
+	defer body.Close()
 	head := make([]byte, 512)
 	n, _ := io.ReadFull(body, head)
-	body.Close()
 
 	if info.Metadata[metaOwner] != artistID.String() || info.Metadata[metaTarget] != target {
-		return "", web.ErrNotFound
+		return "", nil, web.ErrNotFound
 	}
 	declared := mediaType(info.ContentType)
 	ext := imageTypes[declared]
 	if info.Size <= 0 || info.Size > maxImageBytes || ext == "" ||
 		!strings.HasSuffix(req.Key, "."+ext) || http.DetectContentType(head[:n]) != declared {
 		_ = m.storage.Delete(ctx, req.Key)
-		return "", errInvalid("The uploaded file is not an accepted image.")
+		return "", nil, errInvalid("The uploaded file is not an accepted image.")
 	}
-	return req.Key, nil
+	var color *string
+	if withColor {
+		color = m.colorOf(req.Key, io.MultiReader(bytes.NewReader(head[:n]), body))
+	}
+	return req.Key, color, nil
+}
+
+// colorOf works out an artwork's colour, logging and returning nil when it
+// cannot.
+func (m *Module) colorOf(key string, r io.Reader) *string {
+	c, err := artworkColor(r)
+	if err != nil {
+		m.d.Log.Warn("media: could not work out the artwork's colour", "key", key, "err", err)
+		return nil
+	}
+	return &c
 }
 
 // replaceOld deletes the image a new one replaced. Best effort: a leftover
@@ -382,7 +405,7 @@ func (m *Module) handleArtworkComplete(w http.ResponseWriter, r *http.Request) e
 	if err != nil {
 		return err
 	}
-	key, err := m.confirmImage(w, r, id.ArtistID, "release:"+releaseID.String())
+	key, color, err := m.confirmImage(w, r, id.ArtistID, "release:"+releaseID.String(), true)
 	if err != nil {
 		return err
 	}
@@ -399,14 +422,18 @@ func (m *Module) handleArtworkComplete(w http.ResponseWriter, r *http.Request) e
 	if err != nil {
 		return err
 	}
-	if err := q.SetReleaseArtwork(ctx, store.SetReleaseArtworkParams{ID: releaseID, ArtworkKey: &key}); err != nil {
+	if err := q.SetReleaseArtwork(ctx, store.SetReleaseArtworkParams{ID: releaseID, ArtworkKey: &key, ArtworkColor: color}); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	m.replaceOld(ctx, rel.ArtworkKey, key)
-	web.WriteJSON(w, http.StatusOK, map[string]string{"artworkUrl": m.mediaURL(key)})
+	resp := map[string]string{"artworkUrl": m.mediaURL(key)}
+	if color != nil {
+		resp["artworkColor"] = *color
+	}
+	web.WriteJSON(w, http.StatusOK, resp)
 	return nil
 }
 
@@ -435,11 +462,11 @@ func (m *Module) handleTrackArtworkComplete(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		return err
 	}
-	key, err := m.confirmImage(w, r, id.ArtistID, "track:"+trackID.String())
+	key, color, err := m.confirmImage(w, r, id.ArtistID, "track:"+trackID.String(), true)
 	if err != nil {
 		return err
 	}
-	return m.setTrackArtwork(ctx, w, id.ArtistID, trackID, &key)
+	return m.setTrackArtwork(ctx, w, id.ArtistID, trackID, &key, color)
 }
 
 // DELETE /api/artist/tracks/{id}/artwork -> Track (showing its release's artwork again)
@@ -449,10 +476,12 @@ func (m *Module) handleTrackArtworkDelete(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		return err
 	}
-	return m.setTrackArtwork(r.Context(), w, id.ArtistID, trackID, nil)
+	return m.setTrackArtwork(r.Context(), w, id.ArtistID, trackID, nil, nil)
 }
 
-func (m *Module) setTrackArtwork(ctx context.Context, w http.ResponseWriter, artistID, trackID uuid.UUID, key *string) error {
+// setTrackArtwork sets (or with a nil key removes) a track's own artwork and
+// its colour.
+func (m *Module) setTrackArtwork(ctx context.Context, w http.ResponseWriter, artistID, trackID uuid.UUID, key, color *string) error {
 	tx, err := m.d.Pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -466,7 +495,7 @@ func (m *Module) setTrackArtwork(ctx context.Context, w http.ResponseWriter, art
 	if err != nil {
 		return err
 	}
-	if err := q.SetTrackArtwork(ctx, store.SetTrackArtworkParams{ID: trackID, ArtworkKey: key}); err != nil {
+	if err := q.SetTrackArtwork(ctx, store.SetTrackArtworkParams{ID: trackID, ArtworkKey: key, ArtworkColor: color}); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -489,7 +518,7 @@ func (m *Module) handleArtistImageUpload(w http.ResponseWriter, r *http.Request)
 func (m *Module) handleArtistImageComplete(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	id := web.IdentityFrom(ctx)
-	key, err := m.confirmImage(w, r, id.ArtistID, "artist")
+	key, _, err := m.confirmImage(w, r, id.ArtistID, "artist", false)
 	if err != nil {
 		return err
 	}
@@ -515,4 +544,13 @@ func (m *Module) handleArtistImageComplete(w http.ResponseWriter, r *http.Reques
 	m.replaceOld(ctx, artist.ImageKey, key)
 	web.WriteJSON(w, http.StatusOK, map[string]string{"imageUrl": m.mediaURL(key)})
 	return nil
+}
+
+// artworkColorOrNil is the colour to show next to an artwork URL: none when
+// there is no artwork.
+func artworkColorOrNil(key, color *string) *string {
+	if key == nil || *key == "" {
+		return nil
+	}
+	return color
 }

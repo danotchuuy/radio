@@ -597,7 +597,7 @@ func (m *Module) releaseAsSingle(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if t.ArtworkKey != nil {
-		if err := q.SetNewReleaseArtwork(ctx, store.SetNewReleaseArtworkParams{ID: relID, ArtworkKey: t.ArtworkKey}); err != nil {
+		if err := q.SetNewReleaseArtwork(ctx, store.SetNewReleaseArtworkParams{ID: relID, ArtworkKey: t.ArtworkKey, ArtworkColor: t.ArtworkColor}); err != nil {
 			return err
 		}
 	}

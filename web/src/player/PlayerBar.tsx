@@ -1,3 +1,4 @@
+import { artStyle } from '../lib/artColor'
 import { useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import type { Track } from '../api/types'
@@ -128,7 +129,7 @@ export function PlayerBar() {
   const shuffleTitle = station ? 'Shuffle is off during a station' : 'Shuffle'
 
   return (
-    <aside className="player t-rise" aria-label="Player">
+    <aside className="player t-rise" aria-label="Player" style={artStyle(current.artworkColor)}>
       {notice ? (
         <div className={`player-notice ${notice.kind === 'error' || notice.kind === 'unsupported' ? 'is-error' : ''}`} role={notice.kind === 'error' || notice.kind === 'unsupported' ? 'alert' : 'status'}>
           <span>{notice.message}</span>

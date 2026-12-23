@@ -378,8 +378,8 @@ func TestWorkerRegisters(t *testing.T) {
 	e := newEnv(t)
 	workers := river.NewWorkers()
 	e.m.Workers(workers)
-	if n := len(e.m.Periodic()); n != 1 {
-		t.Errorf("%d periodic jobs, want the sweep", n)
+	if n := len(e.m.Periodic()); n != 2 {
+		t.Errorf("%d periodic jobs, want the sweep and the artwork colour backfill", n)
 	}
 	if (ConvertArgs{}).Kind() != "media_convert" || (PurgeArgs{}).Kind() != "media_purge" || (SweepArgs{}).Kind() != "media_sweep" {
 		t.Error("a job kind changed; queued jobs would be orphaned")

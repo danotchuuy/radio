@@ -1,3 +1,4 @@
+import { artStyle } from '../lib/artColor'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { api, isApiError } from '../api/client'
@@ -21,7 +22,7 @@ import { Button, EmptyState, TextField } from '../ui'
 export function ReleaseTile({ release, index = 0 }: { release: Release; index?: number }) {
   return (
     <li style={{ '--i': index } as React.CSSProperties}>
-      <Link to={`/releases/${release.id}`} className="tile">
+      <Link to={`/releases/${release.id}`} className="tile" style={artStyle(release.artworkColor)}>
         {release.artworkUrl ? <img className="tile-art" src={release.artworkUrl} alt="" loading="lazy" /> : <div className="tile-art art-fallback" aria-hidden="true" />}
         <span className="tile-title">{release.title}</span>
         <span className="tile-sub">{release.artist.name}</span>

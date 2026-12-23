@@ -135,16 +135,18 @@ func (m *Module) loadReleases(ctx context.Context, f releaseFilter) ([]Release, 
 	out := make([]Release, len(rows))
 	index := make(map[uuid.UUID]int, len(rows))
 	artwork := make(map[uuid.UUID]*string, len(rows))
+	colors := make(map[uuid.UUID]*string, len(rows))
 	ids := make([]uuid.UUID, len(rows))
 	for i, r := range rows {
 		out[i] = Release{
 			ID: r.ID, Artist: m.urls.Artist(r.ArtistID, r.ArtistSlug, r.ArtistName, r.ArtistImageKey),
 			Title: r.Title, Kind: r.Kind, ArtworkURL: m.urls.Art(r.ArtworkKey),
-			ReleaseDate: dateString(r.ReleaseDate), Tracks: []Track{}, TwitchTier: r.TwitchTier,
+			ArtworkColor: ArtColor(r.ArtworkKey, r.ArtworkColor),
+			ReleaseDate:  dateString(r.ReleaseDate), Tracks: []Track{}, TwitchTier: r.TwitchTier,
 			PatreonMinCents: r.PatreonMinCents, Genres: nonNil(r.Genres), PublishAt: future(r.PublishAt),
 			UPC: r.Upc,
 		}
-		index[r.ID], artwork[r.ID], ids[i] = i, r.ArtworkKey, r.ID
+		index[r.ID], artwork[r.ID], colors[r.ID], ids[i] = i, r.ArtworkKey, r.ArtworkColor, r.ID
 	}
 	if len(ids) == 0 {
 		return out, next, nil
@@ -161,6 +163,7 @@ func (m *Module) loadReleases(ctx context.Context, f releaseFilter) ([]Release, 
 			ID: t.ID, ReleaseID: t.ReleaseID, Title: t.Title, Position: t.Position,
 			DurationMs: t.DurationMs, Credits: t.Credits, Status: t.Status,
 			PreviewKey: t.PreviewKey, ArtworkKey: artwork[*t.ReleaseID], TrackArtworkKey: t.TrackArtworkKey,
+			ArtworkColor: colors[*t.ReleaseID], TrackArtworkColor: t.TrackArtworkColor,
 			HasLyrics: t.HasLyrics, ISRC: t.Isrc,
 		}, out[i].Artist))
 	}
@@ -194,6 +197,7 @@ func (m *Module) loadTracks(ctx context.Context, artistID uuid.UUID, standaloneL
 			ID: t.ID, ReleaseID: t.ReleaseID, Title: t.Title, Position: t.Position,
 			DurationMs: t.DurationMs, Credits: t.Credits, Status: t.Status,
 			PreviewKey: t.PreviewKey, ArtworkKey: t.ArtworkKey, TrackArtworkKey: t.TrackArtworkKey,
+			ArtworkColor: t.ArtworkColor, TrackArtworkColor: t.TrackArtworkColor,
 			HasLyrics: t.HasLyrics, ISRC: t.Isrc,
 		}, m.urls.Artist(t.ArtistID, t.ArtistSlug, t.ArtistName, t.ArtistImageKey))
 	}
@@ -216,6 +220,7 @@ func trackFromRow(u URLs, t store.GetTrackRow) Track {
 		ID: t.ID, ReleaseID: t.ReleaseID, Title: t.Title, Position: t.Position,
 		DurationMs: t.DurationMs, Credits: t.Credits, Status: t.Status,
 		PreviewKey: t.PreviewKey, ArtworkKey: t.ArtworkKey, TrackArtworkKey: t.TrackArtworkKey,
+		ArtworkColor: t.ArtworkColor, TrackArtworkColor: t.TrackArtworkColor,
 		HasLyrics: t.HasLyrics, ISRC: t.Isrc,
 	}, u.Artist(t.ArtistID, t.ArtistSlug, t.ArtistName, t.ArtistImageKey))
 }
@@ -282,7 +287,7 @@ func (m *Module) artistPage(w http.ResponseWriter, r *http.Request) error {
 	}
 	upcoming := []Upcoming{}
 	for _, u := range rows {
-		upcoming = append(upcoming, Upcoming{ID: u.ID, Title: u.Title, Kind: u.Kind, ArtworkURL: m.urls.Art(u.ArtworkKey), PublishAt: u.PublishAt.UTC()})
+		upcoming = append(upcoming, Upcoming{ID: u.ID, Title: u.Title, Kind: u.Kind, ArtworkURL: m.urls.Art(u.ArtworkKey), ArtworkColor: ArtColor(u.ArtworkKey, u.ArtworkColor), PublishAt: u.PublishAt.UTC()})
 	}
 	web.WriteJSON(w, http.StatusOK, ArtistPage{
 		ArtistCard: m.urls.Artist(a.ID, a.Slug, a.Name, a.ImageKey),

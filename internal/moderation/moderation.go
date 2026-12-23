@@ -167,6 +167,7 @@ func (m *Module) view(r store.ListTakedownsRow) Takedown {
 			ID: r.TrackID, ReleaseID: r.ReleaseID, Title: r.Title, Position: r.Position,
 			DurationMs: r.DurationMs, Credits: r.Credits, Status: r.TrackStatus,
 			PreviewKey: r.PreviewKey, ArtworkKey: r.ArtworkKey, TrackArtworkKey: r.TrackArtworkKey,
+			ArtworkColor: r.ArtworkColor, TrackArtworkColor: r.TrackArtworkColor,
 		}, m.urls.Artist(r.ArtistID, r.ArtistSlug, r.ArtistName, r.ArtistImageKey)),
 		ClaimantName: r.ClaimantName, NoticeText: r.NoticeText, ReceivedAt: r.ReceivedAt.UTC(),
 		Status: r.Status, ActionNote: r.ActionNote, CounterNotice: r.CounterNotice,

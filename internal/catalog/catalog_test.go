@@ -713,11 +713,73 @@ func TestTrackOwnArtworkTakesPrecedence(t *testing.T) {
 	}
 }
 
+func TestArtworkColorFollowsArtwork(t *testing.T) {
+	e := newEnv(t, 10)
+	a := e.artist("alpha", "Alpha")
+	rel := e.release(a, "First", "1 hour")
+	e.exec(`UPDATE releases SET artwork_color = '#112233' WHERE id = $1`, rel)
+	own := e.track(a, &rel, "Own art", "live", 1)
+	plain := e.track(a, &rel, "Release art", "live", 2)
+	pending := e.track(a, &rel, "Own art, no colour yet", "live", 3)
+	single := e.track(a, nil, "Single", "live", 1)
+	bare := e.track(a, nil, "No art", "live", 2)
+	e.exec(`UPDATE tracks SET artwork_key = 'art/own.jpg', artwork_color = '#aa0000' WHERE id = ANY($1)`, []uuid.UUID{own, single})
+	e.exec(`UPDATE tracks SET artwork_key = 'art/pending.jpg' WHERE id = $1`, pending)
+	// A colour left on a track without artwork never shows.
+	e.exec(`UPDATE tracks SET artwork_color = '#00ff00' WHERE id = $1`, bare)
+
+	str := func(p *string) string {
+		if p == nil {
+			return "<nil>"
+		}
+		return *p
+	}
+	want := map[uuid.UUID]string{own: "#aa0000", plain: "#112233", pending: "<nil>", single: "#aa0000", bare: "<nil>"}
+	checkAll := func(where string, tracks []Track) {
+		t.Helper()
+		for _, tr := range tracks {
+			if w, ok := want[tr.ID]; ok && str(tr.ArtworkColor) != w {
+				t.Errorf("%s: %s: artworkColor = %s, want %s", where, tr.Title, str(tr.ArtworkColor), w)
+			}
+		}
+	}
+
+	var page ArtistPage
+	e.want(200, e.do(anon, "GET", "/api/artists/alpha", nil, &page), "artist page")
+	if len(page.Releases) != 1 || str(page.Releases[0].ArtworkColor) != "#112233" {
+		t.Fatalf("release colour = %+v", page.Releases)
+	}
+	checkAll("artist page", append(page.Releases[0].Tracks, page.Tracks...))
+	if len(page.Releases[0].Tracks)+len(page.Tracks) != 5 {
+		t.Fatalf("tracks: %d + %d", len(page.Releases[0].Tracks), len(page.Tracks))
+	}
+
+	var r Release
+	e.want(200, e.do(anon, "GET", "/api/releases/"+rel.String(), nil, &r), "release")
+	if str(r.ArtworkColor) != "#112233" {
+		t.Errorf("release artworkColor = %s", str(r.ArtworkColor))
+	}
+	checkAll("release", r.Tracks)
+
+	for id := range want {
+		var one Track
+		e.want(200, e.do(anon, "GET", "/api/tracks/"+id.String(), nil, &one), "one track")
+		checkAll("track page", []Track{one})
+	}
+
+	// Absent from the JSON when unknown.
+	var raw map[string]any
+	e.want(200, e.do(anon, "GET", "/api/tracks/"+pending.String(), nil, &raw), "raw track")
+	if _, ok := raw["artworkColor"]; ok {
+		t.Errorf("artworkColor present without a colour: %v", raw)
+	}
+}
+
 func TestReleaseAsSingle(t *testing.T) {
 	e := newEnv(t, 10)
 	a, b := e.artist("alpha", "Alpha"), e.artist("bravo", "Bravo")
 	song := e.track(a, nil, "Lighthouse", "live", 0)
-	e.exec(`UPDATE tracks SET artwork_key = 'art/11111111-1111-1111-1111-111111111111.jpg' WHERE id = $1`, song)
+	e.exec(`UPDATE tracks SET artwork_key = 'art/11111111-1111-1111-1111-111111111111.jpg', artwork_color = '#abcdef' WHERE id = $1`, song)
 	path := "/api/artist/tracks/" + song.String() + "/single"
 
 	e.want(404, e.do(b, "POST", path, obj{}, nil), "someone else's track")
@@ -736,6 +798,13 @@ func TestReleaseAsSingle(t *testing.T) {
 	}
 	if n := e.count(`SELECT count(*) FROM tracks WHERE id = $1 AND artwork_key IS NULL`, song); n != 1 {
 		t.Fatal("the artwork key is shared, not moved")
+	}
+	// Its colour moved with it.
+	if rel.ArtworkColor == nil || *rel.ArtworkColor != "#abcdef" || rel.Tracks[0].ArtworkColor == nil || *rel.Tracks[0].ArtworkColor != "#abcdef" {
+		t.Fatalf("colour after release as single: %v %v", rel.ArtworkColor, rel.Tracks[0].ArtworkColor)
+	}
+	if n := e.count(`SELECT count(*) FROM tracks WHERE id = $1 AND artwork_color IS NULL`, song); n != 1 {
+		t.Fatal("the track kept the colour of artwork it no longer has")
 	}
 	e.want(409, e.do(a, "POST", path, obj{}, nil), "already in a release")
 

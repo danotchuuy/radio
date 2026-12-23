@@ -1,0 +1,73 @@
+/*
+ * The site's own theme, layered over the component library's neutral one.
+ *
+ * Greys are tinted toward the brand accent (SITE_ACCENT, set on <html> as --brand-accent), so a
+ * site with a green accent gets faintly green surfaces and a blue one faintly blue. Headings get a
+ * display face. Pages that show cover art set --art to the cover's colour (the API's
+ * artworkColor), which tints the page header, the artwork's shadow, the player and the queue.
+ *
+ * Unlayered, so these win over the theme layer; component internals keep reading the same tokens.
+ */
+@import '@fontsource-variable/bricolage-grotesque';
+
+[data-astryx-theme] {
+  --tint: var(--brand-accent, #3b6fd4);
+
+  --color-background-body: light-dark(color-mix(in oklch, var(--tint) 5%, #f6f6f8), color-mix(in oklch, var(--tint) 9%, #0c0d10));
+  --color-background-surface: light-dark(#ffffff, color-mix(in oklch, var(--tint) 9%, #16171b));
+  --color-background-card: light-dark(#ffffff, color-mix(in oklch, var(--tint) 9%, #16171b));
+  --color-background-popover: light-dark(#ffffff, color-mix(in oklch, var(--tint) 10%, #1b1c21));
+  --color-background-muted: light-dark(color-mix(in oklch, var(--tint) 8%, #ececf0), color-mix(in oklch, var(--tint) 12%, #212228));
+  --color-border: light-dark(color-mix(in oklch, var(--tint) 12%, #00000014), color-mix(in oklch, var(--tint) 14%, #ffffff17));
+  --color-border-emphasized: light-dark(color-mix(in oklch, var(--tint) 14%, #d2d3d9), color-mix(in oklch, var(--tint) 14%, #45474f));
+  --color-text-secondary: light-dark(#4b4e59, #a9acb8);
+
+  --radius-container: 1rem;
+  --radius-element: 0.75rem;
+  --shadow-med: 0 6px 20px -6px rgb(0 0 0 / 0.25);
+
+  --font-family-heading: 'Bricolage Grotesque Variable', Figtree, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+}
+
+/* ---- Type ---- */
+.brand, .page-head h1, .hero h1, .main h2 { font-family: var(--font-family-heading); }
+.brand { font-weight: 800; letter-spacing: -0.03em; }
+.page-head h1, .hero h1 { font-weight: 750; letter-spacing: -0.035em; }
+.main h2 { font-weight: 700; letter-spacing: -0.02em; }
+.hero h1 { font-size: clamp(30px, 6vw, 56px); line-height: 1.02; }
+
+/* ---- Cover colour ---- */
+/* A band of the cover's colour behind the page header, fading into the page. */
+.shell { overflow-x: clip; }
+.art-page { position: relative; isolation: isolate; }
+.art-page::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  top: -24px;
+  left: 50%;
+  width: 100vw;
+  height: 460px;
+  transform: translateX(-50%);
+  background: linear-gradient(180deg,
+    light-dark(color-mix(in oklch, var(--art) 32%, var(--color-background-body)), color-mix(in oklch, var(--art) 45%, var(--color-background-body))) 0%,
+    light-dark(color-mix(in oklch, var(--art) 12%, var(--color-background-body)), color-mix(in oklch, var(--art) 18%, var(--color-background-body))) 55%,
+    var(--color-background-body) 100%);
+  pointer-events: none;
+}
+@media (max-width: 720px) { .art-page::before { top: -16px; height: 560px; } }
+
+.hero-art { border-radius: var(--radius-container); box-shadow: 0 22px 44px -14px color-mix(in oklch, var(--art, #000) 70%, rgb(0 0 0 / 0.5)); }
+.tile-art { box-shadow: 0 1px 2px rgb(0 0 0 / 0.08); }
+.tile:hover .tile-art, .tile:focus-visible .tile-art { transform: translateY(-3px); box-shadow: 0 14px 28px -10px color-mix(in oklch, var(--art, #000) 65%, rgb(0 0 0 / 0.45)); }
+
+/* The player and the full-screen queue take on the colour of what is playing. */
+.player { background: light-dark(color-mix(in oklch, var(--art, var(--color-background-surface)) 9%, var(--color-background-surface)), color-mix(in oklch, var(--art, var(--color-background-surface)) 16%, var(--color-background-surface))); transition: background-color 600ms ease; }
+.player-art { box-shadow: 0 4px 12px -4px color-mix(in oklch, var(--art, #000) 70%, transparent); }
+.queue.is-full {
+  background: linear-gradient(180deg,
+    light-dark(color-mix(in oklch, var(--art, var(--color-background-body)) 22%, var(--color-background-body)), color-mix(in oklch, var(--art, var(--color-background-body)) 34%, var(--color-background-body))) 0%,
+    var(--color-background-body) 70%);
+}
+.queue.is-full .queue-head { background: color-mix(in oklch, var(--color-background-body) 55%, transparent); backdrop-filter: blur(12px); }
+@media (prefers-reduced-motion: reduce) { .player { transition: none; } }

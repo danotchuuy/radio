@@ -1,3 +1,4 @@
+import { artStyle } from '../lib/artColor'
 import { useParams } from 'react-router'
 import { api } from '../api/client'
 import type { ArtistPage, Release, Upcoming } from '../api/types'
@@ -105,8 +106,9 @@ function ReleaseView({ release }: { release: Release }) {
   useTitle(`${release.title} by ${release.artist.name}`)
   const player = usePlayer()
   const total = release.tracks.reduce((a, t) => a + t.durationMs, 0)
+  const art = artStyle(release.artworkColor)
   return (
-    <div className="page">
+    <div className={art ? 'page art-page' : 'page'} style={art}>
       <header className="hero">
         {release.artworkUrl ? <img className="hero-art" src={release.artworkUrl} alt={`Cover of ${release.title}`} /> : <div className="hero-art art-fallback" aria-hidden="true" />}
         <div className="stack tight">

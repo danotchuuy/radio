@@ -110,31 +110,33 @@ func cleanName(s string) (string, error) {
 
 // trackRow is what both track queries return.
 type trackRow struct {
-	ID              uuid.UUID
-	ReleaseID       *uuid.UUID
-	Title           string
-	Position        int32
-	DurationMs      int32
-	Credits         []byte
-	Status          string
-	PreviewKey      *string
-	ArtistID        uuid.UUID
-	ArtistSlug      string
-	ArtistName      string
-	ArtistImageKey  *string
-	ArtworkKey      *string
-	TrackArtworkKey *string
-	HasLyrics       bool
+	ID                uuid.UUID
+	ReleaseID         *uuid.UUID
+	Title             string
+	Position          int32
+	DurationMs        int32
+	Credits           []byte
+	Status            string
+	PreviewKey        *string
+	ArtistID          uuid.UUID
+	ArtistSlug        string
+	ArtistName        string
+	ArtistImageKey    *string
+	ArtworkKey        *string
+	TrackArtworkKey   *string
+	ArtworkColor      *string
+	TrackArtworkColor *string
+	HasLyrics         bool
 }
 
 func favoriteRow(r store.ListFavoritesRow) trackRow {
 	return trackRow{r.ID, r.ReleaseID, r.Title, r.Position, r.DurationMs, r.Credits, r.Status, r.PreviewKey,
-		r.ArtistID, r.ArtistSlug, r.ArtistName, r.ArtistImageKey, r.ArtworkKey, r.TrackArtworkKey, r.HasLyrics}
+		r.ArtistID, r.ArtistSlug, r.ArtistName, r.ArtistImageKey, r.ArtworkKey, r.TrackArtworkKey, r.ArtworkColor, r.TrackArtworkColor, r.HasLyrics}
 }
 
 func itemRow(r store.ListItemsRow) trackRow {
 	return trackRow{r.ID, r.ReleaseID, r.Title, r.Position, r.DurationMs, r.Credits, r.Status, r.PreviewKey,
-		r.ArtistID, r.ArtistSlug, r.ArtistName, r.ArtistImageKey, r.ArtworkKey, r.TrackArtworkKey, r.HasLyrics}
+		r.ArtistID, r.ArtistSlug, r.ArtistName, r.ArtistImageKey, r.ArtworkKey, r.TrackArtworkKey, r.ArtworkColor, r.TrackArtworkColor, r.HasLyrics}
 }
 
 func (m *Module) track(t trackRow) catalog.Track {
@@ -142,6 +144,7 @@ func (m *Module) track(t trackRow) catalog.Track {
 		ID: t.ID, ReleaseID: t.ReleaseID, Title: t.Title, Position: t.Position, DurationMs: t.DurationMs,
 		Credits: t.Credits, Status: t.Status, PreviewKey: t.PreviewKey,
 		ArtworkKey: t.ArtworkKey, TrackArtworkKey: t.TrackArtworkKey, HasLyrics: t.HasLyrics,
+		ArtworkColor: t.ArtworkColor, TrackArtworkColor: t.TrackArtworkColor,
 	}, m.urls.Artist(t.ArtistID, t.ArtistSlug, t.ArtistName, t.ArtistImageKey))
 }
 

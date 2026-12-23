@@ -24,7 +24,7 @@ import { isSung, isSynced } from '../src/lib/lyrics.ts'
 import { PLATFORM_NAMES, platformOf } from '../src/lib/platforms.ts'
 import { foldText, searchable } from '../src/lib/search.ts'
 import * as db from './data.ts'
-import { artSvg, encryptedSegment, playlist, previewWav, SEGMENT_COUNT, solidPng, STREAM_MS, trackKey } from './media.ts'
+import { artSvg, encryptedSegment, withArtworkColors, playlist, previewWav, SEGMENT_COUNT, solidPng, STREAM_MS, trackKey } from './media.ts'
 
 type Sess = { id: string; userId: string; device: string; createdAt: string; lastUsedAt: string; freshUntil: number }
 type MailLink = { token: string; to: string; purpose: T.LinkPurpose; next: string; userId?: string; sessionId?: string; changeId?: string; signupId?: string; used: boolean; at: string }
@@ -1605,7 +1605,7 @@ export function mockApi(): Plugin {
         const json = (status: number, value: unknown) => {
           res.statusCode = status
           res.setHeader('Content-Type', 'application/json')
-          res.end(JSON.stringify(value))
+          res.end(JSON.stringify(withArtworkColors(value)))
         }
         try {
           const c: Ctx = { req, res, url, body: {}, origin }

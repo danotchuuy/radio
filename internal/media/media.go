@@ -39,6 +39,8 @@ type Module struct {
 	// music; nil turns subscriber access off.
 	subscribers SubscriberChecker
 	grants      AccessChecker
+	// Artwork keys the colour backfill could not read or decode.
+	artColorFailures artColorFailures
 }
 
 var _ app.Module = (*Module)(nil)
@@ -186,15 +188,22 @@ func (m *Module) Workers(w *river.Workers) {
 	river.AddWorker(w, &purgeWorker{m: m})
 	river.AddWorker(w, &sweepWorker{m: m})
 	river.AddWorker(w, &autosyncWorker{m: m})
+	river.AddWorker(w, &artworkColorsWorker{m: m})
 }
 
 // Periodic schedules the stream sweep, so cleanup after a takedown or a
-// withdrawal does not depend on another package enqueuing it.
+// withdrawal does not depend on another package enqueuing it, and the
+// artwork colour backfill.
 func (m *Module) Periodic() []*river.PeriodicJob {
 	return []*river.PeriodicJob{
 		river.NewPeriodicJob(
 			river.PeriodicInterval(sweepInterval),
 			func() (river.JobArgs, *river.InsertOpts) { return SweepArgs{}, nil },
+			&river.PeriodicJobOpts{RunOnStart: true},
+		),
+		river.NewPeriodicJob(
+			river.PeriodicInterval(artColorInterval),
+			func() (river.JobArgs, *river.InsertOpts) { return ArtworkColorsArgs{}, nil },
 			&river.PeriodicJobOpts{RunOnStart: true},
 		),
 	}
