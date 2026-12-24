@@ -15,7 +15,7 @@ signing team. The bundle ID prefix `com.example.radio` is a placeholder; the own
 real one before any device build.
 
 ```sh
-cd apple
+cd apple/PlaybackTest
 xcodegen generate            # makes RadioPlaybackTest.xcodeproj (never committed)
 xcodebuild -project RadioPlaybackTest.xcodeproj -scheme RadioPlaybackTest-iOS \
   -destination 'platform=iOS Simulator,name=iPhone 18 Pro' -derivedDataPath build test | xcbeautify
