@@ -21,7 +21,13 @@ type Claims struct {
 	TrackID   string `json:"trk"`
 	ExpiresAt int64  `json:"exp"` // seconds since the Unix epoch
 	IssuedAt  int64  `json:"iat"`
+	// Scope is "seg" on a segment token: it opens only segments, and only
+	// from the URL (`?st=`), for players that cannot send a header there
+	// (AVPlayer). Empty on play tokens.
+	Scope string `json:"scp,omitempty"`
 }
+
+const segmentScope = "seg"
 
 // The protected header never varies, so it is encoded once.
 // {"alg":"EdDSA","typ":"JWT"}
@@ -70,6 +76,20 @@ func (s *signer) issue(userID, sessionID, trackID uuid.UUID, now time.Time) (tok
 		ExpiresAt: expires.Unix(),
 		IssuedAt:  now.Unix(),
 	}), expires
+}
+
+// issueSegment signs the matching segment token: same session, track and
+// expiry, scope "seg".
+func (s *signer) issueSegment(userID, sessionID, trackID uuid.UUID, now time.Time) string {
+	return s.sign(Claims{
+		Issuer:    s.iss,
+		Subject:   userID.String(),
+		SessionID: sessionID.String(),
+		TrackID:   trackID.String(),
+		ExpiresAt: now.Add(s.ttl).Truncate(time.Second).Unix(),
+		IssuedAt:  now.Unix(),
+		Scope:     segmentScope,
+	})
 }
 
 func (s *signer) sign(c Claims) string {

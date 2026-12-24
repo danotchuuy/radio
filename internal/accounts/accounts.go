@@ -68,6 +68,8 @@ type Module struct {
 	discord    providerEndpoints
 	twitch     providerEndpoints
 	patreon    providerEndpoints
+	apple      providerEndpoints
+	appleKeys  *appleKeySet
 	stateKey   []byte // signs the short-lived OAuth state cookie
 	tokenKey   []byte // seals stored Twitch tokens
 
@@ -99,6 +101,8 @@ func New(d *app.Deps) *Module {
 		discord:    discordEndpoints,
 		twitch:     twitchEndpoints,
 		patreon:    patreonEndpoints,
+		apple:      appleEndpoints,
+		appleKeys:  &appleKeySet{},
 		stateKey:   deriveStateKey(d),
 		tokenKey:   deriveTokenKey(d),
 
@@ -164,8 +168,12 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	mux.Handle("POST /api/auth/email/finish", m.h(m.emailFinish))
 	mux.HandleFunc("GET /api/auth/oauth/{provider}/start", m.oauthStart)
 	mux.HandleFunc("GET /api/auth/oauth/{provider}/callback", m.oauthCallback)
+	mux.HandleFunc("POST /api/auth/oauth/{provider}/callback", m.oauthCallback) // Apple's form_post only
 	mux.Handle("GET /api/auth/signup", m.h(m.getSignup))
 	mux.Handle("POST /api/auth/signup", m.h(m.finishSignup))
+	mux.Handle("POST /api/auth/signup/code", m.h(m.finishSignupCode))
+	mux.Handle("POST /api/auth/app/exchange", m.h(m.appExchange))
+	mux.Handle("POST /api/auth/apple/native", m.h(m.appleNative))
 	mux.Handle("POST /api/auth/logout", web.RequireUser(m.h(m.logout)))
 	mux.Handle("POST /api/auth/confirm/start", web.RequireUser(m.h(m.confirmStart)))
 
@@ -195,6 +203,7 @@ func (m *Module) Workers(w *river.Workers) {
 	river.AddWorker(w, &cleanupWorker{m: m})
 	river.AddWorker(w, &twitchCheckWorker{m: m})
 	river.AddWorker(w, &patreonCheckWorker{m: m})
+	river.AddWorker(w, &appleRevokeWorker{m: m})
 }
 
 func (m *Module) Periodic() []*river.PeriodicJob {

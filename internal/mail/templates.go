@@ -125,8 +125,25 @@ func SignInLink(cfg *config.Config, to, linkURL string, ttl time.Duration) Messa
 	})
 }
 
+// SignInCode is the sign-in email asked for from an app: a code to type into
+// the app, and the usual link for signing in on the website instead.
+func SignInCode(cfg *config.Config, to, code string, codeTTL time.Duration, linkURL string, linkTTL time.Duration) Message {
+	return Compose(cfg, Content{
+		To:      to,
+		Subject: code + " is your sign-in code for " + cfg.SiteName,
+		Heading: "Sign in to " + cfg.SiteName,
+		Paragraphs: []string{
+			"Enter this code in the app to sign in: " + code + ". It works once and expires in " + minutes(codeTTL) + ".",
+			"Or use this link to sign in on the website. It expires in " + minutes(linkTTL) + ".",
+		},
+		ActionLabel: "Sign in on the website",
+		ActionURL:   linkURL,
+		Closing:     []string{notYou},
+	})
+}
+
 // SignUpLink confirms the address someone chose for a new account that
-// signs in with a provider (Google, Discord).
+// signs in with a provider (Google, Discord, Apple).
 func SignUpLink(cfg *config.Config, to, providerName, linkURL string, ttl time.Duration) Message {
 	return Compose(cfg, Content{
 		To:      to,
@@ -139,6 +156,21 @@ func SignUpLink(cfg *config.Config, to, providerName, linkURL string, ttl time.D
 		ActionLabel: "Confirm and create my account",
 		ActionURL:   linkURL,
 		Closing:     []string{"If you did not ask for this, ignore this email: no account is created."},
+	})
+}
+
+// SignUpCode is SignUpLink for a sign-up started in an app: the app asks
+// for the code, since a link would open outside it.
+func SignUpCode(cfg *config.Config, to, providerName, code string, ttl time.Duration) Message {
+	return Compose(cfg, Content{
+		To:      to,
+		Subject: code + " is your code to create your " + cfg.SiteName + " account",
+		Heading: "Confirm your email address",
+		Paragraphs: []string{
+			"You are creating an account on " + cfg.SiteName + " that signs in with " + providerName + ", and you chose this address for it.",
+			"Enter this code in the app to finish: " + code + ". It works once and expires in " + minutes(ttl) + ".",
+		},
+		Closing: []string{"If you did not ask for this, ignore this email: no account is created."},
 	})
 }
 

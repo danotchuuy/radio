@@ -143,7 +143,9 @@ export function createApi(options: ApiOptions = {}) {
     confirmStart: (body: { next?: string } = {}) => post<void>('/api/auth/confirm/start', body),
     pendingSignup: (signal?: AbortSignal) => get<T.PendingSignup>('/api/auth/signup', undefined, signal),
     /** The provider's address creates the account (a `LinkResult`); another one is emailed a link (`{sentTo}`). */
-    finishSignup: (email: string) => post<T.LinkResult | { sentTo: string }>('/api/auth/signup', { email }),
+    finishSignup: (email: string) => post<T.LinkResult | T.AppRedirect | { sentTo: string; code?: boolean }>('/api/auth/signup', { email }),
+    /** Finishes a sign-up from the app at another address, with the code emailed to it. */
+    finishSignupCode: (email: string, code: string) => post<T.AppRedirect>('/api/auth/signup/code', { email, code }),
     logout: () => post<void>('/api/auth/logout'),
     updateMe: (body: { displayName?: string }) => patch<T.Me>('/api/me', body),
     deleteMe: () => del('/api/me'),
@@ -351,7 +353,7 @@ export type Api = ReturnType<typeof createApi>
 
 export const api = createApi()
 
-/** Where a sign-in with Google, Discord or Twitch starts, or a Patreon link (`link` only). A plain navigation, not a fetch. */
+/** Where a sign-in with Google, Discord, Apple or Twitch starts, or a Patreon link (`link` only). A plain navigation, not a fetch. */
 export function oauthStartUrl(provider: T.OAuthProvider | 'patreon', opts: { next?: string; link?: boolean } = {}): string {
   return buildUrl(`/api/auth/oauth/${provider}/start`, { next: opts.next, link: opts.link ? 1 : undefined })
 }

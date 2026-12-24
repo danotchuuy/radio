@@ -52,4 +52,5 @@ type ProviderToken struct {
 	Scopes       []string
 	ExpiresAt    time.Time
 	UpdatedAt    time.Time
+	ClientID     string
 }

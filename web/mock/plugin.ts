@@ -27,13 +27,15 @@ import * as db from './data.ts'
 import { artColor, artSvg, encryptedSegment, withArtworkColors, playlist, previewWav, SEGMENT_COUNT, solidPng, STREAM_MS, trackKey } from './media.ts'
 
 type Sess = { id: string; userId: string; device: string; createdAt: string; lastUsedAt: string; freshUntil: number }
-type MailLink = { token: string; to: string; purpose: T.LinkPurpose; next: string; userId?: string; sessionId?: string; changeId?: string; signupId?: string; used: boolean; at: string }
+type MailLink = { token: string; to: string; purpose: T.LinkPurpose; next: string; userId?: string; sessionId?: string; changeId?: string; signupId?: string; code?: string; used: boolean; at: string }
 
 // First sign-ins with a provider wait here, keyed by the browser's mock_signup cookie, until the address is confirmed.
 type PendingSignup = T.PendingSignup & { id: string; next: string }
+// The app's callback scheme in the mock (APP_AUTH_CALLBACK_SCHEME on a real server).
+const APP_SCHEME = 'com.example.radio'
 const signups = new Map<string, PendingSignup>()
 const signupOf = (req: IncomingMessage) => signups.get(/(?:^|;\s*)mock_signup=([^;]+)/.exec(req.headers.cookie ?? '')?.[1] ?? '')
-const providerNameOf: Record<T.OAuthProvider, string> = { google: 'Google', discord: 'Discord', twitch: 'Twitch' }
+const providerNameOf: Record<T.OAuthProvider, string> = { google: 'Google', discord: 'Discord', apple: 'Apple', twitch: 'Twitch' }
 type Play = { id: string; userId: string; trackId: string; tokens: Map<string, number>; beats: number; ended: boolean }
 
 const sessions = new Map<string, Sess>()
@@ -210,7 +212,20 @@ on('POST', '/api/auth/confirm/start', (c) => {
 })
 on('GET', '/api/auth/signup', (c) => {
   const p = signupOf(c.req) ?? fail(404, 'not_found', 'There is no sign-up in progress in this browser.')
-  return { provider: p.provider, email: p.email, name: p.name } satisfies T.PendingSignup
+  return { provider: p.provider, email: p.email, name: p.name, ...(p.app ? { app: true } : {}) } satisfies T.PendingSignup
+})
+// The app finishes a sign-up at another address with the emailed code; it gets a one-time code back.
+on('POST', '/api/auth/signup/code', (c) => {
+  const p = signupOf(c.req)
+  if (!p?.app) return fail(404, 'not_found', 'There is no sign-up in progress in this browser.')
+  const email = String(c.body.email ?? '').trim().toLowerCase()
+  const m = outbox.find((x) => x.to === email && x.purpose === 'sign_up' && x.signupId === p.id && !x.used)
+  if (!m || m.code !== String(c.body.code ?? '')) return fail(422, 'invalid', 'That code is wrong or has expired. Check the latest email, or ask for a new code.')
+  m.used = true
+  const u = createUser(email, p.name)
+  u.identities.push({ provider: p.provider, linkedAt: new Date().toISOString() })
+  signups.delete(p.id)
+  return { appRedirect: `${APP_SCHEME}://auth/callback?code=${randomBytes(16).toString('hex')}` } satisfies T.AppRedirect
 })
 on('POST', '/api/auth/signup', (c) => {
   const p = signupOf(c.req) ?? fail(404, 'not_found', 'There is no sign-up in progress in this browser.')
@@ -220,17 +235,23 @@ on('POST', '/api/auth/signup', (c) => {
     const u = createUser(p.email, p.name)
     u.identities.push({ provider: p.provider, linkedAt: new Date().toISOString() })
     signups.delete(p.id)
+    if (p.app) return { appRedirect: `${APP_SCHEME}://auth/callback?code=${randomBytes(16).toString('hex')}` } satisfies T.AppRedirect
     signIn(c.res, u.id, deviceOf(c.req))
     return { me: { user: db.publicUser(u, null) }, purpose: 'sign_up', next: p.next } satisfies T.LinkResult
   }
   if (findUser(email)) fail(409, 'conflict', `That email address already has an account. Log in with it, then link ${providerNameOf[p.provider]} from your account settings.`)
+  if (p.app) {
+    mail({ to: email, purpose: 'sign_up', next: p.next, signupId: p.id, code: String(100000 + Math.floor(Math.random() * 900000)) }, c.origin)
+    return send(202, { sentTo: email, code: true })
+  }
   mail({ to: email, purpose: 'sign_up', next: p.next, signupId: p.id }, c.origin)
   return send(202, { sentTo: email })
 })
 on('GET', '/api/auth/oauth/{provider}/start', (c, provider) => {
   // Patreon is only ever linked, never a way to sign in.
   if (provider === 'patreon' && !c.url.searchParams.get('link')) return fail(404, 'not_found', 'Not found.')
-  if (provider !== 'google' && provider !== 'discord' && provider !== 'twitch' && provider !== 'patreon') return fail(404, 'not_found', 'Not configured.')
+  if (provider !== 'google' && provider !== 'discord' && provider !== 'apple' && provider !== 'twitch' && provider !== 'patreon') return fail(404, 'not_found', 'Not configured.')
+  const app = c.url.searchParams.get('app') === '1'
   const next = c.url.searchParams.get('next') || '/browse'
   const go = (to: string) => {
     c.res.statusCode = 302
@@ -267,6 +288,7 @@ on('GET', '/api/auth/oauth/{provider}/start', (c, provider) => {
     .filter((u) => u.identities.some((i) => i.provider === provider) && (provider === 'twitch' || u.email === email))
     .sort((a, b) => linkedAt(b).localeCompare(linkedAt(a)))[0]
   if (linked) {
+    if (app) return go(`${APP_SCHEME}://auth/callback?code=${randomBytes(16).toString('hex')}`)
     signIn(c.res, linked.id, deviceOf(c.req))
     return go(next)
   }
@@ -275,12 +297,13 @@ on('GET', '/api/auth/oauth/{provider}/start', (c, provider) => {
   const existing = findUser(email)
   if (existing) {
     existing.identities.push({ provider, linkedAt: new Date().toISOString() })
+    if (app) return go(`${APP_SCHEME}://auth/callback?code=${randomBytes(16).toString('hex')}`)
     signIn(c.res, existing.id, deviceOf(c.req))
     return go(next)
   }
   // A new account: nothing is created until the address is confirmed on /auth/welcome.
   const id = randomUUID()
-  signups.set(id, { id, provider, email, name: `${providerNameOf[provider]} Person`, next })
+  signups.set(id, { id, provider, email, name: `${providerNameOf[provider]} Person`, next, ...(app ? { app: true } : {}) })
   c.res.setHeader('Set-Cookie', `mock_signup=${id}; Path=/api/auth; HttpOnly; SameSite=Lax`)
   return go('/auth/welcome')
 })

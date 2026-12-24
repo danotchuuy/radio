@@ -11,6 +11,8 @@ export interface Claims {
   trk: string; // track id the token is good for
   exp: number; // seconds since the Unix epoch
   iat: number;
+  /** "seg": a segment token, which opens only segments, from the URL (`?st=`). Absent on play tokens. */
+  scp?: string;
 }
 
 export type VerifyResult =
@@ -82,7 +84,8 @@ export async function verifyToken(token: string, key: CryptoKey, issuer: string,
     typeof claims.sid !== "string" || claims.sid === "" ||
     typeof claims.trk !== "string" || claims.trk === "" ||
     typeof claims.exp !== "number" || !Number.isFinite(claims.exp) ||
-    typeof claims.iat !== "number"
+    typeof claims.iat !== "number" ||
+    (claims.scp !== undefined && typeof claims.scp !== "string")
   ) {
     return { ok: false, reason: "claims" };
   }

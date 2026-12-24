@@ -53,13 +53,15 @@ type playGrant struct {
 	SessionID        uuid.UUID `json:"sessionId"`
 	PlaylistURL      string    `json:"playlistUrl"`
 	Token            string    `json:"token"`
+	SegmentToken     string    `json:"segmentToken"` // for segment URLs, `?st=` (native players)
 	ExpiresAt        time.Time `json:"expiresAt"`
 	HeartbeatSeconds int       `json:"heartbeatSeconds"`
 }
 
 type heartbeatResponse struct {
-	Token     string     `json:"token,omitempty"`
-	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	Token        string     `json:"token,omitempty"`
+	SegmentToken string     `json:"segmentToken,omitempty"`
+	ExpiresAt    *time.Time `json:"expiresAt,omitempty"`
 }
 
 // POST /api/play/{trackId}
@@ -144,6 +146,7 @@ func (m *Module) handlePlay(w http.ResponseWriter, r *http.Request) error {
 		SessionID:        sessionID,
 		PlaylistURL:      m.mediaURL(*track.HlsPrefix + playlistName),
 		Token:            token,
+		SegmentToken:     m.signer.issueSegment(id.UserID, sessionID, trackID, now),
 		ExpiresAt:        expires.UTC(),
 		HeartbeatSeconds: int(heartbeatInterval / time.Second),
 	})
@@ -214,7 +217,7 @@ func (m *Module) handleHeartbeat(w http.ResponseWriter, r *http.Request) error {
 	if needsRefresh(res.startedAt, res.previousAt, res.now, m.signer.ttl) {
 		token, expires := m.signer.issue(id.UserID, sessionID, res.trackID, res.now)
 		expires = expires.UTC()
-		out = heartbeatResponse{Token: token, ExpiresAt: &expires}
+		out = heartbeatResponse{Token: token, SegmentToken: m.signer.issueSegment(id.UserID, sessionID, res.trackID, res.now), ExpiresAt: &expires}
 	}
 	web.WriteJSON(w, http.StatusOK, out)
 	return nil

@@ -9,9 +9,9 @@ import { ActionError, Page, QueryView, Section } from '../app/states'
 import { useAction, useQuery } from '../app/useQuery'
 import { formatDate, formatDateTime } from '../lib/format'
 import { usePlayer } from '../player/PlayerContext'
-import { Badge, Button, ConfirmDialog, DataTable, Link, Notice, TextField, useToast } from '../ui'
+import { AppleButton, Badge, Button, ConfirmDialog, DataTable, Link, Notice, TextField, useToast } from '../ui'
 
-const METHOD_NAME: Record<LinkedProvider, string> = { email: 'Email link', google: 'Google', discord: 'Discord', twitch: 'Twitch', patreon: 'Patreon' }
+const METHOD_NAME: Record<LinkedProvider, string> = { email: 'Email link', google: 'Google', discord: 'Discord', apple: 'Apple', twitch: 'Twitch', patreon: 'Patreon' }
 
 function DisplayName() {
   const { user, setMe } = useSession()
@@ -164,9 +164,13 @@ function SignInMethods() {
               <ActionError error={isApiError(unlink.error, 'conflict') ? new Error('That is your last way to sign in, so it cannot be removed.') : unlink.error} />
               {linkable.length ? (
                 <div className="row">
-                  {linkable.map((p) => (
-                    <Button key={p} label={`Link ${METHOD_NAME[p]}`} href={oauthStartUrl(p, { next: location.pathname, link: true })} />
-                  ))}
+                  {linkable.map((p) =>
+                    p === 'apple' ? (
+                      <AppleButton key={p} href={oauthStartUrl(p, { next: location.pathname, link: true })} />
+                    ) : (
+                      <Button key={p} label={`Link ${METHOD_NAME[p]}`} href={oauthStartUrl(p, { next: location.pathname, link: true })} />
+                    ),
+                  )}
                 </div>
               ) : null}
               <ConfirmDialog

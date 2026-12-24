@@ -2,7 +2,8 @@
 
 All routes are under `/api`, speak JSON, and use the session cookie `radio_session`
 (HttpOnly, SameSite=Lax). State-changing requests must send the header `X-Requested-With: radio`
-(CSRF guard). Ids are UUID strings. Times are RFC 3339 UTC. Money is integer cents.
+(CSRF guard). The native apps send their session as `Authorization: Bearer <sessionToken>`
+instead (see "Native apps"); such a request ignores cookies and needs no CSRF header. Ids are UUID strings. Times are RFC 3339 UTC. Money is integer cents.
 Months are `YYYY-MM`.
 
 Errors: `{"error":{"code":"...","message":"..."}}` with status 400, 401 `unauthenticated`,
@@ -15,8 +16,8 @@ Guards: **public**, **user** (signed in), **member** (active membership), **arti
 ## Site, sign-in and accounts — `internal/accounts`, `internal/mail`
 
 No passwords exist. An account is one verified email address. People sign in with a one-time
-emailed link, or with Google or Discord when configured. The first sign-in by a new verified
-address creates the account.
+emailed link, or with Google, Discord or Apple when configured. The first sign-in by a new
+verified address creates the account.
 
 | Route | Guard | Body → Response |
 | --- | --- | --- |
@@ -24,12 +25,16 @@ address creates the account.
 | `GET /api/site/brand/{file}` | public | logo, icon, link-preview image from `BRAND_ASSETS_DIR` |
 | `GET /manifest.webmanifest` | public | Web app manifest for installing the site: `SITE_NAME`, `SITE_TAGLINE`, `BRAND_ACCENT_COLOR` and icons |
 | `GET /app-icon-192.png`, `/app-icon-512.png`, `/apple-touch-icon.png` | public | The brand file `icon-192.png`, `icon-512.png` or `apple-touch-icon.png` (302 to it), else a plain generated icon: a white record on the accent colour |
-| `POST /api/auth/email/start` | public | `{email,next?}` → 202 always (never reveals whether the address has an account) |
-| `POST /api/auth/email/finish` | public | `{token}` → `{me: Me, purpose, next}` (sets the cookie for `sign_in`) |
-| `GET /api/auth/oauth/{provider}/start` | public | `?next=&link=1` → 302 to Google, Discord or Twitch; 404 when not configured |
-| `GET /api/auth/oauth/{provider}/callback` | public | → 302 to `next`, to `/auth/welcome` for a new account, or to `/auth/error?code=...` |
-| `GET /api/auth/signup` | public, sign-up cookie | → `{provider, email, name}`; 404 with no sign-up in progress |
-| `POST /api/auth/signup` | public, sign-up cookie | `{email}` → `{me, purpose: 'sign_up', next}` (account created, cookie set) for the provider's address; 202 `{sentTo}` for another; 409 if it has an account |
+| `POST /api/auth/email/start` | public | `{email,next?,app?}` → 202 always (never reveals whether the address has an account). `app: true` also emails a 6-digit code (404 when app sign-in is off) |
+| `POST /api/auth/email/finish` | public | `{token}` → `{me: Me, purpose, next}` (sets the cookie for `sign_in`). From an app: `{email, code, app: true, device?}` → `AppSession`; 422 `invalid` for a wrong, used or expired code, whether or not the address has an account |
+| `GET /api/auth/oauth/{provider}/start` | public | `?next=&link=1` → 302 to Google, Discord, Apple or Twitch; 404 when not configured. From an app: `?app=1&code_challenge=&code_challenge_method=S256` (422 without a valid S256 challenge, or with `link=1`) |
+| `GET /api/auth/oauth/{provider}/callback` | public | → 302 to `next`, to `/auth/welcome` for a new account, or to `/auth/error?code=...`. Started by an app: → 302 to `APP_AUTH_CALLBACK_SCHEME://auth/callback?code=...` or `?error=<the same codes>` (a new account still goes to `/auth/welcome` in the sheet) |
+| `POST /api/auth/oauth/apple/callback` | public, no CSRF header | Apple's `form_post` → 303 to the same address as a GET (the answer is kept in a two-minute signed cookie) |
+| `GET /api/auth/signup` | public, sign-up cookie or `X-Signup-Ticket` | → `{provider, email, name, app?}`; 404 with no sign-up in progress. `app: true` when an app started it |
+| `POST /api/auth/signup` | public, sign-up cookie or `X-Signup-Ticket` | `{email, device?}` → `{me, purpose: 'sign_up', next}` (account created, cookie set) for the provider's address; from the app's sheet `{appRedirect}`; with a ticket `AppSession`. 202 `{sentTo}` for another address (`{sentTo, code: true}` from an app: a code is emailed instead of a link); 409 if it has an account |
+| `POST /api/auth/signup/code` | public, app sign-up | `{email, code, device?}` → `{appRedirect}` (sheet) or `AppSession` (ticket); 422 for a wrong code; 404 with no app sign-up in progress |
+| `POST /api/auth/app/exchange` | public | `{code, codeVerifier, device?}` → `AppSession`; 400 `invalid_grant` when the code is unknown, used, older than 60 s or the verifier does not match; 404 when app sign-in is off |
+| `POST /api/auth/apple/native` | public | `{identityToken, authorizationCode, nonce, fullName?: {givenName, familyName}, device?}` → `AppSession`, or 202 `{signup: {provider:'apple', email, name, ticket}}` for a new account; 401 when Apple's token does not check out; 422 `email_unverified`; 502 when Apple cannot be reached; 404 unless `APPLE_BUNDLE_IDS` and the Apple key are set |
 | `POST /api/auth/logout` | user | → 204 |
 | `POST /api/auth/confirm/start` | user | → 202; emails a link that marks this session freshly confirmed |
 | `GET /api/me` | public | → `Me` (`user:null` when signed out) |
@@ -51,6 +56,62 @@ address creates the account.
 | `POST /api/me/twitch/subscriptions/refresh` | user | → `TwitchSubscriptions`, checked again now (at most once a minute; sooner returns the last check); 409 without Twitch permission |
 | `GET /api/admin/audit` | admin | list of `AuditEntry` |
 | `POST /api/ses/notifications` | public | SNS-signed bounce and complaint notifications; no CSRF header |
+
+### Native apps
+
+`type AppSession = { sessionToken: string; me: Me }`. `sessionToken` is the session's secret (what
+a browser keeps in the cookie). The app stores it in the keychain and sends it as
+`Authorization: Bearer <sessionToken>` on every `/api` request. A bearer request ignores cookies
+and needs no `X-Requested-With`: a browser cannot attach that header to a cross-site request
+without a CORS preflight, which the API never allows. A token that is not a live session is 401
+`unauthenticated` with `WWW-Authenticate: Bearer`, on any route, so the app knows to sign in
+again. Requests without a session, such as the sign-in routes below, still send
+`X-Requested-With: radio`. App sessions are ordinary sessions: they slide like browser sessions
+(`SESSION_TTL`), are listed by `GET /api/me/sessions` under the device name the app gave, and end
+with `POST /api/auth/logout` or `DELETE /api/me/sessions/{id}`.
+
+Sign-in with a provider, in the system's sign-in sheet (`ASWebAuthenticationSession`, which keeps
+its own cookies):
+
+1. The app makes a PKCE verifier (43–128 characters) and opens
+   `/api/auth/oauth/{provider}/start?app=1&code_challenge=<base64url sha256 of it>&code_challenge_method=S256`
+   in the sheet, with the callback scheme `APP_AUTH_CALLBACK_SCHEME`.
+2. On success the sheet ends at `SCHEME://auth/callback?code=...`; on failure at
+   `SCHEME://auth/callback?error=...` with the `/auth/error` codes (`invalid_state`,
+   `provider_denied`, `provider_error`, `email_unverified`, `conflict`, `not_linked`,
+   `server_error`).
+3. The app posts `{code, codeVerifier, device}` to `POST /api/auth/app/exchange` within 60 seconds.
+   The code works once, and a wrong verifier uses it up.
+
+A first sign-in shows `/auth/welcome` inside the sheet. Keeping the provider's address creates the
+account and the page sends the sheet to the callback URL (`appRedirect`). Choosing another address
+emails a **6-digit code** to it instead of a link, since a link would open in the mail app or the
+browser and not in the sheet; the code is typed into the same page, which holds the sign-up
+cookie (`POST /api/auth/signup/code`), so it cannot attach the provider account to someone
+else's. Linking a provider to an existing account (`link=1`) is done on the website.
+
+Email from an app: `POST /api/auth/email/start {email, app: true}` sends a link (for the website)
+and a 6-digit code. `POST /api/auth/email/finish {email, code, app: true, device}` returns an
+`AppSession`. A code lasts 10 minutes, works once, and stops working after 5 wrong tries (each
+wrong try counts against every live code for the address). The start route's limits apply
+(`checkLimits`: per address and per IP per hour), and the answers are the same whether or not the
+address has an account.
+
+Sign in with Apple, natively: the app asks Apple with `nonce = hex(sha256(rawNonce))` and the
+`fullName` and `email` scopes, then posts the identity token, the authorization code, the raw
+nonce and the name to `POST /api/auth/apple/native`. The server checks the identity token's
+signature against Apple's published keys, its issuer (`https://appleid.apple.com`), audience (one
+of `APPLE_BUNDLE_IDS`), expiry and nonce, exchanges the code for Apple's tokens (kept to revoke
+them later), and signs in by Apple's `sub`, then by the verified address (private relay addresses
+count as verified). A new account answers 202 with a sealed `ticket`, valid 30 minutes: the app
+shows the same confirmation (keep the address, or type another and then the emailed code), sending
+`X-Signup-Ticket: <ticket>` to `GET /api/auth/signup`, `POST /api/auth/signup` and
+`POST /api/auth/signup/code`, which then answer with an `AppSession`. Apple sends the name only on
+the first authorisation; the app must pass it then.
+
+Deleting the account (`DELETE /api/me`, which needs a fresh confirmation: `POST
+/api/auth/confirm/start` emails a link that confirms the app's session too) revokes Apple's tokens,
+as does removing the Apple identity.
 
 Emailed links point at the single-page app, `PUBLIC_BASE_URL/auth/link?token=...`, which posts
 the token to `POST /api/auth/email/finish`. A GET never consumes a token, so mail scanners that
@@ -403,7 +464,7 @@ type StationBatch = { seed: { kind: 'track'|'artist'|'release'|'genre'; id: stri
 | `POST /api/artist/image` | artist | `{contentType,sizeBytes}` → upload link as above, plus `key` |
 | `POST /api/artist/image/complete` | artist | `{key}` → `{imageUrl, imageColor?}` |
 | `POST /api/play/{trackId}` | member, the track's artist, a Twitch subscriber at the release's tier, a patron pledging enough, or a listener the artist gave access (never credited) | `{device?}` → `PlayGrant` (402 for anyone else) |
-| `POST /api/play/sessions/{id}/heartbeat` | as for play | `{positionMs,segment}` → `{token?,expiresAt?}` (new token when near expiry) |
+| `POST /api/play/sessions/{id}/heartbeat` | as for play | `{positionMs,segment}` → `{token?,segmentToken?,expiresAt?}` (new tokens when near expiry) |
 | `POST /api/play/sessions/{id}/end` | as for play | → 204 |
 
 Duplicate check: while converting, the worker fingerprints the first two minutes of each upload with
@@ -440,8 +501,9 @@ type LimitsOverride = { maxFileMb?: number | null; maxMinutes?: number | null;
 type AdminLimits = { artist: string;   // the artist's name
   effective: Pick<UploadLimits, 'maxFileBytes'|'maxMinutes'|'tracksPerDay'|'storageBytes'|'storageSet'>;
   override: LimitsOverride; usedBytes: number }
-type PlayGrant = { sessionId: string; playlistUrl: string; token: string; expiresAt: string;
-  heartbeatSeconds: number }
+type PlayGrant = { sessionId: string; playlistUrl: string; token: string;
+  segmentToken: string;   // same session, track and expiry; only for segment URLs (native players)
+  expiresAt: string; heartbeatSeconds: number }
 ```
 Own music: an artist may play their own live tracks in full without a membership. Those
 sessions are recorded like any other but credit nothing (`credited_seconds` stays 0), whether
@@ -468,7 +530,35 @@ heartbeat arrival times, not from `positionMs`.
 Edge Worker (`MEDIA_BASE_URL`): `GET /hls/{trackId}/index.m3u8`, `/hls/{trackId}/key`,
 `/hls/{trackId}/{segment}` need a token; `GET /previews/{trackId}.mp3` and `GET /art/{key}` are public.
 Token: compact Ed25519 JWT (`alg: EdDSA`) with claims `iss` (PUBLIC_BASE_URL), `sub` (user id),
-`sid` (play session id), `trk` (track id), `exp`, `iat`.
+`sid` (play session id), `trk` (track id), `exp`, `iat`. A segment token has the same claims plus
+`scp: "seg"`: the Worker accepts it only in a segment's URL (`?st=`), never as a bearer token, and
+never accepts a play token in the URL.
+
+Native players (AVPlayer). AVPlayer has no supported way to add headers to its requests, and its
+resource loader cannot serve HLS media segments itself (it fails with `CoreMediaErrorDomain
+-12881`; a redirect from the loader drops any `Authorization` header). So the app:
+
+1. Plays `playlistUrl` with its scheme changed to a custom one, so an
+   `AVAssetResourceLoaderDelegate` fetches the playlist and the key (`URI="key"`) itself, with
+   `Authorization: Bearer <token>`.
+2. Rewrites each segment URI in the playlist it hands to AVPlayer to the custom scheme too, and
+   answers each segment request with a redirect to the real https URL plus `?st=<segmentToken>`,
+   using the segment token current at that moment. AVPlayer then fetches the segment directly.
+3. Swaps in the `token` and `segmentToken` a heartbeat returns. Tokens last `TOKEN_TTL` (20
+   minutes); new ones come with the heartbeats from 5 minutes before expiry.
+4. Keeps `AVPlayerItem.preferredForwardBufferDuration` at 30–60 seconds. Left alone, AVPlayer
+   buffers a whole track at once and passes the Worker's segment burst on tracks over about three
+   minutes; it ignores `Retry-After`, but recovers by itself before its buffer runs out.
+
+Worker answers: 401 for a missing, bad or expired token (fetch the key or playlist again after a
+renewal; a 401 on a segment makes AVPlayer reload the playlist, which goes through the loader);
+403 for a token for another track or a token in the wrong place; 429 with `Retry-After` when
+segments are pulled faster than they play. API answers for the session: 402 when the track needs
+access the listener does not have, 404 when the track stopped being playable (stop), 409 from a
+heartbeat when the session has ended (start a new one to play again), 429 for too many
+simultaneous sessions. The session rules are the web player's: heartbeat every
+`heartbeatSeconds` only while audio is actually playing (not while paused, buffering or
+seeking-stalled), call `end` on stop or skip, and start a new session to replay a track.
 
 ## Billing — `internal/billing`
 

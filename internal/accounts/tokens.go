@@ -36,6 +36,7 @@ type tokenSet struct {
 	RefreshToken string
 	ExpiresIn    int
 	Scope        []string
+	ClientID     string // Apple: the client the tokens were issued to
 }
 
 // parseScope reads a token response's scope: a list (Twitch) or one

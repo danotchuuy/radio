@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -115,6 +116,19 @@ type Config struct {
 	// artists they support; it is never used to sign in.
 	PatreonClientID     string
 	PatreonClientSecret string
+	// Sign in with Apple: on the website (and in an app's auth sheet) through
+	// the Services ID, and natively in the apps through their bundle IDs.
+	// AppleTeamID, AppleKeyID and ApplePrivateKey sign the client secret.
+	AppleTeamID     string
+	AppleKeyID      string
+	ApplePrivateKey string   // the .p8 key's PEM (APPLE_PRIVATE_KEY, or a file path)
+	AppleServicesID string   // web client_id
+	AppleBundleIDs  []string // allowed audiences of native identity tokens
+
+	// Native apps sign in through the system's auth sheet, which is handed
+	// back to the app at AppAuthCallbackScheme://auth/callback. Empty: app
+	// sign-in is off.
+	AppAuthCallbackScheme string
 
 	// Email through Amazon SES. With no SES credentials, DevMode logs the
 	// message instead of sending it; outside DevMode sending fails.
@@ -128,6 +142,19 @@ type Config struct {
 func (c *Config) GoogleEnabled() bool  { return c.GoogleClientID != "" && c.GoogleClientSecret != "" }
 func (c *Config) DiscordEnabled() bool { return c.DiscordClientID != "" && c.DiscordClientSecret != "" }
 func (c *Config) TwitchEnabled() bool  { return c.TwitchClientID != "" && c.TwitchClientSecret != "" }
+
+// AppleEnabled: Sign in with Apple on the website. AppleNativeEnabled: also
+// from the apps' native sheet.
+func (c *Config) AppleEnabled() bool {
+	return c.AppleTeamID != "" && c.AppleKeyID != "" && c.ApplePrivateKey != "" && c.AppleServicesID != ""
+}
+func (c *Config) AppleNativeEnabled() bool {
+	return c.AppleTeamID != "" && c.AppleKeyID != "" && c.ApplePrivateKey != "" && len(c.AppleBundleIDs) > 0
+}
+
+// AppAuthEnabled: the sign-in routes accept app=1 and hand the session to an app.
+func (c *Config) AppAuthEnabled() bool { return c.AppAuthCallbackScheme != "" }
+
 func (c *Config) PatreonEnabled() bool {
 	return c.PatreonClientID != "" && c.PatreonClientSecret != ""
 }
@@ -211,6 +238,9 @@ func (c *Config) SignInMethods() []string {
 	if c.DiscordEnabled() {
 		m = append(m, "discord")
 	}
+	if c.AppleEnabled() || c.AppleNativeEnabled() {
+		m = append(m, "apple")
+	}
 	if c.TwitchEnabled() {
 		m = append(m, "twitch")
 	}
@@ -284,6 +314,12 @@ func Load() (*Config, error) {
 		TwitchClientSecret:  env("TWITCH_CLIENT_SECRET", ""),
 		PatreonClientID:     env("PATREON_CLIENT_ID", ""),
 		PatreonClientSecret: env("PATREON_CLIENT_SECRET", ""),
+		AppleTeamID:         env("APPLE_TEAM_ID", ""),
+		AppleKeyID:          env("APPLE_KEY_ID", ""),
+		AppleServicesID:     env("APPLE_SERVICES_ID", ""),
+		AppleBundleIDs:      envList("APPLE_BUNDLE_IDS"),
+
+		AppAuthCallbackScheme: strings.ToLower(env("APP_AUTH_CALLBACK_SCHEME", "")),
 
 		SESRegion:          env("SES_REGION", ""),
 		SESAccessKeyID:     env("SES_ACCESS_KEY_ID", ""),
@@ -292,6 +328,18 @@ func Load() (*Config, error) {
 		SESTopicARN:        env("SES_TOPIC_ARN", ""),
 	}
 	c.loadSeparation()
+	pk, err := pemOrFile(env("APPLE_PRIVATE_KEY", ""))
+	if err != nil {
+		return nil, fmt.Errorf("APPLE_PRIVATE_KEY: %w", err)
+	}
+	c.ApplePrivateKey = pk
+	if s := c.AppAuthCallbackScheme; s != "" && !callbackSchemeRE.MatchString(s) {
+		return nil, fmt.Errorf("APP_AUTH_CALLBACK_SCHEME must be a URL scheme such as com.example.app, got %q", s)
+	}
+	switch s := c.AppAuthCallbackScheme; s {
+	case "http", "https", "javascript", "data", "file", "blob", "about":
+		return nil, fmt.Errorf("APP_AUTH_CALLBACK_SCHEME cannot be %q: use the app's own scheme", s)
+	}
 	if c.DatabaseURL == "" {
 		return nil, fmt.Errorf("DATABASE_URL is required")
 	}
@@ -326,6 +374,33 @@ func fpcalcPath() string {
 		return ""
 	}
 	return v
+}
+
+// callbackSchemeRE is RFC 3986's scheme syntax (lower case only).
+var callbackSchemeRE = regexp.MustCompile(`^[a-z][a-z0-9+.-]{1,63}$`)
+
+// pemOrFile takes a PEM block as is, or reads it from a file path.
+func pemOrFile(v string) (string, error) {
+	v = strings.TrimSpace(v)
+	if v == "" || strings.HasPrefix(v, "-----BEGIN") {
+		return strings.ReplaceAll(v, `\n`, "\n"), nil
+	}
+	b, err := os.ReadFile(v)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+// envList splits a comma-separated setting, dropping blanks.
+func envList(k string) []string {
+	var out []string
+	for _, p := range strings.Split(os.Getenv(k), ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func env(k, def string) string {

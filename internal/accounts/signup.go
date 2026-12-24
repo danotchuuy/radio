@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -21,6 +22,12 @@ import (
 // another address emails a link to it, which finishes the sign-up only in the
 // browser holding the cookie, so a link forwarded to or opened by someone
 // else cannot attach this provider account to theirs.
+//
+// From an app the same steps run in the auth sheet (App: the sign-up came
+// from a start with app=1) or in the app itself (Native: Sign in with Apple's
+// native sheet, which hands the app a sealed ticket instead of a cookie, sent
+// back as X-Signup-Ticket). Another address is then confirmed with a code
+// typed into the app, never a link, since a link would open outside it.
 
 const (
 	signupCookieName = "radio_signup"
@@ -36,7 +43,19 @@ type signupState struct {
 	Name     string `json:"n"`
 	Next     string `json:"x"`
 	Expires  int64  `json:"t"`
+
+	App       bool   `json:"a,omitempty"`
+	Challenge string `json:"c,omitempty"` // App: the PKCE challenge the one-time code is bound to
+	Native    bool   `json:"v,omitempty"`
+	// Apple's refresh token, sealed, kept until the account exists so it can
+	// be revoked when the account is deleted.
+	Tok       []byte `json:"k,omitempty"`
+	TokClient string `json:"kc,omitempty"`
 }
+
+const signupTicketHeader = "X-Signup-Ticket"
+
+func (st signupState) fromApp() bool { return st.App || st.Native }
 
 func (m *Module) signupCookie(value string, maxAge int) *http.Cookie {
 	return &http.Cookie{
@@ -50,13 +69,32 @@ func (m *Module) signupCookie(value string, maxAge int) *http.Cookie {
 	}
 }
 
-// startSignup stores what the provider said, for the confirmation page.
-func (m *Module) startSignup(w http.ResponseWriter, provider string, p profile, next string) error {
+// newSignup records what the provider said, for the confirmation step.
+func (m *Module) newSignup(provider string, p profile, tok tokenSet) (signupState, error) {
 	name, _ := cleanText(p.Name, maxDisplayNameLen, false)
 	st := signupState{
 		ID: uuid.NewString(), Provider: provider, Subject: p.Subject, Email: p.Email, Name: name,
-		Next: next, Expires: m.now().Add(signupCookieTTL).Unix(),
+		Next: "/", Expires: m.now().Add(signupCookieTTL).Unix(),
 	}
+	if tok.RefreshToken != "" {
+		sealed, err := m.sealToken(uuid.Nil, signupTokField(st.ID), tok.RefreshToken)
+		if err != nil {
+			return st, err
+		}
+		st.Tok, st.TokClient = sealed, tok.ClientID
+	}
+	return st, nil
+}
+
+func signupTokField(id string) string { return "signup:" + id }
+
+// startSignup stores what the provider said in the sign-up cookie.
+func (m *Module) startSignup(w http.ResponseWriter, provider string, p profile, o oauthState, tok tokenSet) error {
+	st, err := m.newSignup(provider, p, tok)
+	if err != nil {
+		return err
+	}
+	st.Next, st.App, st.Challenge = o.Next, o.App, o.Challenge
 	sealed, err := m.seal("signup", st)
 	if err != nil {
 		return err
@@ -65,14 +103,64 @@ func (m *Module) startSignup(w http.ResponseWriter, provider string, p profile, 
 	return nil
 }
 
-// pendingSignup reads the caller's sign-up cookie.
+// pendingSignup reads the caller's sign-up: the ticket an app sends, or the
+// browser's cookie.
 func (m *Module) pendingSignup(r *http.Request) (signupState, bool) {
 	var st signupState
+	if t := r.Header.Get(signupTicketHeader); t != "" {
+		if !m.unseal("signup", t, &st) || st.ID == "" || !st.Native {
+			return signupState{}, false
+		}
+		return st, m.now().Unix() < st.Expires
+	}
 	c, err := r.Cookie(signupCookieName)
-	if err != nil || !m.unseal("signup", c.Value, &st) || st.ID == "" {
+	if err != nil || !m.unseal("signup", c.Value, &st) || st.ID == "" || st.Native {
 		return signupState{}, false
 	}
 	return st, m.now().Unix() < st.Expires
+}
+
+// signupIssuer finishes a sign-up the way it was started.
+func (m *Module) signupIssuer(r *http.Request, st signupState, device string) issuer {
+	if st.App {
+		return m.appCodeIssuer(st.Challenge)
+	}
+	return m.sessionIssuer(r, device)
+}
+
+// keepSignupTokens stores the provider tokens kept during the sign-up.
+func (m *Module) keepSignupTokens(ctx context.Context, st signupState, userID uuid.UUID) {
+	if len(st.Tok) == 0 {
+		return
+	}
+	refresh, err := m.openToken(uuid.Nil, signupTokField(st.ID), st.Tok)
+	if err != nil {
+		m.log.WarnContext(ctx, "accounts: sign-up tokens", "err", err)
+		return
+	}
+	m.keepTokens(ctx, st.Provider, userID, tokenSet{RefreshToken: refresh, ClientID: st.TokClient})
+}
+
+// signupDone answers a finished sign-up: a cookie for the website, the app's
+// callback URL for the auth sheet, a session token for a native app.
+func (m *Module) signupDone(w http.ResponseWriter, ctx context.Context, st signupState, token string, userID uuid.UUID) error {
+	m.keepSignupTokens(ctx, st, userID)
+	switch {
+	case st.Native:
+		return m.writeAppSession(w, ctx, token, userID)
+	case st.App:
+		http.SetCookie(w, m.signupCookie("", -1))
+		web.WriteJSON(w, http.StatusOK, map[string]string{"appRedirect": m.appCallbackURL(url.Values{"code": {token}})})
+		return nil
+	}
+	m.setSessionCookie(w, token)
+	http.SetCookie(w, m.signupCookie("", -1))
+	me, err := m.loadMe(ctx, userID, time.Time{})
+	if err != nil {
+		return err
+	}
+	web.WriteJSON(w, http.StatusOK, finishJSON{Me: me, Purpose: purposeSignUp, Next: st.Next})
+	return nil
 }
 
 var errNoSignup = &web.Error{Status: http.StatusNotFound, Code: "not_found",
@@ -85,7 +173,11 @@ func (m *Module) getSignup(w http.ResponseWriter, r *http.Request) error {
 		return errNoSignup
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	web.WriteJSON(w, http.StatusOK, map[string]string{"provider": st.Provider, "email": st.Email, "name": st.Name})
+	out := map[string]any{"provider": st.Provider, "email": st.Email, "name": st.Name}
+	if st.fromApp() {
+		out["app"] = true // the address is confirmed with a code, not a link
+	}
+	web.WriteJSON(w, http.StatusOK, out)
 	return nil
 }
 
@@ -97,7 +189,8 @@ func (m *Module) finishSignup(w http.ResponseWriter, r *http.Request) error {
 		return errNoSignup
 	}
 	var in struct {
-		Email string `json:"email"`
+		Email  string `json:"email"`
+		Device string `json:"device"` // native app
 	}
 	if err := web.DecodeJSON(w, r, &in); err != nil {
 		return err
@@ -111,22 +204,16 @@ func (m *Module) finishSignup(w http.ResponseWriter, r *http.Request) error {
 
 	if strings.EqualFold(email, st.Email) {
 		// The address the provider verified: create the account now.
-		token, userID, err := m.signInByProvider(ctx, r, st.Provider,
-			profile{Subject: st.Subject, Email: st.Email, Verified: true, Name: st.Name}, true)
+		token, userID, err := m.signInByProvider(ctx, st.Provider,
+			profile{Subject: st.Subject, Email: st.Email, Verified: true, Name: st.Name}, true,
+			m.signupIssuer(r, st, cleanDevice(in.Device)))
 		if errors.Is(err, errIdentityTaken) {
 			return conflict("That " + providerName + " account is already linked to another account here.")
 		}
 		if err != nil {
 			return err
 		}
-		m.setSessionCookie(w, token)
-		http.SetCookie(w, m.signupCookie("", -1))
-		me, err := m.loadMe(ctx, userID, time.Time{})
-		if err != nil {
-			return err
-		}
-		web.WriteJSON(w, http.StatusOK, finishJSON{Me: me, Purpose: purposeSignUp, Next: st.Next})
-		return nil
+		return m.signupDone(w, ctx, st, token, userID)
 	}
 
 	// Another address: prove it first.
@@ -148,14 +235,75 @@ func (m *Module) finishSignup(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := m.sender.Send(ctx, mail.SignUpLink(m.d.Cfg, email, providerName, m.linkURL(token), m.linkTTL())); err != nil {
+	msg := mail.SignUpLink(m.d.Cfg, email, providerName, m.linkURL(token), m.linkTTL())
+	if st.fromApp() {
+		code, err := m.attachCode(ctx, token, email)
+		if err != nil {
+			return err
+		}
+		msg = mail.SignUpCode(m.d.Cfg, email, providerName, code, emailCodeTTL)
+	}
+	if err := m.sender.Send(ctx, msg); err != nil {
 		if errors.Is(err, mail.ErrSuppressed) {
 			return invalid("We cannot send email to that address.")
 		}
 		return err
 	}
-	web.WriteJSON(w, http.StatusAccepted, map[string]string{"sentTo": email})
+	out := map[string]any{"sentTo": email}
+	if st.fromApp() {
+		out["code"] = true
+	}
+	web.WriteJSON(w, http.StatusAccepted, out)
 	return nil
+}
+
+// POST /api/auth/signup/code {email, code, device?}: an app finishes a
+// sign-up at another address with the code emailed to it.
+func (m *Module) finishSignupCode(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	st, ok := m.pendingSignup(r)
+	if !ok || !st.fromApp() {
+		return errNoSignup
+	}
+	var in struct {
+		Email  string `json:"email"`
+		Code   string `json:"code"`
+		Device string `json:"device"`
+	}
+	if err := web.DecodeJSON(w, r, &in); err != nil {
+		return err
+	}
+	email, ok := normalizeEmail(in.Email)
+	if !ok {
+		return errBadEmailCode
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	tx, err := m.d.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	q := m.q.WithTx(tx)
+	link, err := m.useCode(ctx, q, purposeSignUp, email, in.Code)
+	if err != nil {
+		return err
+	}
+	p, err := decodePayload(link.Payload)
+	if err != nil {
+		return err
+	}
+	userID, err := m.finishSignupLink(ctx, r, q, link.Email, p)
+	if err != nil {
+		return err
+	}
+	token, err := m.signupIssuer(r, st, cleanDevice(in.Device))(ctx, q, userID)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	return m.signupDone(w, ctx, st, token, userID)
 }
 
 func addressTaken(providerName string) *web.Error {

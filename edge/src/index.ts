@@ -2,7 +2,7 @@
 //
 //   GET /hls/{trackId}/index.m3u8     playback token required
 //   GET /hls/{trackId}/key            playback token required
-//   GET /hls/{trackId}/seg_NNNNN.ts   playback token required, rate limited
+//   GET /hls/{trackId}/seg_NNNNN.ts   playback token or segment token required, rate limited
 //   GET /previews/{trackId}.mp3       public 30-second clip
 //   GET /art/{uuid}.{jpg|png|webp}    public artwork
 //
@@ -12,6 +12,12 @@
 // The token arrives in `Authorization: Bearer`, is verified on every request
 // with the site's Ed25519 public key, and must name the track in the path. No
 // request is made to the site, so playback continues while the site is down.
+//
+// Native players (AVPlayer) cannot add a header to segment requests, so a
+// segment may instead carry a segment token in the query, `?st=`: signed the
+// same way, with `scp: "seg"`, for the same session and track. It opens
+// segments only, and a segment token is never accepted as a bearer token, so
+// one seen in a log cannot fetch the key: the segments stay encrypted.
 
 import { bearerToken, importPublicKey, verifyToken } from "./token";
 import { SegmentLimiter, rateConfig } from "./ratelimit";
@@ -153,7 +159,10 @@ export async function handle(request: Request, env: Env, nowMs: number = Date.no
   const unauthorized = (message: string) =>
     errorResponse(401, "unauthenticated", message, cors, { "WWW-Authenticate": 'Bearer realm="media"' });
 
-  const token = bearerToken(request);
+  const isSegment = file.startsWith("seg_");
+  let token = bearerToken(request);
+  const fromQuery = !token && isSegment && url.searchParams.has("st");
+  if (fromQuery) token = url.searchParams.get("st");
   if (!token) return unauthorized("A playback token is required.");
 
   let verifyKey: CryptoKey;
@@ -171,8 +180,13 @@ export async function handle(request: Request, env: Env, nowMs: number = Date.no
   if (result.claims.trk !== trackId) {
     return errorResponse(403, "forbidden", "This token is for another track.", cors);
   }
+  const segmentScope = result.claims.scp === "seg";
+  if (fromQuery !== segmentScope || (result.claims.scp !== undefined && !segmentScope)) {
+    // A play token in a URL, or a segment token in the header.
+    return errorResponse(403, "forbidden", fromQuery ? "Only a segment token is accepted in the URL." : "A segment token opens segments only.", cors);
+  }
 
-  if (file.startsWith("seg_") && request.method === "GET") {
+  if (isSegment && request.method === "GET") {
     const wait = limiter.take(result.claims.sid, rateConfig(env), nowMs);
     if (wait > 0) {
       return errorResponse(429, "rate_limited", "Segments are being requested faster than they can be played.", cors, {

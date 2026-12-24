@@ -22,7 +22,7 @@ export type Site = {
   currency: string
 }
 
-export type SignInMethod = 'email' | 'google' | 'discord' | 'twitch'
+export type SignInMethod = 'email' | 'google' | 'discord' | 'apple' | 'twitch'
 /** A sign-in service: everything but email links. */
 export type OAuthProvider = Exclude<SignInMethod, 'email'>
 /** An account that can be linked: the sign-in methods, and Patreon, which is linked only for patron access. */
@@ -67,8 +67,15 @@ export type Session = { id: string; device: string; createdAt: string; lastUsedA
 
 export type LinkPurpose = 'sign_in' | 'confirm' | 'email_change_old' | 'email_change_new' | 'sign_up'
 
-/** A new account from a sign-in service, waiting for its address to be confirmed. */
-export type PendingSignup = { provider: OAuthProvider; email: string; name: string }
+/**
+ * A new account from a sign-in service, waiting for its address to be confirmed. `app`: it was
+ * started by the native app (this page is in its sign-in sheet), so another address is confirmed
+ * with an emailed code, and the account is handed to the app at the end.
+ */
+export type PendingSignup = { provider: OAuthProvider; email: string; name: string; app?: boolean }
+
+/** How a sign-up started by the app ends: the page sends the sheet to the app with this URL. */
+export type AppRedirect = { appRedirect: string }
 
 /** `pending` is true on the first of the two email-change links. */
 export type LinkResult = { me: Me; purpose: LinkPurpose; next: string; pending?: boolean }
@@ -285,11 +292,13 @@ export type PlayGrant = {
   sessionId: string
   playlistUrl: string
   token: string
+  /** For segment URLs (`?st=`) in native players, which cannot send a header there. The web player ignores it. */
+  segmentToken?: string
   expiresAt: string
   heartbeatSeconds: number
 }
 
-export type HeartbeatResult = { token?: string; expiresAt?: string }
+export type HeartbeatResult = { token?: string; segmentToken?: string; expiresAt?: string }
 
 export type ConnectStatus = { connected: boolean; payoutsEnabled: boolean; detailsSubmitted: boolean }
 
