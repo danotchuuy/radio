@@ -104,39 +104,58 @@ final class PlayTokenTests: XCTestCase {
     let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
     func testEmptyHeartbeatKeepsTheToken() {
-        let tok = PlayToken(token: "a", expiresAt: t0)
+        let tok = PlayToken(token: "a", segmentToken: "sa", expiresAt: t0)
         XCTAssertFalse(tok.apply(HeartbeatResponse()))
         XCTAssertEqual(tok.current, "a")
+        XCTAssertEqual(tok.segment, "sa")
     }
 
     func testRenewalReplacesTheToken() {
-        let tok = PlayToken(token: "a", expiresAt: t0)
-        XCTAssertTrue(tok.apply(HeartbeatResponse(token: "b", expiresAt: t0.addingTimeInterval(1200))))
+        let tok = PlayToken(token: "a", segmentToken: "sa", expiresAt: t0)
+        XCTAssertTrue(tok.apply(HeartbeatResponse(token: "b", segmentToken: "sb", expiresAt: t0.addingTimeInterval(1200))))
         XCTAssertEqual(tok.current, "b")
+        XCTAssertEqual(tok.segment, "sb", "renewed together")
         XCTAssertEqual(tok.expiry, t0.addingTimeInterval(1200))
     }
 
     func testAnOlderRenewalNeverReplacesANewerOne() {
-        let tok = PlayToken(token: "a", expiresAt: t0)
-        tok.apply(HeartbeatResponse(token: "c", expiresAt: t0.addingTimeInterval(1300)))
-        XCTAssertFalse(tok.apply(HeartbeatResponse(token: "b", expiresAt: t0.addingTimeInterval(1200))))
+        let tok = PlayToken(token: "a", segmentToken: "sa", expiresAt: t0)
+        tok.apply(HeartbeatResponse(token: "c", segmentToken: "sc", expiresAt: t0.addingTimeInterval(1300)))
+        XCTAssertFalse(tok.apply(HeartbeatResponse(token: "b", segmentToken: "sb", expiresAt: t0.addingTimeInterval(1200))))
         XCTAssertEqual(tok.current, "c")
+        XCTAssertEqual(tok.segment, "sc")
+    }
+
+    func testARenewalWithoutASegmentTokenNeverLeavesTheOldOne() {
+        let tok = PlayToken(token: "a", segmentToken: "sa", expiresAt: t0)
+        XCTAssertTrue(tok.apply(HeartbeatResponse(token: "b", expiresAt: t0.addingTimeInterval(1200))))
+        XCTAssertNil(tok.segment, "an old segment token would expire before the new play token")
     }
 
     func testExpiry() {
-        let tok = PlayToken(token: "a", expiresAt: t0)
+        let tok = PlayToken(token: "a", segmentToken: "sa", expiresAt: t0)
         XCTAssertFalse(tok.isExpired(at: t0.addingTimeInterval(-1)))
         XCTAssertTrue(tok.isExpired(at: t0))
-        XCTAssertFalse(PlayToken(token: "a", expiresAt: nil).isExpired(at: .distantFuture))
+        XCTAssertFalse(PlayToken(token: "a", segmentToken: "sa", expiresAt: nil).isExpired(at: .distantFuture))
     }
 
     func testHeartbeatDecodesServerDates() throws {
-        let json = #"{"token":"x","expiresAt":"2027-01-02T03:04:05Z"}"#
+        let json = #"{"token":"x","segmentToken":"s","expiresAt":"2027-01-02T03:04:05Z"}"#
         let hb = try JSON.decoder.decode(HeartbeatResponse.self, from: Data(json.utf8))
         XCTAssertEqual(hb.token, "x")
+        XCTAssertEqual(hb.segmentToken, "s")
         XCTAssertEqual(hb.expiresAt, ISO8601DateFormatter().date(from: "2027-01-02T03:04:05Z"))
         let empty = try JSON.decoder.decode(HeartbeatResponse.self, from: Data("{}".utf8))
         XCTAssertNil(empty.token)
+        XCTAssertNil(empty.segmentToken)
+    }
+
+    func testGrantDecodesTheSegmentToken() throws {
+        let json = #"{"sessionId":"s1","playlistUrl":"https://cdn.example.com/hls/t/index.m3u8","token":"p","segmentToken":"sg","expiresAt":"2027-01-02T03:04:05.123Z","heartbeatSeconds":10}"#
+        let g = try JSON.decoder.decode(PlayGrant.self, from: Data(json.utf8))
+        XCTAssertEqual(g.token, "p")
+        XCTAssertEqual(g.segmentToken, "sg")
+        XCTAssertEqual(g.heartbeatSeconds, 10)
     }
 
     func testAPIErrorAdvice() {

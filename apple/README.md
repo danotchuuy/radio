@@ -5,8 +5,8 @@ built: can AVPlayer play the site's encrypted HLS when every playlist, key and s
 needs the playback token? It is not the app.
 
 **Verdict: go.** It works with an `AVAssetResourceLoaderDelegate` for the playlist and the key,
-and a small Worker change for segments: the play token in the segment URL's query, accepted for
-segments only. The details are under [Findings](#findings).
+and a small Worker change for segments: a separate segment token in the segment URL's query. The
+details are under [Findings](#findings).
 
 ## Build and run
 
@@ -30,10 +30,10 @@ xcodebuild -project RadioPlaybackTest.xcodeproj -scheme RadioPlaybackTest-macOS 
   the backend's native sign-in work.
 - **Segment mode:** `segmentMode` is one of `redirectQuery` (the default and the recommendation),
   `query`, `redirect` or `loader`. See [Findings](#findings).
-- **Direct mode, for the local test:** `direct` with `directPlaylist` and `directToken` skips the
-  site.
-  - `directTTL N` makes the token expire after N seconds, and `directRenewEvery M` replaces it
-    the way a heartbeat would.
+- **Direct mode, for the local test:** `direct` with `directPlaylist`, `directToken` (the play
+  token) and `directSegmentToken` (a separate value, `S` by default) skips the site.
+  - `directTTL N` makes both tokens expire after N seconds, and `directRenewEvery M` replaces
+    both the way a heartbeat would.
   - `forwardBuffer S` sets `preferredForwardBufferDuration`.
 - **Scripted runs:** `autoplay YES`, `seekAfter`/`seekTo` and `stopAfter`.
 
@@ -41,13 +41,15 @@ xcodebuild -project RadioPlaybackTest.xcodeproj -scheme RadioPlaybackTest-macOS 
 
 ```sh
 sh tools/make_test_stream.sh ~/src/radio-playback-test/stream 180   # like internal/media/transcode.go
-python3 tools/hls_test_server.py ~/src/radio-playback-test/stream --port 8765 --token X [--burst 8 --speed 2]
+python3 tools/hls_test_server.py ~/src/radio-playback-test/stream --port 8765 --token X --segment-token S [--burst 8 --speed 2]
 ```
 
-The server's rules:
+The server's rules are the Worker's:
 
-- Every request needs `Authorization: Bearer X`. Segments alone also accept `?st=X`.
-- A token may be `X.<unix expiry>`, so expiry can be tested.
+- The playlist and the key need `Authorization: Bearer X` (the play token), and ignore `st`.
+- Segments take the bearer play token, or `?st=S` (the segment token) when there is no header.
+- A segment token sent as a bearer is refused (403), and so is a play token in `st` (403).
+- A token may be `X.<unix expiry>` or `S.<unix expiry>`, so expiry can be tested.
 - `--burst`/`--speed` apply the Worker's segment token bucket (`edge/src/ratelimit.ts`).
 - Each request is logged with how it was authorised.
 
@@ -56,9 +58,11 @@ The server's rules:
 - **Playlist and key:** the playlist URL moves to a custom scheme (`rhlss://`, or `rhls://` for
   http). `HLSResourceLoader` then fetches the playlist(s) and the key with
   `Authorization: Bearer <play token>` and rewrites the playlist (`PlaylistRewriter`).
+- **Segments** carry the grant's `segmentToken` in `?st=`, never the play token.
 - **Heartbeats** go every `heartbeatSeconds`, only while `timeControlStatus == .playing`.
-  - A renewed token from a heartbeat replaces the current one (`PlayToken`). An out-of-order
-    older renewal is ignored.
+  - A renewal from a heartbeat (`token` and `segmentToken`) replaces both together
+    (`PlayToken`). An out-of-order older renewal is ignored. A renewal without a segment token
+    drops the old one rather than keep a token that would expire first.
   - A heartbeat answering 401/403/404/409 stops playback. 409 means the session already ended, so
     no `end` is sent.
 - **Stop and skip** (including the lock screen's "next") call `end`. Replaying starts a new
@@ -68,8 +72,8 @@ The server's rules:
 - **Background and lock screen:** background audio (`UIBackgroundModes: audio`,
   `AVAudioSession .playback`), `MPNowPlayingInfoCenter` with title, artist, artwork, duration and
   position, and `MPRemoteCommandCenter` play/pause/toggle/scrub/next.
-- **Tests:** `RadioPlaybackTestTests` (16 tests) covers the playlist rewriting, the segment
-  index, token renewal and the date decoding.
+- **Tests:** `RadioPlaybackTestTests` (18 tests, run on iOS and macOS) covers the playlist
+  rewriting, the segment index, renewing both tokens and decoding the grant and heartbeats.
 
 ## Findings
 
@@ -101,6 +105,12 @@ app:     CoreMediaErrorDomain -16840 HTTP 401: Unauthorized  uri=http://127.0.0.
 
 So segments need their authorisation in the URL.
 
+The runs below (B and C) were made before the separate segment token existed, with the play token
+in `st`. The `redirectQuery` run was repeated afterwards with the segment token and the Worker's
+rules in the test server, with the same result: 30-second tokens renewed together every 10 s, a
+seek from 50 s to 150 s, 0 refused requests, all 20 segments `via st segment`, the key
+`via bearer play`, and played to the end.
+
 ### B. Segments on https with a query token, the key through the loader with the bearer token: yes.
 
 **`query` mode:** the media playlist is rewritten with `seg_NNNNN.ts?st=<token>`.
@@ -128,8 +138,8 @@ answers each one with a redirect to `https://…/seg_NNNNN.ts?st=<token current 
   - It `played to the end`.
 - Loader requests for the whole run: `key=1 playlist=1 segment=20`. Each segment costs one
   trivial delegate call, with no network round trip of its own.
-- Renewed tokens reach every later segment, so the segment token can be the normal 20-minute play
-  token. No long-lived token is needed.
+- Renewed tokens reach every later segment, so the segment token can live as long as the play
+  token (20 minutes). No long-lived token is needed.
 
 ### C. Seeking, long playback, background: yes, with notes.
 
@@ -149,21 +159,26 @@ answers each one with a redirect to `https://…/seg_NNNNN.ts?st=<token current 
   - The real app should set `preferredForwardBufferDuration` (30–60 s) so it stays inside the
     limit and never relies on that back-off.
 
-## The Worker change this implies
+## The Worker change
 
-Accept the play token from the query for segments only:
+Implemented on the backend branch, slightly differently from what this test first suggested.
+A play JWT in a URL could be read from CDN logs and then used as a bearer for the key, so
+segments get their own token:
 
-- **Where:** `GET /hls/{trackId}/seg_NNNNN.ts?st=<play JWT>`, when there is no `Authorization`
-  header.
-- **Checks:** the same verification as the bearer (signature, `iss`, `exp`, `trk` equals the path
-  track). The rate limit stays keyed by `sid`.
-- **Unchanged:** the playlist and the key still accept the bearer header only. The key is the real
-  protection, since segments are useless without it.
-- The web player's rules are unchanged.
+- **The grant:** `PlayGrant` carries `segmentToken`. A heartbeat that renews returns
+  `{token?, segmentToken?, expiresAt?}`.
+- **The token:** the same claims and expiry as the play token, plus `scp: "seg"`.
+- **The Worker:**
+  - It accepts `?st=<segmentToken>` only on `seg_NNNNN.ts`, verified like the bearer (signature,
+    `iss`, `exp`, `trk` equals the path track). The rate limit stays keyed by `sid`.
+  - It refuses a segment token as a bearer (403), refuses a play token in `st` (403), and ignores
+    `st` on the playlist and the key.
+- **The key** stays bearer-only with the play token. It is the real protection, since segments
+  are useless without it.
+- The web player is unchanged.
 
-That is option (b) in its smallest form: no new token type, and no long-lived token. Per-segment
-redirects in the loader keep the token current. The cost is a short-lived token in segment URLs,
-which can appear in CDN or proxy logs; it is good for one track for at most 20 minutes.
+A segment token found in a log can fetch encrypted segments of one track for at most 20 minutes,
+and nothing else.
 
 ## Still to check on the test site
 
@@ -172,8 +187,9 @@ This needs the owner's test account (an artist playing their own track) and a se
 - [ ] A track longer than one token lifetime: `TOKEN_TTL`, 20 min by default, renewed from 5 min
       before expiry. A track over 25 min, or a test site with a shorter `TOKEN_TTL`.
 - [ ] The key fetch carries the bearer token (Worker logs, or a 401 when it is removed).
-- [ ] A renewed token arrives from a heartbeat mid-track (the app's "Token renewals" counter goes
-      up) and later segment URLs carry it.
+- [ ] A renewal arrives from a heartbeat mid-track with both `token` and `segmentToken` (the
+      app's "Token renewals" counter goes up, and the log does not say "no segment token"), and
+      later segment URLs carry the new segment token.
 - [ ] The full track plays to the end in `redirectQuery` mode, with no 401 in the Worker logs.
 - [ ] Locking the screen does not stop playback. Lock screen controls and artwork work (device or
       simulator UI).

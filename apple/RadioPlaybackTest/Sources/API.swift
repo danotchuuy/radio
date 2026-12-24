@@ -4,12 +4,15 @@ struct PlayGrant: Decodable {
     let sessionId: String
     let playlistUrl: URL
     let token: String
+    /// For segment URLs' `?st=` only; never sent as a bearer token.
+    let segmentToken: String?
     let expiresAt: Date
     let heartbeatSeconds: Int
 }
 
 struct HeartbeatResponse: Decodable, Equatable {
     var token: String?
+    var segmentToken: String?
     var expiresAt: Date?
 }
 

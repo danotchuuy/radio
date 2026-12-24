@@ -24,7 +24,7 @@ struct ContentView: View {
     @AppStorage("direct") private var direct = false
     @AppStorage("directPlaylist") private var directPlaylist = "http://127.0.0.1:8765/hls/test/index.m3u8"
     @AppStorage("directToken") private var directToken = ""
-    @AppStorage("directSegmentToken") private var directSegmentToken = ""
+    @AppStorage("directSegmentToken") private var directSegmentToken = "S"
     @State private var autoStarted = false
 
     private var settings: PlaybackSettings {
@@ -49,7 +49,7 @@ struct ContentView: View {
                     if direct {
                         TextField("Playlist URL", text: $directPlaylist).autocorrectionDisabled()
                         TextField("Play token", text: $directToken).autocorrectionDisabled()
-                        TextField("Segment token (default: play token)", text: $directSegmentToken).autocorrectionDisabled()
+                        TextField("Segment token (separate from the play token)", text: $directSegmentToken).autocorrectionDisabled()
                     }
                 }
                 Section("Player") {

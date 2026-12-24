@@ -79,6 +79,21 @@ targets:
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/RadioPlaybackTest.app/RadioPlaybackTest
         BUNDLE_LOADER: $(TEST_HOST)
 
+  RadioPlaybackTestTests-macOS:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - RadioPlaybackTestTests
+    dependencies:
+      - target: RadioPlaybackTest-macOS
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.radio.playbacktest.tests-macos
+        PRODUCT_MODULE_NAME: RadioPlaybackTestTests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/RadioPlaybackTest.app/Contents/MacOS/RadioPlaybackTest
+        BUNDLE_LOADER: $(TEST_HOST)
+
 schemes:
   RadioPlaybackTest-iOS:
     build:
@@ -92,3 +107,7 @@ schemes:
     build:
       targets:
         RadioPlaybackTest-macOS: all
+        RadioPlaybackTestTests-macOS: [test]
+    test:
+      targets:
+        - RadioPlaybackTestTests-macOS

@@ -64,27 +64,32 @@ final class PlaybackController: ObservableObject {
         state = "Starting"
         configureAudioSession()
         let playlistURL: URL
-        let segmentToken: String?
         do {
             if s.direct {
                 guard let u = URL(string: s.directPlaylist) else { throw APIError(status: 0, code: "invalid", message: "Bad playlist URL") }
                 playlistURL = u
-                // Local test only: with -directTTL N the token is "<token>.<expiry>" (the test server
-                // checks the expiry), and -directRenewEvery M replaces it like a heartbeat would.
+                // Local test only: with -directTTL N each token is "<token>.<expiry>" (the test
+                // server checks the expiry), and -directRenewEvery M replaces both like a heartbeat.
                 let d = UserDefaults.standard
                 let ttl = d.double(forKey: "directTTL"), every = d.double(forKey: "directRenewEvery")
-                let mint = { ttl > 0 ? "\(s.directToken).\(Int(Date().timeIntervalSince1970 + ttl))" : s.directToken }
-                let tok = PlayToken(token: mint(), expiresAt: ttl > 0 ? Date().addingTimeInterval(ttl) : nil)
+                let mint = { (t: String) in ttl > 0 ? "\(t).\(Int(Date().timeIntervalSince1970 + ttl))" : t }
+                let seg = s.directSegmentToken.isEmpty ? nil : s.directSegmentToken
+                if seg == nil && s.mode != .loader && s.mode != .redirect {
+                    log("warning: no segment token: segment requests will be refused")
+                }
+                let tok = PlayToken(token: mint(s.directToken), segmentToken: seg.map(mint),
+                                    expiresAt: ttl > 0 ? Date().addingTimeInterval(ttl) : nil)
                 token = tok
-                segmentToken = s.directSegmentToken.isEmpty ? nil : s.directSegmentToken
                 if every > 0 {
                     renewTask = Task { [weak self] in
                         while !Task.isCancelled {
                             try? await Task.sleep(for: .seconds(every))
                             guard !Task.isCancelled else { return }
-                            if tok.apply(HeartbeatResponse(token: mint(), expiresAt: Date().addingTimeInterval(ttl))) {
+                            let hb = HeartbeatResponse(token: mint(s.directToken), segmentToken: seg.map(mint),
+                                                       expiresAt: Date().addingTimeInterval(ttl))
+                            if tok.apply(hb) {
                                 self?.renewals += 1
-                                self?.log("simulated renewal: token now \(tok.current)")
+                                self?.log("simulated renewal: token \(tok.current), segment token \(tok.segment ?? "-")")
                             }
                         }
                     }
@@ -98,9 +103,8 @@ final class PlaybackController: ObservableObject {
                 let g = try await api.play(trackID: s.trackID)
                 grant = g
                 playlistURL = g.playlistUrl
-                token = PlayToken(token: g.token, expiresAt: g.expiresAt)
-                // No separate segment token yet: `.query` mode uses the current play token.
-                segmentToken = nil
+                token = PlayToken(token: g.token, segmentToken: g.segmentToken, expiresAt: g.expiresAt)
+                if g.segmentToken == nil { log("warning: the grant has no segmentToken: segment requests will be refused") }
                 log("play: session \(g.sessionId), token expires \(g.expiresAt.formatted(date: .omitted, time: .standard)), heartbeat \(g.heartbeatSeconds) s")
                 Task { await loadTrackInfo(api: api, id: s.trackID) }
             }
@@ -114,7 +118,7 @@ final class PlaybackController: ObservableObject {
             return
         }
 
-        let loader = HLSResourceLoader(token: token!, mode: s.mode, segmentToken: segmentToken) { [weak self] msg in
+        let loader = HLSResourceLoader(token: token!, mode: s.mode) { [weak self] msg in
             Task { @MainActor in self?.log(msg) }
         }
         self.loader = loader
@@ -192,7 +196,7 @@ final class PlaybackController: ObservableObject {
                     let hb = try await api.heartbeat(sessionID: g.sessionId, positionMs: Int(pos * 1000), segment: seg)
                     if self.token?.apply(hb) == true {
                         self.renewals += 1
-                        self.log("heartbeat: token renewed, now expires \(hb.expiresAt?.formatted(date: .omitted, time: .standard) ?? "?")")
+                        self.log("heartbeat: tokens renewed\(hb.segmentToken == nil ? " (no segment token in the response)" : ""), now expire \(hb.expiresAt?.formatted(date: .omitted, time: .standard) ?? "?")")
                     }
                 } catch let e as APIError {
                     self.log("heartbeat failed: \(e.localizedDescription)")

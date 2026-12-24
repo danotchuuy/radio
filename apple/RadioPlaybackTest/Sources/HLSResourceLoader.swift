@@ -10,9 +10,6 @@ final class HLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @uncheck
     let queue = DispatchQueue(label: "hls.loader")
     let token: PlayToken
     let mode: SegmentMode
-    /// A separate token for segment URLs in `.query` mode. When nil, the play token current at
-    /// the time the playlist is (re)loaded is used.
-    let segmentToken: String?
     private let session: URLSession
     private let log: @Sendable (String) -> Void
 
@@ -22,10 +19,9 @@ final class HLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @uncheck
     private(set) var segmentDurations: [Double] = []
     private var tasks: [ObjectIdentifier: URLSessionDataTask] = [:]
 
-    init(token: PlayToken, mode: SegmentMode, segmentToken: String?, log: @escaping @Sendable (String) -> Void) {
+    init(token: PlayToken, mode: SegmentMode, log: @escaping @Sendable (String) -> Void) {
         self.token = token
         self.mode = mode
-        self.segmentToken = segmentToken
         self.log = log
         let cfg = URLSessionConfiguration.ephemeral
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
@@ -53,8 +49,10 @@ final class HLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @uncheck
 
         if kind == .segment && (mode == .redirect || mode == .redirectQuery) {
             // Hand AVFoundation the real URL. In `.redirect` the header on the redirect request is
-            // a test (AVFoundation drops it); `.redirectQuery` puts the current token in the URL.
-            let target = mode == .redirectQuery ? PlaylistRewriter.withToken(net, token.current) : net
+            // a test (AVFoundation drops it); `.redirectQuery` puts the current segment token in
+            // the URL, never the play token.
+            var target = net
+            if mode == .redirectQuery, let st = token.segment { target = PlaylistRewriter.withToken(net, st) }
             var redirect = URLRequest(url: target)
             redirect.setValue("Bearer \(token.current)", forHTTPHeaderField: "Authorization")
             req.redirect = redirect
@@ -121,7 +119,9 @@ final class HLSResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @uncheck
         switch kind {
         case .playlist:
             let text = String(decoding: data, as: UTF8.self)
-            let out = PlaylistRewriter.rewrite(text, base: url, mode: mode, segmentToken: segmentToken ?? token.current)
+            // The segment token current at (re)load time: AVPlayer reloads the playlist after a
+            // segment 401, which picks up a renewed one.
+            let out = PlaylistRewriter.rewrite(text, base: url, mode: mode, segmentToken: token.segment)
             if !out.isMaster { segmentDurations = out.segmentDurations }
             log("loader: playlist rewritten (\(out.isMaster ? "master" : "\(out.segmentDurations.count) segments"), mode \(mode.rawValue))")
             req.contentInformationRequest?.contentType = "public.m3u-playlist"

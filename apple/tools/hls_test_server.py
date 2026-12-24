@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """A local stand-in for the edge Worker, for the resource-loader test.
 
-Serves one directory made by make_test_stream.sh at /hls/test/. Every request needs
-`Authorization: Bearer <TOKEN>`, except segments, which also accept `?st=<segment token>`.
-A token (bearer or query) is `<TOKEN>` or `<TOKEN>.<unix expiry>`, so expiry can be tested.
+Serves one directory made by make_test_stream.sh at /hls/test/, with the Worker's rules:
+
+- The playlist and the key need `Authorization: Bearer <TOKEN>` (the play token); `st` is ignored.
+- Segments accept the bearer play token, or `?st=<SEGMENT TOKEN>` when there is no header.
+- A segment token sent as a bearer is refused (403), and so is a play token in `st` (403).
+
+A token is `<TOKEN>` or `<TOKEN>.<unix expiry>`, so expiry can be tested.
 Each request is logged with whether and how it was authorised.
 
-  python3 hls_test_server.py DIR [--port 8765] [--token X]
+  python3 hls_test_server.py DIR [--port 8765] [--token X] [--segment-token S]
 """
 import argparse
 import http.server
@@ -20,7 +24,8 @@ from urllib.parse import parse_qs, urlparse
 ap = argparse.ArgumentParser()
 ap.add_argument("dir")
 ap.add_argument("--port", type=int, default=8765)
-ap.add_argument("--token", default="X")
+ap.add_argument("--token", default="X", help="the play token")
+ap.add_argument("--segment-token", default="S", help="the segment token")
 ap.add_argument("--burst", type=float, default=0, help="segment bucket size like the Worker's RATE_BURST (0: no limit)")
 ap.add_argument("--speed", type=float, default=2, help="refill, in times real time, like RATE_SPEED")
 ap.add_argument("--segment-seconds", type=float, default=6)
@@ -53,13 +58,18 @@ def take_segment():
 TYPES = {"m3u8": "application/vnd.apple.mpegurl", "ts": "video/mp2t", "key": "application/octet-stream"}
 
 
-def query_token_ok(st):
-    if st == args.token:
-        return True, "query"
-    tok, _, exp = st.rpartition(".")
-    if tok == args.token and exp.isdigit():
-        return (time.time() < int(exp)), ("query (expires in %ds)" % (int(exp) - time.time()))
-    return False, "bad query token"
+def check(tok, want):
+    """(ok, kind) where kind is "play", "segment" or None (unknown)."""
+    base, _, exp = tok.rpartition(".")
+    if not (base and exp.isdigit()):
+        base, exp = tok, None
+    kind = {args.token: "play", args.segment_token: "segment"}.get(base)
+    if kind is None:
+        return False, None, "bad token"
+    if exp is not None and time.time() >= int(exp):
+        return False, kind, "%s token expired %ds ago" % (kind, time.time() - int(exp))
+    left = "" if exp is None else " (expires in %ds)" % (int(exp) - time.time())
+    return kind == want, kind, kind + left
 
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -70,7 +80,8 @@ class H(http.server.BaseHTTPRequestHandler):
         sys.stdout.flush()
 
     def deny(self, code, why, extra=None):
-        body = ('{"error":{"code":"unauthenticated","message":"%s"}}' % why).encode()
+        name = {401: "unauthenticated", 403: "forbidden", 404: "not_found", 429: "rate_limited"}.get(code, "error")
+        body = ('{"error":{"code":"%s","message":"%s"}}' % (name, why)).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -89,14 +100,19 @@ class H(http.server.BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization", "")
         how = None
         if auth.startswith("Bearer "):
-            ok, how = query_token_ok(auth[7:])
+            ok, kind, how = check(auth[7:], "play")
             if not ok:
+                if kind == "segment":
+                    return self.deny(403, "a segment token is not a bearer token")
                 return self.deny(401, "bearer: " + how)
-            how = "bearer " + how.replace("query", "").strip()
+            how = "bearer " + how
         elif name.startswith("seg_") and "st" in parse_qs(u.query):
-            ok, how = query_token_ok(parse_qs(u.query)["st"][0])
+            ok, kind, how = check(parse_qs(u.query)["st"][0], "segment")
             if not ok:
-                return self.deny(401, how)
+                if kind == "play":
+                    return self.deny(403, "a play token is not accepted in st")
+                return self.deny(401, "st: " + how)
+            how = "st " + how
         else:
             return self.deny(401, "no token (Authorization=%r)" % auth)
         if name.startswith("seg_"):
