@@ -394,8 +394,12 @@ button.lyrics-section-label:focus-visible { outline: 2px solid var(--color-accen
 .lyrics-sync-text:hover { background: var(--color-background-muted); }
 .lyrics-sync-text:focus-visible { outline: 2px solid var(--color-accent); }
 .lyrics-sync li.is-unsure { box-shadow: inset 3px 0 0 var(--color-warning, #c98a00); }
-.lyrics-editor { display: flex; flex-direction: column; gap: 16px; max-height: calc(100dvh - 260px); min-height: 0; }
-.lyrics-editor-step { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
+.lyrics-editor { display: flex; flex-direction: column; gap: 12px; max-height: calc(100dvh - 260px); min-height: 0; }
+/* Only this part scrolls; the tabs above and the footer below never move. */
+.lyrics-editor-step { flex: 1 1 auto; min-height: 120px; display: flex; flex-direction: column; gap: 16px; overflow-y: auto; overscroll-behavior: contain; }
+.lyrics-notices { display: grid; gap: 8px; }
+/* Status and Save, anchored at the bottom of the dialog. */
+.lyrics-editor-footer { flex: none; display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--color-border); }
 .lyrics-sync-step { display: flex; flex-direction: column; gap: 16px; }
 .lyrics-sync-step > .lyrics-sync { max-height: none; }
 /* The tap controls stay at the top while the lines scroll under them. */
