@@ -78,7 +78,7 @@ func (q *Queries) CloseAbandonedSessions(ctx context.Context, cutoff time.Time) 
 
 const countAutosyncsSince = `-- name: CountAutosyncsSince :one
 SELECT count(*) FROM lyrics_autosyncs
-WHERE artist_id = $1 AND requested_at > $2::timestamptz
+WHERE artist_id = $1 AND source = 'artist' AND requested_at > $2::timestamptz
 `
 
 type CountAutosyncsSinceParams struct {
@@ -86,6 +86,8 @@ type CountAutosyncsSinceParams struct {
 	Since    time.Time
 }
 
+// Only the artist's own requests count towards their daily limit, not those
+// the site makes for lyrics found in an upload's tags.
 func (q *Queries) CountAutosyncsSince(ctx context.Context, arg CountAutosyncsSinceParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countAutosyncsSince, arg.ArtistID, arg.Since)
 	var count int64
@@ -198,6 +200,34 @@ func (q *Queries) CountTracksCreatedSince(ctx context.Context, arg CountTracksCr
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const deleteTagLyrics = `-- name: DeleteTagLyrics :exec
+DELETE FROM track_tag_lyrics WHERE track_id = $1
+`
+
+func (q *Queries) DeleteTagLyrics(ctx context.Context, trackID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteTagLyrics, trackID)
+	return err
+}
+
+const dismissTagLyrics = `-- name: DismissTagLyrics :execrows
+UPDATE track_tag_lyrics SET dismissed_at = $1::timestamptz
+WHERE track_id = $2 AND artist_id = $3 AND dismissed_at IS NULL
+`
+
+type DismissTagLyricsParams struct {
+	Now      time.Time
+	TrackID  uuid.UUID
+	ArtistID uuid.UUID
+}
+
+func (q *Queries) DismissTagLyrics(ctx context.Context, arg DismissTagLyricsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, dismissTagLyrics, arg.Now, arg.TrackID, arg.ArtistID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const endPlaySession = `-- name: EndPlaySession :exec
@@ -348,7 +378,7 @@ func (q *Queries) GetArtistLimits(ctx context.Context, artistID uuid.UUID) (Arti
 }
 
 const getAutosync = `-- name: GetAutosync :one
-SELECT id, track_id, artist_id, status, lines, result, error, requested_at, started_at, finished_at, separation, separation_error FROM lyrics_autosyncs WHERE id = $1
+SELECT id, track_id, artist_id, status, lines, result, error, requested_at, started_at, finished_at, separation, separation_error, source FROM lyrics_autosyncs WHERE id = $1
 `
 
 func (q *Queries) GetAutosync(ctx context.Context, id uuid.UUID) (LyricsAutosync, error) {
@@ -367,6 +397,37 @@ func (q *Queries) GetAutosync(ctx context.Context, id uuid.UUID) (LyricsAutosync
 		&i.FinishedAt,
 		&i.Separation,
 		&i.SeparationError,
+		&i.Source,
+	)
+	return i, err
+}
+
+const getPendingTagLyrics = `-- name: GetPendingTagLyrics :one
+SELECT g.track_id, g.artist_id, g.lines, g.found_at, t.duration_ms
+FROM track_tag_lyrics g
+JOIN tracks t ON t.id = g.track_id
+WHERE g.track_id = $1 AND g.dismissed_at IS NULL AND t.lyrics IS NULL AND t.deleted_at IS NULL
+`
+
+type GetPendingTagLyricsRow struct {
+	TrackID    uuid.UUID
+	ArtistID   uuid.UUID
+	Lines      []byte
+	FoundAt    time.Time
+	DurationMs int32
+}
+
+// Tag lyrics still waiting for the artist: not dismissed, and the track has
+// no lyrics of its own.
+func (q *Queries) GetPendingTagLyrics(ctx context.Context, trackID uuid.UUID) (GetPendingTagLyricsRow, error) {
+	row := q.db.QueryRow(ctx, getPendingTagLyrics, trackID)
+	var i GetPendingTagLyricsRow
+	err := row.Scan(
+		&i.TrackID,
+		&i.ArtistID,
+		&i.Lines,
+		&i.FoundAt,
+		&i.DurationMs,
 	)
 	return i, err
 }
@@ -566,9 +627,79 @@ func (q *Queries) GetTrackView(ctx context.Context, id uuid.UUID) (GetTrackViewR
 	return i, err
 }
 
+const getTrackViews = `-- name: GetTrackViews :many
+SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
+       a.id AS artist_id, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
+       r.artwork_key AS release_artwork_key, r.artwork_color AS release_artwork_color,
+       t.artwork_key AS track_artwork_key, t.artwork_color AS track_artwork_color,
+       (t.lyrics IS NOT NULL)::boolean AS has_lyrics
+FROM tracks t
+JOIN artists a ON a.id = t.artist_id
+LEFT JOIN releases r ON r.id = t.release_id
+WHERE t.id = ANY($1::uuid[])
+`
+
+type GetTrackViewsRow struct {
+	ID                  uuid.UUID
+	ReleaseID           *uuid.UUID
+	Title               string
+	Position            int32
+	DurationMs          int32
+	Credits             []byte
+	Status              string
+	PreviewKey          *string
+	ArtistID            uuid.UUID
+	ArtistSlug          string
+	ArtistName          string
+	ArtistImageKey      *string
+	ReleaseArtworkKey   *string
+	ReleaseArtworkColor *string
+	TrackArtworkKey     *string
+	TrackArtworkColor   *string
+	HasLyrics           bool
+}
+
+func (q *Queries) GetTrackViews(ctx context.Context, ids []uuid.UUID) ([]GetTrackViewsRow, error) {
+	rows, err := q.db.Query(ctx, getTrackViews, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetTrackViewsRow
+	for rows.Next() {
+		var i GetTrackViewsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ReleaseID,
+			&i.Title,
+			&i.Position,
+			&i.DurationMs,
+			&i.Credits,
+			&i.Status,
+			&i.PreviewKey,
+			&i.ArtistID,
+			&i.ArtistSlug,
+			&i.ArtistName,
+			&i.ArtistImageKey,
+			&i.ReleaseArtworkKey,
+			&i.ReleaseArtworkColor,
+			&i.TrackArtworkKey,
+			&i.TrackArtworkColor,
+			&i.HasLyrics,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const insertAutosync = `-- name: InsertAutosync :exec
-INSERT INTO lyrics_autosyncs (id, track_id, artist_id, status, lines, requested_at)
-VALUES ($1, $2, $3, 'queued', $4, $5)
+INSERT INTO lyrics_autosyncs (id, track_id, artist_id, status, lines, requested_at, source)
+VALUES ($1, $2, $3, 'queued', $4, $5, $6)
 `
 
 type InsertAutosyncParams struct {
@@ -577,6 +708,7 @@ type InsertAutosyncParams struct {
 	ArtistID    uuid.UUID
 	Lines       []byte
 	RequestedAt time.Time
+	Source      string
 }
 
 func (q *Queries) InsertAutosync(ctx context.Context, arg InsertAutosyncParams) error {
@@ -586,6 +718,7 @@ func (q *Queries) InsertAutosync(ctx context.Context, arg InsertAutosyncParams) 
 		arg.ArtistID,
 		arg.Lines,
 		arg.RequestedAt,
+		arg.Source,
 	)
 	return err
 }
@@ -647,7 +780,7 @@ func (q *Queries) InsertUploadMatch(ctx context.Context, arg InsertUploadMatchPa
 }
 
 const latestAutosync = `-- name: LatestAutosync :one
-SELECT id, track_id, artist_id, status, lines, result, error, requested_at, started_at, finished_at, separation, separation_error FROM lyrics_autosyncs
+SELECT id, track_id, artist_id, status, lines, result, error, requested_at, started_at, finished_at, separation, separation_error, source FROM lyrics_autosyncs
 WHERE track_id = $1 AND status <> 'superseded'
 ORDER BY requested_at DESC LIMIT 1
 `
@@ -668,8 +801,50 @@ func (q *Queries) LatestAutosync(ctx context.Context, trackID uuid.UUID) (Lyrics
 		&i.FinishedAt,
 		&i.Separation,
 		&i.SeparationError,
+		&i.Source,
 	)
 	return i, err
+}
+
+const latestAutosyncs = `-- name: LatestAutosyncs :many
+SELECT DISTINCT ON (track_id) id, track_id, artist_id, status, lines, result, error, requested_at, started_at, finished_at, separation, separation_error, source FROM lyrics_autosyncs
+WHERE track_id = ANY($1::uuid[]) AND status <> 'superseded'
+ORDER BY track_id, requested_at DESC
+`
+
+// The newest request of each of these tracks.
+func (q *Queries) LatestAutosyncs(ctx context.Context, trackIds []uuid.UUID) ([]LyricsAutosync, error) {
+	rows, err := q.db.Query(ctx, latestAutosyncs, trackIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LyricsAutosync
+	for rows.Next() {
+		var i LyricsAutosync
+		if err := rows.Scan(
+			&i.ID,
+			&i.TrackID,
+			&i.ArtistID,
+			&i.Status,
+			&i.Lines,
+			&i.Result,
+			&i.Error,
+			&i.RequestedAt,
+			&i.StartedAt,
+			&i.FinishedAt,
+			&i.Separation,
+			&i.SeparationError,
+			&i.Source,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listArtistsWithoutImageColor = `-- name: ListArtistsWithoutImageColor :many
@@ -700,6 +875,42 @@ func (q *Queries) ListArtistsWithoutImageColor(ctx context.Context, arg ListArti
 	for rows.Next() {
 		var i ListArtistsWithoutImageColorRow
 		if err := rows.Scan(&i.ID, &i.ImageKey); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLyricsToConfirm = `-- name: ListLyricsToConfirm :many
+SELECT g.track_id, g.lines, g.found_at
+FROM track_tag_lyrics g
+JOIN tracks t ON t.id = g.track_id
+WHERE g.artist_id = $1 AND g.dismissed_at IS NULL AND t.lyrics IS NULL
+  AND t.deleted_at IS NULL AND t.status <> 'taken_down'
+ORDER BY g.found_at DESC, g.track_id
+LIMIT 200
+`
+
+type ListLyricsToConfirmRow struct {
+	TrackID uuid.UUID
+	Lines   []byte
+	FoundAt time.Time
+}
+
+func (q *Queries) ListLyricsToConfirm(ctx context.Context, artistID uuid.UUID) ([]ListLyricsToConfirmRow, error) {
+	rows, err := q.db.Query(ctx, listLyricsToConfirm, artistID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLyricsToConfirmRow
+	for rows.Next() {
+		var i ListLyricsToConfirmRow
+		if err := rows.Scan(&i.TrackID, &i.Lines, &i.FoundAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1609,4 +1820,30 @@ func (q *Queries) UpsertFingerprint(ctx context.Context, arg UpsertFingerprintPa
 		arg.Keys,
 	)
 	return err
+}
+
+const upsertTagLyrics = `-- name: UpsertTagLyrics :execrows
+
+INSERT INTO track_tag_lyrics (track_id, artist_id, lines, found_at)
+SELECT t.id, t.artist_id, $1::jsonb, $2::timestamptz
+FROM tracks t WHERE t.id = $3 AND t.lyrics IS NULL
+ON CONFLICT (track_id) DO UPDATE
+SET lines = EXCLUDED.lines, artist_id = EXCLUDED.artist_id, found_at = EXCLUDED.found_at, dismissed_at = NULL
+`
+
+type UpsertTagLyricsParams struct {
+	Lines   []byte
+	Now     time.Time
+	TrackID uuid.UUID
+}
+
+// Lyrics from upload tags --------------------------------------------------------
+// Stored only while the track has no lyrics of its own. A new upload replaces
+// what an earlier one found, and offers it again even if that was dismissed.
+func (q *Queries) UpsertTagLyrics(ctx context.Context, arg UpsertTagLyricsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, upsertTagLyrics, arg.Lines, arg.Now, arg.TrackID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

@@ -20,7 +20,7 @@ import type { Plugin } from 'vite'
 import type * as T from '../src/api/types.ts'
 import { formatBytes } from '../src/lib/limits.ts'
 import { cleanISRC, cleanUPC } from '../src/lib/identifiers.ts'
-import { isSung, isSynced } from '../src/lib/lyrics.ts'
+import { isSung, isSynced, parseTagLyrics } from '../src/lib/lyrics.ts'
 import { PLATFORM_NAMES, platformOf } from '../src/lib/platforms.ts'
 import { foldText, searchable } from '../src/lib/search.ts'
 import * as db from './data.ts'
@@ -39,7 +39,8 @@ type Play = { id: string; userId: string; trackId: string; tokens: Map<string, n
 const sessions = new Map<string, Sess>()
 const outbox: MailLink[] = []
 const plays = new Map<string, Play>()
-const uploads = new Map<string, { kind: 'track' | 'artwork' | 'image'; id: string; size: number; received: number }>()
+// head: the start of an uploaded track, where its tags are, for the lyrics in them.
+const uploads = new Map<string, { kind: 'track' | 'artwork' | 'image'; id: string; size: number; received: number; head?: Buffer }>()
 const emailChanges = new Map<string, { userId: string; newEmail: string; old: boolean; new: boolean }>()
 // Counters the browser tests read from /api/_mock/state.
 const stats = { heartbeats: [] as { sessionId: string; positionMs: number; segment: number; at: number }[], ended: [] as string[], mediaOk: 0, mediaDenied: 0, tokensIssued: 0, csrfRejected: 0, uploadsBytes: 0, trackLinks: 0, grants: 0, lastUpload: null as null | { kind: string; contentType: string; size: number; head: string } }
@@ -841,14 +842,20 @@ on('POST', '/api/artist/tracks/{id}/upload/complete', (c, id) => {
   // "Conversion": live after a few seconds, or failed when the title says so (as an over-long
   // track would be: the mock cannot measure the audio). A title with "copy" or "duplicate" is held
   // by the duplicate check, as sounding like another artist's first live track.
-  setTimeout(() => {
+  const head = uploads.get(`track:${id}`)!.head
+  setTimeout(async () => {
     if (/fail|too long/i.test(t.title)) return void (t.status = 'failed')
+    // As the server does: lyrics in the file's tags wait for the artist, unpublished.
+    const found = head ? await lyricsInTags(head) : []
+    if (found.length && !db.lyrics.has(t.id)) tagLyrics.set(t.id, { lines: found, foundAt: new Date().toISOString(), dismissed: false })
+    else tagLyrics.delete(t.id)
     db.trackBytes.set(id, { original: size, streams: Math.round(size * 0.18) })
     const like = /copy|duplicate/i.test(t.title) ? db.tracks.find((x) => x.artist.id !== artistId && x.status === 'live') : undefined
     t.status = like ? 'held' : 'live'
     t.durationMs = STREAM_MS
     t.previewUrl = `/mock-media/previews/${t.id}.wav`
     if (like) db.uploadMatches.push({ id: randomUUID(), trackId: t.id, matchedTrackId: like.id, score: 0.88, reason: 'other_artist', createdAt: new Date().toISOString(), resolvedAt: null, resolution: null, note: '' })
+    else syncTagLyrics(t.id)
   }, 6000)
   return t
 })
@@ -891,13 +898,14 @@ on('PUT', '/api/artist/tracks/{id}/lyrics', (c, id) => {
   })
   db.lyrics.set(t.id, lines)
   t.hasLyrics = true
+  tagLyrics.delete(t.id) // saving confirms the lyrics found in the file
   return lyricsOf(t.id)
 })
 // Automatic sync: "listens" for 1.5 s, then spreads the lines over the track, unsure of the last.
-const autosyncs = new Map<string, { at: number; lines: string[] }>()
+const autosyncs = new Map<string, { at: number; lines: string[]; source: T.Autosync['source'] }>()
 const autosyncOf = (trackId: string): T.Autosync => {
   const a = autosyncs.get(trackId) ?? fail(404, 'not_found', 'No automatic sync yet.')
-  const base = { lines: a.lines, requestedAt: new Date(a.at).toISOString() }
+  const base = { lines: a.lines, source: a.source, requestedAt: new Date(a.at).toISOString() }
   if (Date.now() - a.at < 1500) return { ...base, status: 'running' }
   const t = db.tracks.find((x) => x.id === trackId)!
   const words = a.lines.map((l, i) => (isSung({ text: l }) ? i : -1)).filter((i) => i >= 0)
@@ -910,10 +918,57 @@ on('POST', '/api/artist/tracks/{id}/lyrics/autosync', (c, id) => {
   if (t.status !== 'live') fail(409, 'conflict', 'Syncing opens once the track is live.')
   const lines = ((c.body.lines ?? []) as string[]).map((l) => String(l).trim())
   if (!lines.some((l) => isSung({ text: l }))) fail(422, 'invalid', 'Write the words first.')
-  autosyncs.set(t.id, { at: Date.now(), lines })
+  autosyncs.set(t.id, { at: Date.now(), lines, source: 'artist' })
   return send(202, autosyncOf(t.id))
 })
 on('GET', '/api/artist/tracks/{id}/lyrics/autosync', (c, id) => autosyncOf(ownTrack(needArtist(c.req).artistId, id).id))
+
+// Lyrics found in uploads' tags, as internal/media/taglyrics.go keeps them.
+const tagLyrics = new Map<string, { lines: T.LyricLine[]; foundAt: string; dismissed: boolean }>()
+async function lyricsInTags(head: Buffer): Promise<T.LyricLine[]> {
+  try {
+    const { parseBuffer } = await import('music-metadata')
+    const meta = await parseBuffer(head, undefined, { duration: false, skipCovers: true })
+    const text = (meta.common.lyrics ?? []).map((l) => l.text ?? '').find((l) => l.trim()) ?? ''
+    const lines = text ? parseTagLyrics(text) : []
+    return lines.some(isSung) && lines.length <= 500 ? lines : []
+  } catch {
+    return []
+  }
+}
+/** A live track's tag lyrics get an automatic sync, unless they came with times. */
+function syncTagLyrics(trackId: string) {
+  const g = tagLyrics.get(trackId)
+  if (!db.site.lyricsAutoSync || !g || g.dismissed || db.lyrics.has(trackId) || isSynced(g.lines)) return
+  autosyncs.set(trackId, { at: Date.now(), lines: g.lines.map((l) => l.text), source: 'tags' })
+}
+const pendingTagLyrics = (trackId: string) => {
+  const g = tagLyrics.get(trackId)
+  const t = db.tracks.find((x) => x.id === trackId)
+  return g && !g.dismissed && t && !db.lyrics.has(trackId) && t.status !== 'taken_down' ? g : undefined
+}
+on('GET', '/api/artist/lyrics/to-confirm', (c) => {
+  const { artistId } = needArtist(c.req)
+  const items: T.LyricsToConfirm[] = db.tracks
+    .filter((t) => t.artist.id === artistId && pendingTagLyrics(t.id))
+    .map((t) => {
+      const g = pendingTagLyrics(t.id)!
+      return { track: t, lines: g.lines, synced: isSynced(g.lines), foundAt: g.foundAt, autosync: autosyncs.has(t.id) ? autosyncOf(t.id) : null }
+    })
+    .sort((a, b) => b.foundAt.localeCompare(a.foundAt))
+  return { items }
+})
+on('GET', '/api/artist/tracks/{id}/lyrics/from-tags', (c, id) => {
+  const t = ownTrack(needArtist(c.req).artistId, id)
+  const g = pendingTagLyrics(t.id) ?? fail(404, 'not_found', 'No lyrics were found in this track’s file.')
+  return { lines: g.lines, synced: isSynced(g.lines) }
+})
+on('DELETE', '/api/artist/tracks/{id}/lyrics/from-tags', (c, id) => {
+  const t = ownTrack(needArtist(c.req).artistId, id)
+  const g = pendingTagLyrics(t.id) ?? fail(404, 'not_found', 'No lyrics were found in this track’s file.')
+  g.dismissed = true
+  return send(204)
+})
 on('DELETE', '/api/artist/tracks/{id}/lyrics', (c, id) => {
   const t = ownTrack(needArtist(c.req).artistId, id)
   db.lyrics.delete(t.id)
@@ -1401,6 +1456,7 @@ on('POST', '/api/admin/duplicates/{id}/resolve', (c, id) => {
   const resolution = action === 'release' ? 'released' : 'rejected'
   if (action === 'release') {
     t.status = 'live'
+    syncTagLyrics(t.id)
   } else {
     // Taken down, its streams purged (the original is kept), and a strike for its artist.
     t.status = 'taken_down'
@@ -1505,6 +1561,7 @@ async function mockPages(c: Ctx, path: string): Promise<boolean> {
       return true
     }
     u.received = body.length
+    if (u.kind === 'track') u.head = body.subarray(0, 4 << 20)
     stats.uploadsBytes += body.length
     stats.lastUpload = { kind: u.kind, contentType: String(req.headers['content-type'] ?? ''), size: body.length, head: body.subarray(0, 32).toString('base64') }
     res.statusCode = 200

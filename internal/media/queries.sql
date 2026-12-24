@@ -39,6 +39,17 @@ JOIN artists a ON a.id = t.artist_id
 LEFT JOIN releases r ON r.id = t.release_id
 WHERE t.id = $1;
 
+-- name: GetTrackViews :many
+SELECT t.id, t.release_id, t.title, t.position, t.duration_ms, t.credits, t.status, t.preview_key,
+       a.id AS artist_id, a.slug AS artist_slug, a.name AS artist_name, a.image_key AS artist_image_key,
+       r.artwork_key AS release_artwork_key, r.artwork_color AS release_artwork_color,
+       t.artwork_key AS track_artwork_key, t.artwork_color AS track_artwork_color,
+       (t.lyrics IS NOT NULL)::boolean AS has_lyrics
+FROM tracks t
+JOIN artists a ON a.id = t.artist_id
+LEFT JOIN releases r ON r.id = t.release_id
+WHERE t.id = ANY(sqlc.arg(ids)::uuid[]);
+
 -- name: LockReleaseForArtist :one
 SELECT id, artwork_key FROM releases WHERE id = $1 AND artist_id = $2 AND deleted_at IS NULL FOR UPDATE;
 
@@ -195,17 +206,60 @@ FOR UPDATE;
 SELECT id, artist_id, status, duration_ms, original_key, deleted_at
 FROM tracks WHERE id = $1;
 
+-- Only the artist's own requests count towards their daily limit, not those
+-- the site makes for lyrics found in an upload's tags.
 -- name: CountAutosyncsSince :one
 SELECT count(*) FROM lyrics_autosyncs
-WHERE artist_id = $1 AND requested_at > sqlc.arg(since)::timestamptz;
+WHERE artist_id = $1 AND source = 'artist' AND requested_at > sqlc.arg(since)::timestamptz;
 
 -- name: SupersedeAutosyncs :exec
 UPDATE lyrics_autosyncs SET status = 'superseded', finished_at = sqlc.arg(now)::timestamptz
 WHERE track_id = $1 AND status IN ('queued', 'running');
 
 -- name: InsertAutosync :exec
-INSERT INTO lyrics_autosyncs (id, track_id, artist_id, status, lines, requested_at)
-VALUES ($1, $2, $3, 'queued', $4, $5);
+INSERT INTO lyrics_autosyncs (id, track_id, artist_id, status, lines, requested_at, source)
+VALUES ($1, $2, $3, 'queued', $4, $5, sqlc.arg(source));
+
+-- The newest request of each of these tracks.
+-- name: LatestAutosyncs :many
+SELECT DISTINCT ON (track_id) * FROM lyrics_autosyncs
+WHERE track_id = ANY(sqlc.arg(track_ids)::uuid[]) AND status <> 'superseded'
+ORDER BY track_id, requested_at DESC;
+
+-- Lyrics from upload tags --------------------------------------------------------
+
+-- Stored only while the track has no lyrics of its own. A new upload replaces
+-- what an earlier one found, and offers it again even if that was dismissed.
+-- name: UpsertTagLyrics :execrows
+INSERT INTO track_tag_lyrics (track_id, artist_id, lines, found_at)
+SELECT t.id, t.artist_id, sqlc.arg(lines)::jsonb, sqlc.arg(now)::timestamptz
+FROM tracks t WHERE t.id = sqlc.arg(track_id) AND t.lyrics IS NULL
+ON CONFLICT (track_id) DO UPDATE
+SET lines = EXCLUDED.lines, artist_id = EXCLUDED.artist_id, found_at = EXCLUDED.found_at, dismissed_at = NULL;
+
+-- name: DeleteTagLyrics :exec
+DELETE FROM track_tag_lyrics WHERE track_id = $1;
+
+-- Tag lyrics still waiting for the artist: not dismissed, and the track has
+-- no lyrics of its own.
+-- name: GetPendingTagLyrics :one
+SELECT g.track_id, g.artist_id, g.lines, g.found_at, t.duration_ms
+FROM track_tag_lyrics g
+JOIN tracks t ON t.id = g.track_id
+WHERE g.track_id = $1 AND g.dismissed_at IS NULL AND t.lyrics IS NULL AND t.deleted_at IS NULL;
+
+-- name: DismissTagLyrics :execrows
+UPDATE track_tag_lyrics SET dismissed_at = sqlc.arg(now)::timestamptz
+WHERE track_id = sqlc.arg(track_id) AND artist_id = sqlc.arg(artist_id) AND dismissed_at IS NULL;
+
+-- name: ListLyricsToConfirm :many
+SELECT g.track_id, g.lines, g.found_at
+FROM track_tag_lyrics g
+JOIN tracks t ON t.id = g.track_id
+WHERE g.artist_id = $1 AND g.dismissed_at IS NULL AND t.lyrics IS NULL
+  AND t.deleted_at IS NULL AND t.status <> 'taken_down'
+ORDER BY g.found_at DESC, g.track_id
+LIMIT 200;
 
 -- name: LatestAutosync :one
 SELECT * FROM lyrics_autosyncs

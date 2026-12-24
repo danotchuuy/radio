@@ -162,6 +162,7 @@ func run(log *slog.Logger) error {
 	mediaMod.SetSubscriberChecker(accountsMod)
 	mediaMod.SetAccessChecker(accessMod)
 	mediaMod.SetDuplicateRejecter(moderationMod)
+	catalogMod.SetLyricsSavedHook(mediaMod.ConfirmTagLyrics)
 	moderationMod.SetReviewSources(moderation.ReviewSources{Payouts: payoutsMod.ReviewCounts, HeldUploads: mediaMod.HeldUploads})
 	billingMod.SetNotifier(notices)
 	payoutsMod.SetNotifier(notices)

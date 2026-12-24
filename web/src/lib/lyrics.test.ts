@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activeLine, formatLyricTime, isLrc, isSection, isSung, isSynced, lineParts, parseLyrics, parseLyricTime, retime, sectionLabel, toLrc } from './lyrics'
+import { activeLine, formatLyricTime, isLrc, isSection, isSung, isSynced, lineParts, parseLyrics, parseLyricTime, parseTagLyrics, retime, sectionLabel, toLrc } from './lyrics'
 
 describe('parseLyrics', () => {
   it('turns plain text into untimed lines, trimming blank lines at the ends', () => {
@@ -139,5 +139,33 @@ describe('markings', () => {
       { text: 'Again', timeMs: 3000 },
     ])
     expect(retime([{ text: '[Chorus]', timeMs: 900 }], '[Chorus]')).toEqual([{ text: '[Chorus]', timeMs: null }])
+  })
+})
+
+describe('parseTagLyrics', () => {
+  const texts = (s: string) => parseTagLyrics(s).map((l) => l.text)
+  it('moves the section labels Suno glues to the line before onto their own line', () => {
+    expect(texts('[Intro]\r\nengines humming\r\nno more waiting time[Verse 1]\r\nstars go by\r\nfly away [Outro] [Fade out]')).toEqual([
+      '[Intro]',
+      'engines humming',
+      'no more waiting time',
+      '',
+      '[Verse 1]',
+      'stars go by',
+      'fly away',
+      '',
+      '[Outro] [Fade out]',
+    ])
+  })
+  it('leaves cues and labels on their own line alone, and collapses blank lines', () => {
+    expect(texts('[whispered] I know\n\n\n\nI said [laughs]\n[Chorus]\nla la')).toEqual(['[whispered] I know', '', 'I said [laughs]', '[Chorus]', 'la la'])
+  })
+  it('keeps LRC times', () => {
+    expect(parseTagLyrics('[00:01.00]one[Chorus]\n[00:02.50]two')).toEqual([
+      { text: 'one', timeMs: 1000 },
+      { text: '', timeMs: null },
+      { text: '[Chorus]', timeMs: null },
+      { text: 'two', timeMs: 2500 },
+    ])
   })
 })

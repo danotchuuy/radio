@@ -1,8 +1,11 @@
 package catalog
 
 import (
+	"context"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 func ms(v int32) *int32 { return &v }
@@ -72,6 +75,12 @@ func TestLyricsRoutes(t *testing.T) {
 		t.Fatal("hasLyrics before any were added")
 	}
 
+	// Saving confirms lyrics found in the upload's tags (internal/media).
+	var confirmed []uuid.UUID
+	e.m.SetLyricsSavedHook(func(_ context.Context, id uuid.UUID) error {
+		confirmed = append(confirmed, id)
+		return nil
+	})
 	body := map[string]any{"lines": []LyricLine{{Text: "Hello", TimeMs: ms(500)}, {Text: ""}, {Text: "World", TimeMs: ms(1500)}}}
 	e.want(404, e.do(other, "PUT", base, body, nil), "another artist's track")
 	e.want(422, e.do(a, "PUT", base, map[string]any{"lines": []LyricLine{{Text: "b", TimeMs: ms(9)}, {Text: "a", TimeMs: ms(1)}}}, nil), "times going backwards")
@@ -79,6 +88,9 @@ func TestLyricsRoutes(t *testing.T) {
 	e.want(200, e.do(a, "PUT", base, body, &got), "save")
 	if !got.Synced || len(got.Lines) != 3 {
 		t.Fatalf("saved = %+v", got)
+	}
+	if len(confirmed) != 1 || confirmed[0] != live {
+		t.Fatalf("lyrics-saved hook calls: %v", confirmed)
 	}
 
 	var pub Lyrics

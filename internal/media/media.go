@@ -32,9 +32,11 @@ type Module struct {
 	rejecter      DuplicateRejecter
 	// Hears the words in a track for automatic lyric sync.
 	transcriber Transcriber
-	signer      *signer
-	rules       AbuseRules
-	now         func() time.Time
+	// Reads an upload's tags for the lyrics in them.
+	tags   TagReader
+	signer *signer
+	rules  AbuseRules
+	now    func() time.Time
 	// Answers whether a listener's Twitch subscription unlocks an artist's
 	// music; nil turns subscriber access off.
 	subscribers SubscriberChecker
@@ -73,6 +75,8 @@ type Options struct {
 	Storage     Storage
 	Transcoder  Transcoder
 	Transcriber Transcriber
+	// TagReader reads an upload's tags for lyrics; ffmpeg when nil.
+	TagReader TagReader
 	// Fingerprinter for the duplicate check; built from FPCALC_PATH when nil.
 	Fingerprinter Fingerprinter
 	Now           func() time.Time
@@ -84,7 +88,7 @@ func New(d *app.Deps) (*Module, error) { return NewWithOptions(d, Options{}) }
 
 func NewWithOptions(d *app.Deps, o Options) (*Module, error) {
 	cfg := d.Cfg
-	m := &Module{d: d, storage: o.Storage, transcoder: o.Transcoder, transcriber: o.Transcriber, fingerprinter: o.Fingerprinter, now: o.Now}
+	m := &Module{d: d, storage: o.Storage, transcoder: o.Transcoder, transcriber: o.Transcriber, tags: o.TagReader, fingerprinter: o.Fingerprinter, now: o.Now}
 
 	if m.now == nil {
 		m.now = time.Now
@@ -99,6 +103,9 @@ func NewWithOptions(d *app.Deps, o Options) (*Module, error) {
 	}
 	if m.transcoder == nil {
 		m.transcoder = ffmpegTranscoder{Path: cfg.FFmpegPath}
+	}
+	if m.tags == nil {
+		m.tags = ffmpegTagReader{Path: cfg.FFmpegPath}
 	}
 	if m.fingerprinter == nil && cfg.FpcalcPath != "" {
 		m.fingerprinter = fpcalc{path: cfg.FpcalcPath}
@@ -177,6 +184,9 @@ func (m *Module) Routes(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/artist/tracks/{id}/artwork", artist(m.handleTrackArtworkDelete))
 	mux.Handle("POST /api/artist/tracks/{id}/lyrics/autosync", artist(m.handleAutosyncStart))
 	mux.Handle("GET /api/artist/tracks/{id}/lyrics/autosync", artist(m.handleAutosyncGet))
+	mux.Handle("GET /api/artist/tracks/{id}/lyrics/from-tags", artist(m.handleTagLyricsGet))
+	mux.Handle("DELETE /api/artist/tracks/{id}/lyrics/from-tags", artist(m.handleTagLyricsDismiss))
+	mux.Handle("GET /api/artist/lyrics/to-confirm", artist(m.handleLyricsToConfirm))
 	mux.Handle("POST /api/artist/image", artist(m.handleArtistImageUpload))
 	mux.Handle("POST /api/artist/image/complete", artist(m.handleArtistImageComplete))
 

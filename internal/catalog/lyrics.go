@@ -201,6 +201,12 @@ func (m *Module) putLyrics(w http.ResponseWriter, r *http.Request) error {
 	if n == 0 {
 		return web.ErrNotFound
 	}
+	if m.lyricsSaved != nil {
+		// The lyrics are saved either way.
+		if err := m.lyricsSaved(r.Context(), id); err != nil {
+			m.d.Log.Error("catalog: lyrics-saved hook failed", "track", id, "err", err)
+		}
+	}
 	web.WriteJSON(w, http.StatusOK, Lyrics{Lines: lines, Synced: synced(lines)})
 	return nil
 }

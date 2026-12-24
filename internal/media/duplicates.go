@@ -121,6 +121,10 @@ func (m *Module) handleResolveDuplicate(w http.ResponseWriter, r *http.Request) 
 		if _, err := q.ReleaseHeldTrack(ctx, match.TrackID); err != nil {
 			return err
 		}
+		// Now live: sync any lyrics found in its tags.
+		if err := m.queueTagAutosync(ctx, tx, match.TrackID); err != nil {
+			return err
+		}
 	} else {
 		resolution = "rejected"
 		if err := m.rejecter.RejectDuplicate(ctx, tx, match.TrackID, admin.UserID); err != nil {
