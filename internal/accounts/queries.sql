@@ -56,8 +56,8 @@ WHERE id = $1 AND deleted_at IS NULL;
 -- Sessions ------------------------------------------------------------------
 
 -- name: CreateSession :one
-INSERT INTO sessions (token_hash, user_id, user_agent, ip_hash, expires_at)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO sessions (token_hash, user_id, user_agent, ip_hash, expires_at, device_name)
+VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING id;
 
 -- name: GetSessionIdentity :one
@@ -82,7 +82,7 @@ UPDATE sessions SET confirmed_at = now()
 WHERE id = $1 AND user_id = $2 AND expires_at > now();
 
 -- name: ListSessions :many
-SELECT id, user_agent, created_at, last_used_at
+SELECT id, user_agent, device_name, created_at, last_used_at
 FROM sessions
 WHERE user_id = $1 AND expires_at > now()
 ORDER BY last_used_at DESC, created_at DESC;
@@ -108,6 +108,26 @@ DELETE FROM sessions WHERE expires_at < now();
 -- name: CreateLink :exec
 INSERT INTO sign_in_links (purpose, email, user_id, session_id, payload, token_hash, ip_hash, expires_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
+
+-- name: SetLinkCode :exec
+UPDATE sign_in_links SET code_hash = $2, code_expires_at = $3
+WHERE token_hash = $1;
+
+-- name: LiveCodeLinks :many
+-- The unused links for an address and purpose whose code may still be tried.
+SELECT id, code_hash FROM sign_in_links
+WHERE email = $1 AND purpose = $2 AND used_at IS NULL AND code_hash IS NOT NULL
+  AND code_expires_at > sqlc.arg('now') AND expires_at > sqlc.arg('now') AND code_attempts < sqlc.arg('max_attempts')
+ORDER BY created_at DESC;
+
+-- name: CountCodeAttempt :exec
+UPDATE sign_in_links SET code_attempts = code_attempts + 1
+WHERE id = ANY(sqlc.arg('ids')::uuid[]);
+
+-- name: ConsumeLinkByID :one
+UPDATE sign_in_links SET used_at = now()
+WHERE id = $1 AND used_at IS NULL
+RETURNING id, purpose, email, user_id, session_id, payload;
 
 -- name: ConsumeLink :one
 UPDATE sign_in_links SET used_at = now()
@@ -135,6 +155,20 @@ DELETE FROM sign_in_links WHERE user_id = $1 OR email = $2;
 
 -- name: DeleteOldLinks :execrows
 DELETE FROM sign_in_links WHERE expires_at < now() - interval '1 day';
+
+-- App sign-in codes ---------------------------------------------------------
+
+-- name: CreateAppCode :exec
+INSERT INTO app_auth_codes (code_hash, user_id, code_challenge, expires_at)
+VALUES ($1, $2, $3, $4);
+
+-- name: ConsumeAppCode :one
+-- Single use: the row goes whether or not the exchange then succeeds.
+DELETE FROM app_auth_codes WHERE code_hash = $1
+RETURNING user_id, code_challenge, expires_at;
+
+-- name: DeleteExpiredAppCodes :execrows
+DELETE FROM app_auth_codes WHERE expires_at < now();
 
 -- Sign-in identities --------------------------------------------------------
 
@@ -226,6 +260,13 @@ SELECT * FROM provider_tokens WHERE user_id = $1 AND provider = $2;
 
 -- name: LockProviderTokens :one
 SELECT * FROM provider_tokens WHERE user_id = $1 AND provider = $2 FOR UPDATE;
+
+-- name: UpsertAppleTokens :exec
+INSERT INTO provider_tokens (user_id, provider, access_token, refresh_token, scopes, expires_at, client_id, updated_at)
+VALUES ($1, 'apple', $2, $3, '{}', $4, $5, now())
+ON CONFLICT (user_id, provider) DO UPDATE
+SET access_token = EXCLUDED.access_token, refresh_token = EXCLUDED.refresh_token,
+    expires_at = EXCLUDED.expires_at, client_id = EXCLUDED.client_id, updated_at = now();
 
 -- name: DeleteProviderTokens :exec
 DELETE FROM provider_tokens WHERE user_id = $1 AND provider = $2;

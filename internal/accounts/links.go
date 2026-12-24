@@ -130,9 +130,13 @@ func (m *Module) emailStart(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		Email string `json:"email"`
 		Next  string `json:"next"`
+		App   bool   `json:"app"` // also send a code to type into the app
 	}
 	if err := web.DecodeJSON(w, r, &in); err != nil {
 		return err
+	}
+	if in.App && !m.d.Cfg.AppAuthEnabled() {
+		return web.ErrNotFound
 	}
 	email, ok := normalizeEmail(in.Email)
 	if !ok {
@@ -176,6 +180,13 @@ func (m *Module) emailStart(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	msg := mail.SignInLink(m.d.Cfg, email, m.linkURL(token), m.linkTTL())
+	if in.App && !disabled {
+		code, err := m.attachCode(ctx, token, email)
+		if err != nil {
+			return err
+		}
+		msg = mail.SignInCode(m.d.Cfg, email, code, emailCodeTTL, m.linkURL(token), m.linkTTL())
+	}
 	if disabled {
 		msg = mail.EmailSignInOff(m.d.Cfg, email, m.d.Cfg.PublicBaseURL)
 	}
@@ -199,9 +210,20 @@ func (m *Module) emailFinish(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	var in struct {
 		Token string `json:"token"`
+		// An app finishes an email sign-in with the emailed code instead.
+		Email  string `json:"email"`
+		Code   string `json:"code"`
+		App    bool   `json:"app"`
+		Device string `json:"device"`
 	}
 	if err := web.DecodeJSON(w, r, &in); err != nil {
 		return err
+	}
+	if in.App || in.Code != "" {
+		if !in.App {
+			return invalid("A code is only accepted from an app.")
+		}
+		return m.emailFinishCode(w, r, in.Email, in.Code, in.Device)
 	}
 	if in.Token == "" || len(in.Token) > 128 {
 		return errLinkUsed
@@ -220,8 +242,8 @@ func (m *Module) emailFinish(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	var p linkPayload
-	if err := json.Unmarshal(link.Payload, &p); err != nil {
+	p, err := decodePayload(link.Payload)
+	if err != nil {
 		return err
 	}
 	out := finishJSON{Purpose: link.Purpose, Next: "/"}
@@ -236,7 +258,7 @@ func (m *Module) emailFinish(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		token, err := m.newSession(ctx, q, r, userID)
+		token, err := m.newSession(ctx, q, r, userID, "")
 		if err != nil {
 			return err
 		}
@@ -250,11 +272,15 @@ func (m *Module) emailFinish(w http.ResponseWriter, r *http.Request) error {
 		}
 
 	case purposeSignUp:
+		if st, ok := m.pendingSignup(r); ok && st.App {
+			// A sign-up from an app finishes with its code, in the app.
+			return invalid("Enter the code from this email in the app to finish creating your account.")
+		}
 		userID, err := m.finishSignupLink(ctx, r, q, link.Email, p)
 		if err != nil {
 			return err
 		}
-		token, err := m.newSession(ctx, q, r, userID)
+		token, err := m.newSession(ctx, q, r, userID, "")
 		if err != nil {
 			return err
 		}
@@ -314,6 +340,12 @@ func (m *Module) emailFinish(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("Cache-Control", "no-store")
 	web.WriteJSON(w, http.StatusOK, out)
 	return nil
+}
+
+func decodePayload(raw []byte) (linkPayload, error) {
+	var p linkPayload
+	err := json.Unmarshal(raw, &p)
+	return p, err
 }
 
 // signInByEmail finds or creates the account for a verified address and makes

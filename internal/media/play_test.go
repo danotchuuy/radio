@@ -118,8 +118,16 @@ func TestPlayGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	sid := body["sessionId"].(string)
-	if claims.Subject != member.UserID.String() || claims.TrackID != track.String() || claims.SessionID != sid {
+	if claims.Subject != member.UserID.String() || claims.TrackID != track.String() || claims.SessionID != sid || claims.Scope != "" {
 		t.Errorf("claims = %+v", claims)
+	}
+	// The segment token for native players: the same session, track and expiry, scope "seg".
+	seg, err := VerifyToken(body["segmentToken"].(string), pub, testIssuer, e.clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seg.Scope != "seg" || seg.SessionID != sid || seg.TrackID != claims.TrackID || seg.Subject != claims.Subject || seg.ExpiresAt != claims.ExpiresAt {
+		t.Errorf("segment claims = %+v", seg)
 	}
 
 	s := e.session(sid)
@@ -454,6 +462,10 @@ func TestHeartbeatRefreshesToken(t *testing.T) {
 	claims, _ := VerifyToken(firstRefresh["token"].(string), pub, testIssuer, e.clock.Now())
 	if claims.SessionID != sid || claims.TrackID != track.String() || claims.Subject != member.UserID.String() {
 		t.Errorf("refreshed claims = %+v", claims)
+	}
+	seg, err := VerifyToken(firstRefresh["segmentToken"].(string), pub, testIssuer, e.clock.Now())
+	if err != nil || seg.Scope != "seg" || seg.SessionID != sid || seg.ExpiresAt != claims.ExpiresAt {
+		t.Errorf("refreshed segment claims = %+v, %v", seg, err)
 	}
 	// Issued with 5 minutes left on the first token, valid for a further 20.
 	start := e.clock.Now().Add(-16 * time.Minute)

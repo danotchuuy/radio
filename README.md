@@ -52,6 +52,8 @@ what happens when a setting is missing, is in [docs/configuration.md](docs/confi
 | Bounce and complaint handling | `SES_TOPIC_ARN` |
 | Sign-in with Google | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` |
 | Sign-in with Discord | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` |
+| Sign in with Apple (website; native in the apps) | `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY`, `APPLE_SERVICES_ID`; `APPLE_BUNDLE_IDS` |
+| Signing in from the native apps | `APP_AUTH_CALLBACK_SCHEME` |
 | Linking Twitch to an account, then signing in with it; letting artists' Twitch subscribers listen | `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET` |
 | Letting artists' Patreon patrons listen | `PATREON_CLIENT_ID`, `PATREON_CLIENT_SECRET` |
 | Memberships and artist payouts | `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET` |

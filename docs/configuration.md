@@ -16,6 +16,9 @@ Durations use Go syntax (`20m`, `72h`). Both sites run with the same values, apa
 | Sign-in by emailed link | The four email settings | No link is sent, so nobody can sign in (in `DEV_MODE` the link is logged) |
 | Sign-in with Google | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | The button is hidden and the routes return 404 |
 | Sign-in with Discord | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | The button is hidden and the routes return 404 |
+| Sign in with Apple on the website (and in the apps' sign-in sheet) | `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY`, `APPLE_SERVICES_ID` | The button is hidden and the routes return 404 |
+| Sign in with Apple from the apps' native sheet | `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY`, `APPLE_BUNDLE_IDS` | `POST /api/auth/apple/native` returns 404 |
+| Signing in from the native apps | `APP_AUTH_CALLBACK_SCHEME` | `app=1` sign-ins, the code exchange and emailed codes return 404 (bearer sessions still work) |
 | Linking Twitch, then signing in with it; Twitch subscriber access | `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET` | The link and log-in buttons are hidden and the routes return 404; no one gets in through a Twitch subscription |
 | Patron access (artists let their Patreon patrons play) | `PATREON_CLIENT_ID`, `PATREON_CLIENT_SECRET` | The Patreon link button is hidden, the routes return 404, and no one gets in through Patreon |
 | Bounce and complaint handling | `SES_TOPIC_ARN` | `POST /api/ses/notifications` returns 404 |
@@ -63,8 +66,8 @@ provider callbacks, the Stripe return pages and playback tokens.
 
 ## Sign-in
 
-No passwords are stored. Emailed one-time links are always offered; Google and Discord appear
-only when configured.
+No passwords are stored. Emailed one-time links are always offered; Google, Discord and Apple
+appear only when configured.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -75,6 +78,12 @@ only when configured.
 | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | empty | Discord sign-in. Both must be set. |
 | `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET` | empty | Twitch, linked from account settings and then used to sign in. It never creates an account. Both must be set. |
 | `PATREON_CLIENT_ID`, `PATREON_CLIENT_SECRET` | empty | Patreon, linked from account settings for patron access. Never used to sign in. Make an API v2 client. Both must be set. |
+| `APPLE_TEAM_ID` | empty | Sign in with Apple: the Apple Developer team ID (10 characters). |
+| `APPLE_KEY_ID` | empty | The key ID of the Sign in with Apple key. |
+| `APPLE_PRIVATE_KEY` | empty | That key: the `.p8` file's PEM text (newlines may be written `\n`), or the path of the file. It signs a short-lived client secret for each call to Apple, so there is no 6-month secret to renew. |
+| `APPLE_SERVICES_ID` | empty | The Services ID used on the website and in the apps' sign-in sheet (its client ID). |
+| `APPLE_BUNDLE_IDS` | empty | Comma-separated app bundle IDs whose native identity tokens are accepted. |
+| `APP_AUTH_CALLBACK_SCHEME` | empty | The apps' URL scheme, such as their bundle ID in lower case. A sign-in started by an app ends at `SCHEME://auth/callback?code=...` (or `?error=...`). Empty: app sign-in is off. |
 | `IP_HASH_SALT` | empty | Salt for hashing visitor addresses in sign-in links and the play log. Set a long random value: `openssl rand -hex 32`. |
 
 Register these callback addresses with the providers, and update them if the domain changes:
@@ -83,6 +92,33 @@ Register these callback addresses with the providers, and update them if the dom
 - Discord: `PUBLIC_BASE_URL/api/auth/oauth/discord/callback`
 - Twitch: `PUBLIC_BASE_URL/api/auth/oauth/twitch/callback`
 - Patreon: `PUBLIC_BASE_URL/api/auth/oauth/patreon/callback`
+- Apple: `PUBLIC_BASE_URL/api/auth/oauth/apple/callback` (the Services ID's return URL)
+
+Google: create an OAuth client of type **Web application** in the Google Cloud console, add the
+callback above as an authorised redirect URI, and give the consent screen the scopes `openid`,
+`email` and `profile`. The apps use the same client: they sign in through the system's sign-in
+sheet (`ASWebAuthenticationSession`), which Google accepts, and the server finishes the
+exchange, so no iOS client ID is needed.
+
+Apple, in the developer portal:
+
+1. An App ID for the app with the **Sign in with Apple** capability. Its bundle ID goes in
+   `APPLE_BUNDLE_IDS`.
+2. A **Services ID** (for the website) grouped with that App ID, with Sign in with Apple
+   turned on, the site's domain, and the return URL above. It goes in `APPLE_SERVICES_ID`.
+3. A **key** with Sign in with Apple enabled. Download the `.p8` once: it goes in
+   `APPLE_PRIVATE_KEY`, its key ID in `APPLE_KEY_ID`, and the team ID in `APPLE_TEAM_ID`.
+
+Apple posts its answer to the callback (`response_mode=form_post`). The server turns that POST
+into a GET on the same address, so the browser's `SameSite=Lax` cookies come along. Apple sends a
+person's name only the first time they authorise the site, and it becomes the new account's
+display name. Hide My Email relay addresses count as verified. Apple's refresh token is kept,
+encrypted like Twitch's, and is revoked when the account is deleted or Apple is unlinked, as
+Apple requires.
+
+Native apps: see "Native apps" in `docs/api.md`. Sessions made for an app are ordinary sessions
+(they appear under the account's sessions with the device name) sent as
+`Authorization: Bearer`.
 
 The cookie that carries a Google or Discord sign-in between the redirect and the callback is
 signed with a key derived from `TOKEN_SIGNING_KEY` and `IP_HASH_SALT`. If both are empty the key

@@ -25,7 +25,7 @@ export const site: T.Site = {
   iconUrl: '/mock-media/art/site-icon.svg',
   mediaBaseUrl: '/mock-media',
   termsVersion: '0.1-draft',
-  signInMethods: ['email', 'google', 'discord', 'twitch'],
+  signInMethods: ['email', 'google', 'discord', 'apple', 'twitch'],
   patreon: true,
   lyricsAutoSync: true,
   minimumAge: 13,

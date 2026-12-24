@@ -29,7 +29,10 @@ type providerEndpoints struct {
 	TokenURL string
 	UserURL  string   // Discord and Twitch: the current-user endpoint
 	APIURL   string   // Twitch: the Helix API base
-	Issuers  []string // Google: accepted iss values of the ID token
+	Issuers  []string // Google, Apple: accepted iss values of the ID token
+	// Apple
+	JWKSURL   string
+	RevokeURL string
 }
 
 var googleEndpoints = providerEndpoints{
@@ -59,7 +62,7 @@ var patreonEndpoints = providerEndpoints{
 }
 
 // providerNames are how providers are named to people.
-var providerNames = map[string]string{"google": "Google", "discord": "Discord", "twitch": "Twitch", "patreon": "Patreon"}
+var providerNames = map[string]string{"google": "Google", "discord": "Discord", "twitch": "Twitch", "patreon": "Patreon", "apple": "Apple"}
 
 type oauthProvider struct {
 	name         string
@@ -82,6 +85,9 @@ func (m *Module) provider(name string) (oauthProvider, bool) {
 		return oauthProvider{name, c.TwitchClientID, c.TwitchClientSecret, twitchScopes, m.twitch}, true
 	case name == "patreon" && c.PatreonEnabled():
 		return oauthProvider{name, c.PatreonClientID, c.PatreonClientSecret, patreonScopes, m.patreon}, true
+	case name == "apple" && c.AppleEnabled():
+		// The client secret is a JWT made for each request (appleClientSecret).
+		return oauthProvider{name, c.AppleServicesID, "", "name email", m.apple}, true
 	}
 	return oauthProvider{}, false
 }
@@ -105,6 +111,10 @@ type oauthState struct {
 	Next     string     `json:"x"`
 	LinkUser *uuid.UUID `json:"l,omitempty"` // set in link mode: the account to attach to
 	Expires  int64      `json:"e"`
+	// App: started by a native app, which gets a one-time code bound to
+	// Challenge (its PKCE S256 challenge) instead of a cookie.
+	App       bool   `json:"a,omitempty"`
+	Challenge string `json:"c,omitempty"`
 }
 
 // seal signs v for a cookie. The label keeps a value sealed for one cookie
@@ -185,6 +195,25 @@ func (m *Module) oauthStart(w http.ResponseWriter, r *http.Request) {
 		web.WriteError(w, web.ErrNotFound)
 		return
 	}
+	if q.Get("app") == "1" {
+		if !m.d.Cfg.AppAuthEnabled() {
+			web.WriteError(w, web.ErrNotFound)
+			return
+		}
+		if q.Get("link") == "1" {
+			web.WriteError(w, invalid("An app links sign-in services from the website's account settings."))
+			return
+		}
+		if method := q.Get("code_challenge_method"); method != "" && method != "S256" {
+			web.WriteError(w, invalid("code_challenge_method must be S256."))
+			return
+		}
+		if !validChallenge(q.Get("code_challenge")) {
+			web.WriteError(w, invalid("code_challenge must be an S256 PKCE challenge."))
+			return
+		}
+		st.App, st.Challenge, st.Next = true, q.Get("code_challenge"), "/"
+	}
 	if q.Get("link") == "1" {
 		id := web.IdentityFrom(r.Context())
 		if !id.SignedIn() {
@@ -219,8 +248,16 @@ func (m *Module) oauthStart(w http.ResponseWriter, r *http.Request) {
 		"code_challenge":        {pkceChallenge(st.Verifier)},
 		"code_challenge_method": {"S256"},
 	}
-	if prov.name == "google" {
+	switch prov.name {
+	case "google":
 		v.Set("nonce", st.Nonce)
+	case "apple":
+		// Apple posts the answer back when names or email are asked for. It
+		// does not take PKCE: the client secret and state protect the code.
+		v.Set("nonce", st.Nonce)
+		v.Set("response_mode", "form_post")
+		v.Del("code_challenge")
+		v.Del("code_challenge_method")
 	}
 	if prov.scope == "" {
 		v.Del("scope")
@@ -249,6 +286,19 @@ func (m *Module) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodPost {
+		// Apple's form_post: moved to a GET, where SameSite=Lax cookies come along.
+		if prov.name != "apple" {
+			web.WriteError(w, web.ErrNotFound)
+			return
+		}
+		m.appleFormPost(w, r)
+		return
+	}
+	q := r.URL.Query()
+	if prov.name == "apple" {
+		q = m.takeAppleAnswer(w, r)
+	}
 	c, err := r.Cookie(oauthCookie)
 	http.SetCookie(w, m.stateCookie("", -1)) // one attempt per cookie
 	if err != nil {
@@ -256,24 +306,36 @@ func (m *Module) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st, ok := m.openState(c.Value)
-	q := r.URL.Query()
+	fail := func(code string) {
+		if ok && st.App {
+			m.appError(w, r, code)
+			return
+		}
+		authError(w, r, code)
+	}
 	if !ok || st.Provider != prov.name || st.State == "" ||
 		subtle.ConstantTimeCompare([]byte(st.State), []byte(q.Get("state"))) != 1 {
-		authError(w, r, "invalid_state")
+		fail("invalid_state")
 		return
 	}
 	if q.Get("error") != "" || q.Get("code") == "" {
-		authError(w, r, "provider_denied")
+		fail("provider_denied")
 		return
 	}
-	p, tok, err := m.fetchProfile(ctx, prov, q.Get("code"), st)
+	var p profile
+	var tok tokenSet
+	if prov.name == "apple" {
+		p, tok, err = m.appleWebProfile(ctx, q.Get("code"), st.Nonce, q.Get("user"))
+	} else {
+		p, tok, err = m.fetchProfile(ctx, prov, q.Get("code"), st)
+	}
 	if err != nil {
 		m.log.WarnContext(ctx, "accounts: provider sign-in failed", "provider", prov.name, "err", err)
-		authError(w, r, "provider_error")
+		fail("provider_error")
 		return
 	}
 	if p.Subject == "" {
-		authError(w, r, "provider_error")
+		fail("provider_error")
 		return
 	}
 
@@ -296,44 +358,50 @@ func (m *Module) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if prov.name == "patreon" {
-		authError(w, r, "not_linked")
+		fail("not_linked")
 		return
 	}
 
+	iss := m.sessionIssuer(r, "")
+	if st.App {
+		iss = m.appCodeIssuer(st.Challenge)
+	}
 	var token string
+	var userID uuid.UUID
 	if prov.name == "twitch" {
 		// Twitch only signs in to accounts it was linked to; it never creates
 		// or matches one by address.
-		var userID uuid.UUID
-		token, userID, err = m.signInByIdentity(ctx, r, prov.name, p.Subject)
-		if err == nil {
-			m.keepTokens(ctx, prov.name, userID, tok)
-		}
+		token, userID, err = m.signInByIdentity(ctx, prov.name, p.Subject, iss)
 	} else {
 		email, okEmail := normalizeEmail(p.Email)
 		if !p.Verified || !okEmail {
-			authError(w, r, "email_unverified")
+			fail("email_unverified")
 			return
 		}
 		p.Email = email
-		token, _, err = m.signInByProvider(ctx, r, prov.name, p, false)
+		token, userID, err = m.signInByProvider(ctx, prov.name, p, false, iss)
+	}
+	if err == nil {
+		m.keepTokens(ctx, prov.name, userID, tok)
 	}
 	switch {
 	case errors.Is(err, errNewAccount):
 		// Nothing is created yet: the person first confirms or changes the address.
-		if err := m.startSignup(w, prov.name, p, st.Next); err != nil {
+		if err := m.startSignup(w, prov.name, p, st, tok); err != nil {
 			m.log.ErrorContext(ctx, "accounts: start sign-up", "err", err)
-			authError(w, r, "server_error")
+			fail("server_error")
 			return
 		}
 		http.Redirect(w, r, "/auth/welcome", http.StatusFound)
 	case errors.Is(err, errNotLinked):
-		authError(w, r, "not_linked")
+		fail("not_linked")
 	case errors.Is(err, errIdentityTaken):
-		authError(w, r, "conflict")
+		fail("conflict")
 	case err != nil:
 		m.log.ErrorContext(ctx, "accounts: provider sign-in", "err", err)
-		authError(w, r, "server_error")
+		fail("server_error")
+	case st.App:
+		http.Redirect(w, r, m.appCallbackURL(url.Values{"code": {token}}), http.StatusFound)
 	default:
 		m.setSessionCookie(w, token)
 		http.Redirect(w, r, st.Next, http.StatusFound)
@@ -346,9 +414,9 @@ var (
 	errNotLinked     = errors.New("accounts: provider identity is not linked to an account")
 )
 
-// keepTokens stores Twitch or Patreon tokens after a link or sign-in. A
-// failure only costs subscriber or patron access, so it is logged and the
-// sign-in goes on.
+// keepTokens stores Twitch, Patreon or Apple tokens after a link or sign-in.
+// A failure only costs subscriber or patron access (or, for Apple, revoking
+// at deletion), so it is logged and the sign-in goes on.
 func (m *Module) keepTokens(ctx context.Context, provider string, userID uuid.UUID, tok tokenSet) {
 	var err error
 	switch provider {
@@ -356,6 +424,8 @@ func (m *Module) keepTokens(ctx context.Context, provider string, userID uuid.UU
 		err = m.saveTwitchTokens(ctx, userID, tok)
 	case "patreon":
 		err = m.savePatreonTokens(ctx, userID, tok)
+	case "apple":
+		err = m.saveAppleTokens(ctx, userID, tok)
 	}
 	if err != nil {
 		m.log.ErrorContext(ctx, "accounts: save provider tokens", "provider", provider, "err", err)
@@ -363,7 +433,7 @@ func (m *Module) keepTokens(ctx context.Context, provider string, userID uuid.UU
 }
 
 // signInByIdentity signs in to the account a provider identity is linked to.
-func (m *Module) signInByIdentity(ctx context.Context, r *http.Request, provider, subject string) (string, uuid.UUID, error) {
+func (m *Module) signInByIdentity(ctx context.Context, provider, subject string, iss issuer) (string, uuid.UUID, error) {
 	tx, err := m.d.Pool.Begin(ctx)
 	if err != nil {
 		return "", uuid.Nil, err
@@ -377,7 +447,7 @@ func (m *Module) signInByIdentity(ctx context.Context, r *http.Request, provider
 	if err != nil {
 		return "", uuid.Nil, err
 	}
-	token, err := m.newSession(ctx, q, r, userID)
+	token, err := iss(ctx, q, userID)
 	if err != nil {
 		return "", uuid.Nil, err
 	}
@@ -407,8 +477,8 @@ func (m *Module) linkProvider(ctx context.Context, userID uuid.UUID, provider, s
 // signInByProvider resolves a verified provider profile to an account: by
 // (provider, subject) first, then by the verified address. With no such
 // account it returns errNewAccount, unless create is set, when it makes one.
-// It returns the new session's cookie value.
-func (m *Module) signInByProvider(ctx context.Context, r *http.Request, provider string, p profile, create bool) (string, uuid.UUID, error) {
+// It returns what iss made: a session's secret or an app's one-time code.
+func (m *Module) signInByProvider(ctx context.Context, provider string, p profile, create bool, iss issuer) (string, uuid.UUID, error) {
 	tx, err := m.d.Pool.Begin(ctx)
 	if err != nil {
 		return "", uuid.Nil, err
@@ -452,7 +522,7 @@ func (m *Module) signInByProvider(ctx context.Context, r *http.Request, provider
 	if err != nil {
 		return "", uuid.Nil, err
 	}
-	token, err := m.newSession(ctx, q, r, userID)
+	token, err := iss(ctx, q, userID)
 	if err != nil {
 		return "", uuid.Nil, err
 	}

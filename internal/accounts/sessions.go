@@ -24,8 +24,9 @@ func newToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
-// newSession stores a session for userID and returns the cookie value.
-func (m *Module) newSession(ctx context.Context, q *store.Queries, r *http.Request, userID uuid.UUID) (string, error) {
+// newSession stores a session for userID and returns its secret: the cookie
+// value, or an app's bearer token. device is the name an app gave, if any.
+func (m *Module) newSession(ctx context.Context, q *store.Queries, r *http.Request, userID uuid.UUID, device string) (string, error) {
 	token, err := newToken()
 	if err != nil {
 		return "", err
@@ -35,11 +36,12 @@ func (m *Module) newSession(ctx context.Context, q *store.Queries, r *http.Reque
 		ua = strings.ToValidUTF8(ua[:400], "")
 	}
 	_, err = q.CreateSession(ctx, store.CreateSessionParams{
-		TokenHash: hashToken(token),
-		UserID:    userID,
-		UserAgent: ua,
-		IpHash:    m.ipHash(r),
-		ExpiresAt: m.now().Add(m.sessionTTL()),
+		TokenHash:  hashToken(token),
+		UserID:     userID,
+		UserAgent:  ua,
+		IpHash:     m.ipHash(r),
+		ExpiresAt:  m.now().Add(m.sessionTTL()),
+		DeviceName: device,
 	})
 	return token, err
 }
@@ -92,7 +94,7 @@ func (m *Module) listSessions(w http.ResponseWriter, r *http.Request) error {
 	for _, s := range rows {
 		items = append(items, sessionJSON{
 			ID:         s.ID,
-			Device:     describeDevice(s.UserAgent),
+			Device:     sessionDevice(s.DeviceName, s.UserAgent),
 			CreatedAt:  s.CreatedAt.UTC(),
 			LastUsedAt: s.LastUsedAt.UTC(),
 			Current:    s.ID == id.SessionID,
@@ -120,6 +122,14 @@ func (m *Module) deleteSession(w http.ResponseWriter, r *http.Request) error {
 	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+// sessionDevice prefers the name an app gave its session.
+func sessionDevice(name, ua string) string {
+	if name != "" {
+		return name
+	}
+	return describeDevice(ua)
 }
 
 // describeDevice turns a User-Agent into a short label such as
@@ -193,6 +203,9 @@ func (m *Module) cleanup(ctx context.Context) error {
 	}
 	links, err := m.q.DeleteOldLinks(ctx)
 	if err != nil {
+		return err
+	}
+	if _, err := m.q.DeleteExpiredAppCodes(ctx); err != nil {
 		return err
 	}
 	if sessions > 0 || links > 0 {

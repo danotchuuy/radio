@@ -100,10 +100,12 @@ func (e *env) exec(q string, args ...any) {
 }
 
 type client struct {
-	e    *env
-	http *http.Client
-	csrf bool
-	ua   string
+	e      *env
+	http   *http.Client
+	csrf   bool
+	ua     string
+	bearer string            // sent as Authorization: Bearer
+	header map[string]string // sent with every request
 }
 
 func (e *env) client() *client {
@@ -132,6 +134,12 @@ func (c *client) do(method, path string, body, out any) *http.Response {
 	}
 	if c.ua != "" {
 		req.Header.Set("User-Agent", c.ua)
+	}
+	if c.bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+c.bearer)
+	}
+	for k, v := range c.header {
+		req.Header.Set(k, v)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

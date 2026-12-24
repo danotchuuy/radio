@@ -91,6 +91,25 @@ func (q *Queries) ConfirmSession(ctx context.Context, arg ConfirmSessionParams) 
 	return result.RowsAffected(), nil
 }
 
+const consumeAppCode = `-- name: ConsumeAppCode :one
+DELETE FROM app_auth_codes WHERE code_hash = $1
+RETURNING user_id, code_challenge, expires_at
+`
+
+type ConsumeAppCodeRow struct {
+	UserID        uuid.UUID
+	CodeChallenge string
+	ExpiresAt     time.Time
+}
+
+// Single use: the row goes whether or not the exchange then succeeds.
+func (q *Queries) ConsumeAppCode(ctx context.Context, codeHash []byte) (ConsumeAppCodeRow, error) {
+	row := q.db.QueryRow(ctx, consumeAppCode, codeHash)
+	var i ConsumeAppCodeRow
+	err := row.Scan(&i.UserID, &i.CodeChallenge, &i.ExpiresAt)
+	return i, err
+}
+
 const consumeLink = `-- name: ConsumeLink :one
 UPDATE sign_in_links SET used_at = now()
 WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()
@@ -118,6 +137,45 @@ func (q *Queries) ConsumeLink(ctx context.Context, tokenHash []byte) (ConsumeLin
 		&i.Payload,
 	)
 	return i, err
+}
+
+const consumeLinkByID = `-- name: ConsumeLinkByID :one
+UPDATE sign_in_links SET used_at = now()
+WHERE id = $1 AND used_at IS NULL
+RETURNING id, purpose, email, user_id, session_id, payload
+`
+
+type ConsumeLinkByIDRow struct {
+	ID        uuid.UUID
+	Purpose   string
+	Email     string
+	UserID    *uuid.UUID
+	SessionID *uuid.UUID
+	Payload   []byte
+}
+
+func (q *Queries) ConsumeLinkByID(ctx context.Context, id uuid.UUID) (ConsumeLinkByIDRow, error) {
+	row := q.db.QueryRow(ctx, consumeLinkByID, id)
+	var i ConsumeLinkByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.Purpose,
+		&i.Email,
+		&i.UserID,
+		&i.SessionID,
+		&i.Payload,
+	)
+	return i, err
+}
+
+const countCodeAttempt = `-- name: CountCodeAttempt :exec
+UPDATE sign_in_links SET code_attempts = code_attempts + 1
+WHERE id = ANY($1::uuid[])
+`
+
+func (q *Queries) CountCodeAttempt(ctx context.Context, ids []uuid.UUID) error {
+	_, err := q.db.Exec(ctx, countCodeAttempt, ids)
+	return err
 }
 
 const countLinksByEmail = `-- name: CountLinksByEmail :one
@@ -170,6 +228,30 @@ func (q *Queries) CountUsedChangeLinks(ctx context.Context, arg CountUsedChangeL
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const createAppCode = `-- name: CreateAppCode :exec
+
+INSERT INTO app_auth_codes (code_hash, user_id, code_challenge, expires_at)
+VALUES ($1, $2, $3, $4)
+`
+
+type CreateAppCodeParams struct {
+	CodeHash      []byte
+	UserID        uuid.UUID
+	CodeChallenge string
+	ExpiresAt     time.Time
+}
+
+// App sign-in codes ---------------------------------------------------------
+func (q *Queries) CreateAppCode(ctx context.Context, arg CreateAppCodeParams) error {
+	_, err := q.db.Exec(ctx, createAppCode,
+		arg.CodeHash,
+		arg.UserID,
+		arg.CodeChallenge,
+		arg.ExpiresAt,
+	)
+	return err
 }
 
 const createArtist = `-- name: CreateArtist :one
@@ -254,17 +336,18 @@ func (q *Queries) CreateLink(ctx context.Context, arg CreateLinkParams) error {
 
 const createSession = `-- name: CreateSession :one
 
-INSERT INTO sessions (token_hash, user_id, user_agent, ip_hash, expires_at)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO sessions (token_hash, user_id, user_agent, ip_hash, expires_at, device_name)
+VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING id
 `
 
 type CreateSessionParams struct {
-	TokenHash []byte
-	UserID    uuid.UUID
-	UserAgent string
-	IpHash    []byte
-	ExpiresAt time.Time
+	TokenHash  []byte
+	UserID     uuid.UUID
+	UserAgent  string
+	IpHash     []byte
+	ExpiresAt  time.Time
+	DeviceName string
 }
 
 // Sessions ------------------------------------------------------------------
@@ -275,6 +358,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (u
 		arg.UserAgent,
 		arg.IpHash,
 		arg.ExpiresAt,
+		arg.DeviceName,
 	)
 	var id uuid.UUID
 	err := row.Scan(&id)
@@ -301,6 +385,18 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (uuid.UU
 	var id uuid.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const deleteExpiredAppCodes = `-- name: DeleteExpiredAppCodes :execrows
+DELETE FROM app_auth_codes WHERE expires_at < now()
+`
+
+func (q *Queries) DeleteExpiredAppCodes(ctx context.Context) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteExpiredAppCodes)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteExpiredSessions = `-- name: DeleteExpiredSessions :execrows
@@ -639,7 +735,7 @@ func (q *Queries) GetProviderIdentity(ctx context.Context, arg GetProviderIdenti
 }
 
 const getProviderTokens = `-- name: GetProviderTokens :one
-SELECT user_id, provider, access_token, refresh_token, scopes, expires_at, updated_at FROM provider_tokens WHERE user_id = $1 AND provider = $2
+SELECT user_id, provider, access_token, refresh_token, scopes, expires_at, updated_at, client_id FROM provider_tokens WHERE user_id = $1 AND provider = $2
 `
 
 type GetProviderTokensParams struct {
@@ -658,6 +754,7 @@ func (q *Queries) GetProviderTokens(ctx context.Context, arg GetProviderTokensPa
 		&i.Scopes,
 		&i.ExpiresAt,
 		&i.UpdatedAt,
+		&i.ClientID,
 	)
 	return i, err
 }
@@ -938,7 +1035,7 @@ func (q *Queries) ListPatreonSupportedArtists(ctx context.Context, userID uuid.U
 }
 
 const listSessions = `-- name: ListSessions :many
-SELECT id, user_agent, created_at, last_used_at
+SELECT id, user_agent, device_name, created_at, last_used_at
 FROM sessions
 WHERE user_id = $1 AND expires_at > now()
 ORDER BY last_used_at DESC, created_at DESC
@@ -947,6 +1044,7 @@ ORDER BY last_used_at DESC, created_at DESC
 type ListSessionsRow struct {
 	ID         uuid.UUID
 	UserAgent  string
+	DeviceName string
 	CreatedAt  time.Time
 	LastUsedAt time.Time
 }
@@ -963,6 +1061,7 @@ func (q *Queries) ListSessions(ctx context.Context, userID uuid.UUID) ([]ListSes
 		if err := rows.Scan(
 			&i.ID,
 			&i.UserAgent,
+			&i.DeviceName,
 			&i.CreatedAt,
 			&i.LastUsedAt,
 		); err != nil {
@@ -1085,8 +1184,53 @@ func (q *Queries) ListTwitchSubscribedArtists(ctx context.Context, userID uuid.U
 	return items, nil
 }
 
+const liveCodeLinks = `-- name: LiveCodeLinks :many
+SELECT id, code_hash FROM sign_in_links
+WHERE email = $1 AND purpose = $2 AND used_at IS NULL AND code_hash IS NOT NULL
+  AND code_expires_at > $3 AND expires_at > $3 AND code_attempts < $4
+ORDER BY created_at DESC
+`
+
+type LiveCodeLinksParams struct {
+	Email       string
+	Purpose     string
+	Now         *time.Time
+	MaxAttempts int32
+}
+
+type LiveCodeLinksRow struct {
+	ID       uuid.UUID
+	CodeHash []byte
+}
+
+// The unused links for an address and purpose whose code may still be tried.
+func (q *Queries) LiveCodeLinks(ctx context.Context, arg LiveCodeLinksParams) ([]LiveCodeLinksRow, error) {
+	rows, err := q.db.Query(ctx, liveCodeLinks,
+		arg.Email,
+		arg.Purpose,
+		arg.Now,
+		arg.MaxAttempts,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LiveCodeLinksRow
+	for rows.Next() {
+		var i LiveCodeLinksRow
+		if err := rows.Scan(&i.ID, &i.CodeHash); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockProviderTokens = `-- name: LockProviderTokens :one
-SELECT user_id, provider, access_token, refresh_token, scopes, expires_at, updated_at FROM provider_tokens WHERE user_id = $1 AND provider = $2 FOR UPDATE
+SELECT user_id, provider, access_token, refresh_token, scopes, expires_at, updated_at, client_id FROM provider_tokens WHERE user_id = $1 AND provider = $2 FOR UPDATE
 `
 
 type LockProviderTokensParams struct {
@@ -1105,6 +1249,7 @@ func (q *Queries) LockProviderTokens(ctx context.Context, arg LockProviderTokens
 		&i.Scopes,
 		&i.ExpiresAt,
 		&i.UpdatedAt,
+		&i.ClientID,
 	)
 	return i, err
 }
@@ -1204,6 +1349,22 @@ func (q *Queries) SetArtistTwitchAccess(ctx context.Context, arg SetArtistTwitch
 		&i.ImageColor,
 	)
 	return i, err
+}
+
+const setLinkCode = `-- name: SetLinkCode :exec
+UPDATE sign_in_links SET code_hash = $2, code_expires_at = $3
+WHERE token_hash = $1
+`
+
+type SetLinkCodeParams struct {
+	TokenHash     []byte
+	CodeHash      []byte
+	CodeExpiresAt *time.Time
+}
+
+func (q *Queries) SetLinkCode(ctx context.Context, arg SetLinkCodeParams) error {
+	_, err := q.db.Exec(ctx, setLinkCode, arg.TokenHash, arg.CodeHash, arg.CodeExpiresAt)
+	return err
 }
 
 const setPatreonCheckedAt = `-- name: SetPatreonCheckedAt :exec
@@ -1366,6 +1527,33 @@ type UpdateUserEmailParams struct {
 
 func (q *Queries) UpdateUserEmail(ctx context.Context, arg UpdateUserEmailParams) error {
 	_, err := q.db.Exec(ctx, updateUserEmail, arg.ID, arg.Email)
+	return err
+}
+
+const upsertAppleTokens = `-- name: UpsertAppleTokens :exec
+INSERT INTO provider_tokens (user_id, provider, access_token, refresh_token, scopes, expires_at, client_id, updated_at)
+VALUES ($1, 'apple', $2, $3, '{}', $4, $5, now())
+ON CONFLICT (user_id, provider) DO UPDATE
+SET access_token = EXCLUDED.access_token, refresh_token = EXCLUDED.refresh_token,
+    expires_at = EXCLUDED.expires_at, client_id = EXCLUDED.client_id, updated_at = now()
+`
+
+type UpsertAppleTokensParams struct {
+	UserID       uuid.UUID
+	AccessToken  []byte
+	RefreshToken []byte
+	ExpiresAt    time.Time
+	ClientID     string
+}
+
+func (q *Queries) UpsertAppleTokens(ctx context.Context, arg UpsertAppleTokensParams) error {
+	_, err := q.db.Exec(ctx, upsertAppleTokens,
+		arg.UserID,
+		arg.AccessToken,
+		arg.RefreshToken,
+		arg.ExpiresAt,
+		arg.ClientID,
+	)
 	return err
 }
 

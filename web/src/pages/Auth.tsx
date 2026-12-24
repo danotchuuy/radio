@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Navigate, useNavigate, useSearchParams } from 'react-router'
 import { api, isApiError, oauthStartUrl, safeNext } from '../api/client'
-import type { LinkResult, OAuthProvider } from '../api/types'
+import type { AppRedirect, LinkResult, OAuthProvider } from '../api/types'
 import { useSession } from '../app/session'
 import { useSite } from '../app/site'
 import { ActionError, ErrorView, Loading, errorMessage, useTitle } from '../app/states'
 import { useAction, useQuery } from '../app/useQuery'
-import { Button, Card, Link, Notice, TextField } from '../ui'
+import { AppleButton, Button, Card, Link, Notice, TextField } from '../ui'
 
-const PROVIDER_NAME: Record<OAuthProvider, string> = { google: 'Google', discord: 'Discord', twitch: 'Twitch' }
+const PROVIDER_NAME: Record<OAuthProvider, string> = { google: 'Google', discord: 'Discord', apple: 'Apple', twitch: 'Twitch' }
 
 /** The statement shown wherever someone can create an account by continuing. */
 export function AgeAndTerms() {
@@ -54,7 +54,7 @@ export function SignIn() {
 
   const methods = site.signInMethods
   // Twitch only signs in to accounts it was linked to, so it is offered apart from the others.
-  const providers = methods.filter((m): m is 'google' | 'discord' => m === 'google' || m === 'discord')
+  const providers = methods.filter((m): m is 'google' | 'discord' | 'apple' => m === 'google' || m === 'discord' || m === 'apple')
   const twitch = methods.includes('twitch')
 
   return (
@@ -87,10 +87,14 @@ export function SignIn() {
               </form>
             ) : null}
             {providers.length && methods.includes('email') ? <div className="divider-text">or</div> : null}
-            {providers.map((p) => (
+            {providers.map((p) =>
               // A plain navigation: the server redirects to the provider and back.
-              <Button key={p} label={`Continue with ${PROVIDER_NAME[p]}`} href={oauthStartUrl(p, { next })} />
-            ))}
+              p === 'apple' ? (
+                <AppleButton key={p} href={oauthStartUrl(p, { next })} />
+              ) : (
+                <Button key={p} label={`Continue with ${PROVIDER_NAME[p]}`} href={oauthStartUrl(p, { next })} />
+              ),
+            )}
             {twitch ? (
               <div className="stack tight">
                 <Button label="Log in with Twitch" href={oauthStartUrl('twitch', { next })} />
@@ -204,11 +208,19 @@ const AUTH_ERRORS: Record<string, string> = {
   server_error: 'Something went wrong on our side. Try again in a moment.',
 }
 
-type SignupSent = { sentTo: string }
+type SignupSent = { sentTo: string; code?: boolean }
+
+/** Hands a finished sign-up to the app: the sign-in sheet closes when it sees its own scheme. */
+function toApp(result: AppRedirect, setDone: (url: string) => void) {
+  setDone(result.appRedirect)
+  window.location.assign(result.appRedirect)
+}
 
 /**
- * Where a first sign-in with Google or Discord lands: nothing is created until the person
- * keeps the address the service gave, or picks another and opens the link sent to it.
+ * Where a first sign-in with Google, Discord or Apple lands: nothing is created until the person
+ * keeps the address the service gave, or picks another and opens the link sent to it. Inside the
+ * app's sign-in sheet, another address is confirmed with an emailed code instead, and the new
+ * account goes back to the app.
  */
 export function Welcome() {
   useTitle('Create your account')
@@ -218,8 +230,11 @@ export function Welcome() {
   const [email, setEmail] = useState<string | null>(null)
   const [invalid, setInvalid] = useState<string | null>(null)
   const [sent, setSent] = useState<string | null>(null)
+  const [code, setCode] = useState('')
+  const [codeInvalid, setCodeInvalid] = useState<string | null>(null)
+  const [appDone, setAppDone] = useState<string | null>(null)
   const finish = useAction(async (address: string) => {
-    let result: LinkResult | SignupSent
+    let result: LinkResult | AppRedirect | SignupSent
     try {
       result = await api.finishSignup(address)
     } catch (e) {
@@ -228,8 +243,17 @@ export function Welcome() {
       throw e
     }
     if ('sentTo' in result) return setSent(result.sentTo)
+    if ('appRedirect' in result) return toApp(result, setAppDone)
     setMe(result.me)
     navigate(safeNext(result.next), { replace: true })
+  })
+  const finishCode = useAction(async (address: string, typed: string) => {
+    try {
+      toApp(await api.finishSignupCode(address, typed), setAppDone)
+    } catch (e) {
+      if (isApiError(e, 'invalid')) throw new Error(errorMessage(e), { cause: e })
+      throw e
+    }
   })
 
   if (q.data === undefined) {
@@ -250,6 +274,20 @@ export function Welcome() {
 
   const pending = q.data
   const service = PROVIDER_NAME[pending.provider]
+  const inApp = pending.app === true
+
+  if (appDone) {
+    return (
+      <div className="narrow stack" role="status">
+        <h1 className="page-title">Your account is ready</h1>
+        <p>Going back to the app. If it does not open by itself, use the button.</p>
+        <div className="row">
+          <Button label="Return to the app" variant="primary" href={appDone} />
+        </div>
+      </div>
+    )
+  }
+
   const address = email ?? pending.email
   const same = address.trim().toLowerCase() === pending.email.toLowerCase()
   const submit = (e: FormEvent) => {
@@ -264,7 +302,32 @@ export function Welcome() {
     <div className="narrow stack">
       <h1 className="page-title">Create your account</h1>
       <Card padding={5}>
-        {sent ? (
+        {sent && inApp ? (
+          <form
+            className="stack"
+            noValidate
+            onSubmit={(e) => {
+              e.preventDefault()
+              const typed = code.replace(/\s/g, '')
+              if (!/^\d{6}$/.test(typed)) return setCodeInvalid('Enter the 6 digits from the email.')
+              setCodeInvalid(null)
+              void finishCode.run(sent, typed)
+            }}
+          >
+            <h2 className="section-title">Check your email</h2>
+            <p style={{ margin: 0 }} role="status">
+              We have sent a 6-digit code to <strong>{sent}</strong>. Enter it here to finish creating your account. It works once and expires after
+              10 minutes.
+            </p>
+            <TextField label="Code from the email" name="code" autoComplete="one-time-code" value={code} onChange={setCode} error={codeInvalid} required autoFocus />
+            <ActionError error={finishCode.error ?? finish.error} />
+            <div className="row">
+              <Button label="Create my account" variant="primary" type="submit" loading={finishCode.pending} />
+              <Button label="Send a new code" variant="ghost" loading={finish.pending} onClick={() => void finish.run(sent)} />
+              <Button label="Use a different address" variant="ghost" onClick={() => setSent(null)} />
+            </div>
+          </form>
+        ) : sent ? (
           <div className="stack" role="status">
             <h2 className="section-title">Check your email</h2>
             <p style={{ margin: 0 }}>
@@ -291,12 +354,12 @@ export function Welcome() {
               value={address}
               onChange={setEmail}
               error={invalid}
-              description={same ? `Verified by ${service}.` : 'We will email a link to this address to check it is yours.'}
+              description={same ? `Verified by ${service}.` : `We will email a ${inApp ? 'code' : 'link'} to this address to check it is yours.`}
               required
             />
             <ActionError error={finish.error} />
             <div className="row">
-              <Button label={same ? 'Create my account' : 'Email me a link to confirm'} variant="primary" type="submit" loading={finish.pending} />
+              <Button label={same ? 'Create my account' : inApp ? 'Email me a code to confirm' : 'Email me a link to confirm'} variant="primary" type="submit" loading={finish.pending} />
               {!same ? <Button label={`Use ${pending.email}`} variant="ghost" onClick={() => setEmail(null)} /> : null}
             </div>
             <AgeAndTerms />
@@ -304,13 +367,19 @@ export function Welcome() {
         )}
       </Card>
       <p className="muted" style={{ fontSize: 14 }}>
-        Already have an account with another address? <Link to="/login">Log in with it</Link>, then link {service} from your account settings.
+        {inApp ? (
+          <>Already have an account with another address? Close this, log in with it in the app, then link {service} from your account settings on the website.</>
+        ) : (
+          <>
+            Already have an account with another address? <Link to="/login">Log in with it</Link>, then link {service} from your account settings.
+          </>
+        )}
       </p>
     </div>
   )
 }
 
-/** Where the server sends people when signing in with Google, Discord or Twitch fails. */
+/** Where the server sends people when signing in with Google, Discord, Apple or Twitch fails. */
 export function AuthError() {
   useTitle('Sign-in problem')
   const [params] = useSearchParams()

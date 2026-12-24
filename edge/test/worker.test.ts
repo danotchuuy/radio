@@ -82,6 +82,48 @@ describe("token-protected HLS", () => {
     expect((await get(`/hls/${TRACK}/key`, { headers: { Authorization: `Basic ${t}` } })).status).toBe(401);
   });
 
+  it("accepts a segment token in the URL, for segments only (native players)", async () => {
+    const c = claims();
+    const st = await sign({ ...c, scp: "seg" });
+    const play = await sign(c);
+
+    const seg = await get(`/hls/${TRACK}/seg_00001.ts?st=${st}`);
+    expect(seg.status).toBe(200);
+    expect(await text(seg)).toBe("segment-1");
+    expect(seg.headers.get("Cache-Control")).toBe("private, no-store");
+
+    // Never the playlist or the key, whose bearer token stays the protection.
+    expect((await get(`/hls/${TRACK}/key?st=${st}`)).status).toBe(401);
+    expect((await get(`/hls/${TRACK}/index.m3u8?st=${st}`)).status).toBe(401);
+    // A segment token is not a bearer token, anywhere.
+    for (const file of ["key", "index.m3u8", "seg_00001.ts"]) {
+      const r = await get(`/hls/${TRACK}/${file}`, { token: st });
+      expect(r.status, file).toBe(403);
+      expect(await errorCode(r)).toBe("forbidden");
+    }
+    // A play token is not put in a URL.
+    expect((await get(`/hls/${TRACK}/seg_00001.ts?st=${play}`)).status).toBe(403);
+    // Unknown scopes open nothing.
+    expect((await get(`/hls/${TRACK}/key`, { token: await sign({ ...claims(), scp: "all" }) })).status).toBe(403);
+    // The header wins when both are sent.
+    expect((await get(`/hls/${TRACK}/seg_00001.ts?st=${st}`, { token: play })).status).toBe(200);
+  });
+
+  it("checks a segment token like any other", async () => {
+    const cases: Record<string, string> = {
+      "another key": await sign({ ...claims(), scp: "seg" }, { seed: new Uint8Array(32).fill(9) }),
+      expired: await sign({ ...claims({ exp: NOW_MS / 1000 - 1 }), scp: "seg" }),
+      "another issuer": await sign({ ...claims({ iss: "https://elsewhere.test" }), scp: "seg" }),
+      "scope not a string": await sign({ ...claims(), scp: 1 }),
+      empty: "",
+    };
+    for (const [name, st] of Object.entries(cases)) {
+      expect((await get(`/hls/${TRACK}/seg_00001.ts?st=${st}`)).status, name).toBe(401);
+    }
+    const other = await sign({ ...claims({ trk: OTHER_TRACK }), scp: "seg" });
+    expect((await get(`/hls/${TRACK}/seg_00001.ts?st=${other}`)).status).toBe(403);
+  });
+
   it("rejects invalid tokens", async () => {
     const cases: Record<string, string> = {
       garbage: "not-a-token",
@@ -307,6 +349,19 @@ describe("segment rate limit (test config: burst 5, twice real time, 6-second se
     // After the wait it is served again: one segment per 3 seconds.
     expect((await get(seg(5), { token, now: NOW_MS + 3000 })).status).toBe(200);
     expect((await get(seg(6), { token, now: NOW_MS + 3000 })).status).toBe(429);
+  });
+
+  it("counts segment-token requests against the same session", async () => {
+    const c = claims();
+    const bearer = await sign(c);
+    const st = await sign({ ...c, scp: "seg" });
+    // Burst 5, shared whichever way the token comes.
+    for (let i = 0; i < 5; i++) {
+      const r = i % 2 ? await get(seg(i), { token: bearer }) : await get(`${seg(i)}?st=${st}`);
+      expect(r.status, `segment ${i}`).toBe(200);
+    }
+    expect((await get(`${seg(5)}?st=${st}`)).status).toBe(429);
+    expect((await get(seg(5), { token: bearer })).status).toBe(429);
   });
 
   it("follows the session, not the token: a refreshed token does not reset it", async () => {

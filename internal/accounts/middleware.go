@@ -16,20 +16,39 @@ import (
 // Middleware enforces the CSRF header on state-changing /api requests and
 // attaches the caller's web.Identity (anonymous when there is no valid session).
 // A session in use has its expiry pushed out, at most once per touchEvery.
+//
+// The session comes from the cookie, or for an app from `Authorization:
+// Bearer <sessionToken>` on /api, when cookies are ignored. A
+// bearer request needs no CSRF header: a browser cannot attach that header
+// to a cross-site request without a CORS preflight, which the API never
+// allows. A bearer token that is not a live session is 401, so an app knows
+// to sign in again rather than carrying on signed out.
 func (m *Module) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if needsCSRFHeader(r) && r.Header.Get(csrfHeader) != csrfValue {
+		// With a bearer token any cookie is ignored.
+		bearer, isBearer := sessionBearer(r)
+		if !isBearer && needsCSRFHeader(r) && r.Header.Get(csrfHeader) != csrfValue {
 			web.WriteError(w, web.Err(http.StatusForbidden, "forbidden",
 				"This request is missing the "+csrfHeader+" header."))
 			return
 		}
-		c, err := r.Cookie(sessionCookie)
-		if err != nil || c.Value == "" {
-			next.ServeHTTP(w, r)
-			return
+		secret := bearer
+		if !isBearer {
+			c, err := r.Cookie(sessionCookie)
+			if err != nil || c.Value == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			secret = c.Value
 		}
-		row, err := m.q.GetSessionIdentity(r.Context(), hashToken(c.Value))
+		row, err := m.q.GetSessionIdentity(r.Context(), hashToken(secret))
 		if errors.Is(err, pgx.ErrNoRows) {
+			if isBearer {
+				w.Header().Set("WWW-Authenticate", `Bearer realm="api"`)
+				web.WriteError(w, web.Err(http.StatusUnauthorized, "unauthenticated",
+					"This session has ended. Sign in again."))
+				return
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -49,8 +68,8 @@ func (m *Module) Middleware(next http.Handler) http.Handler {
 			switch {
 			case err != nil: // e.g. a read-only standby: the session still works
 				m.log.WarnContext(r.Context(), "accounts: extend session", "err", err)
-			case n == 1:
-				m.setSessionCookie(w, c.Value)
+			case n == 1 && !isBearer:
+				m.setSessionCookie(w, secret)
 			}
 		}
 		id := web.Identity{
@@ -75,6 +94,22 @@ func (m *Module) Middleware(next http.Handler) http.Handler {
 	})
 }
 
+// sessionBearer reads `Authorization: Bearer` on an /api request. ok is
+// false when there is none; a malformed header is a token that matches no
+// session.
+func sessionBearer(r *http.Request) (string, bool) {
+	h := r.Header.Get("Authorization")
+	p := r.URL.Path
+	if h == "" || (p != "/api" && !strings.HasPrefix(p, "/api/")) {
+		return "", false
+	}
+	scheme, token, _ := strings.Cut(strings.TrimSpace(h), " ")
+	if !strings.EqualFold(scheme, "Bearer") {
+		return "", false
+	}
+	return strings.TrimSpace(token), true
+}
+
 func needsCSRFHeader(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
@@ -86,6 +121,11 @@ func needsCSRFHeader(r *http.Request) bool {
 	}
 	// Server-to-server callers that authenticate by signature.
 	if r.Method == http.MethodPost && (p == "/api/stripe/webhook" || p == "/api/ses/notifications") {
+		return false
+	}
+	// Apple posts its sign-in answer (form_post). The state in the signed
+	// cookie, checked against the posted state, guards it instead.
+	if r.Method == http.MethodPost && p == oauthPath+"/apple/callback" {
 		return false
 	}
 	return true

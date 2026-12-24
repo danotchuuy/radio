@@ -218,6 +218,11 @@ func (m *Module) deleteMe(w http.ResponseWriter, r *http.Request) error {
 	if err := forgetPatreon(ctx, q, id.UserID); err != nil {
 		return err
 	}
+	// Apple requires its tokens to be revoked when the account is deleted.
+	revoke, err := m.forgetApple(ctx, tx, q, id.UserID)
+	if err != nil {
+		return err
+	}
 	if _, err := q.SoftDeleteUser(ctx, id.UserID); err != nil {
 		return err
 	}
@@ -235,6 +240,7 @@ func (m *Module) deleteMe(w http.ResponseWriter, r *http.Request) error {
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
+	m.revokeNow(ctx, revoke)
 	m.clearCookie(w)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
@@ -268,7 +274,7 @@ func (m *Module) deleteIdentity(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	provider := r.PathValue("provider")
 	switch provider {
-	case "email", "google", "discord", "twitch", "patreon":
+	case "email", "google", "discord", "twitch", "patreon", "apple":
 	default:
 		return web.ErrNotFound
 	}
@@ -305,11 +311,14 @@ func (m *Module) deleteIdentity(w http.ResponseWriter, r *http.Request) error {
 	if _, err := q.DeleteIdentity(ctx, store.DeleteIdentityParams{UserID: id.UserID, Provider: provider}); err != nil {
 		return err
 	}
+	var revoke *AppleRevokeArgs
 	switch provider {
 	case "twitch":
 		err = forgetTwitch(ctx, q, id.UserID)
 	case "patreon":
 		err = forgetPatreon(ctx, q, id.UserID)
+	case "apple":
+		revoke, err = m.forgetApple(ctx, tx, q, id.UserID)
 	}
 	if err != nil {
 		return err
@@ -325,6 +334,7 @@ func (m *Module) deleteIdentity(w http.ResponseWriter, r *http.Request) error {
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
+	m.revokeNow(ctx, revoke)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
