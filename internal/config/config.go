@@ -6,6 +6,7 @@ package config
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -77,6 +78,15 @@ type Config struct {
 	LyricsSyncLanguage string // a language code, or "auto" to detect it per track
 	LyricsSyncThreads  int
 	WhisperPath        string
+	// Vocal separation before recognition: off unless a separation model is
+	// set. Runs where whisper runs (here, or in the lyrics service). If it
+	// fails or times out, the full mix is heard instead.
+	LyricsSyncSeparationModel   string // a demucs.cpp model, such as /models/ggml-model-htdemucs-4s-f16.bin
+	LyricsSyncSeparationThreads int
+	LyricsSyncSeparationTimeout time.Duration
+	DemucsPath                  string // demucs.cpp's demucs_mt.cpp.main
+	LyricsSyncSeparator         string // another separation program (whisper.Command); empty: demucs.cpp
+	LyricsSyncAllowFrom         string // lyrics service: networks it takes requests from
 	// The lyrics service (radio -mode=lyrics) on another machine. When set,
 	// the worker sends speech there instead of running whisper itself, and
 	// LyricsSyncModel is not needed here.
@@ -137,19 +147,51 @@ func (c *Config) WhisperRunner() whisper.Runner {
 	return whisper.Runner{Path: c.WhisperPath, Model: c.LyricsSyncModel, DTW: dtw, Language: c.LyricsSyncLanguage, Threads: c.LyricsSyncThreads}
 }
 
+func (c *Config) loadSeparation() {
+	c.LyricsSyncSeparationModel = env("LYRICS_SYNC_SEPARATION_MODEL", "")
+	c.LyricsSyncSeparationThreads = int(envInt("LYRICS_SYNC_SEPARATION_THREADS", int64(c.LyricsSyncThreads)))
+	c.LyricsSyncSeparationTimeout = envDur("LYRICS_SYNC_SEPARATION_TIMEOUT", whisper.DefaultSeparateTimeout)
+	c.DemucsPath = env("DEMUCS_PATH", "demucs_mt.cpp.main")
+	c.LyricsSyncSeparator = env("LYRICS_SYNC_SEPARATOR", "")
+}
+
+// Separator separates vocals before recognition on this machine, or nil
+// when separation is off.
+func (c *Config) Separator() whisper.Separator {
+	if c.LyricsSyncSeparationModel == "" {
+		return nil
+	}
+	if c.LyricsSyncSeparator != "" {
+		return whisper.Command{Path: c.LyricsSyncSeparator, Model: c.LyricsSyncSeparationModel, Threads: c.LyricsSyncSeparationThreads}
+	}
+	return whisper.Demucs{Path: c.DemucsPath, Model: c.LyricsSyncSeparationModel, Threads: c.LyricsSyncSeparationThreads}
+}
+
+// LocalRecognizer recognizes on this machine with these settings:
+// separation when it is on, then whisper-cli.
+func (c *Config) LocalRecognizer(log *slog.Logger) whisper.Local {
+	return whisper.Local{FFmpeg: c.FFmpegPath, Hearer: c.WhisperRunner(), Separator: c.Separator(), SeparateTimeout: c.LyricsSyncSeparationTimeout, Log: log}
+}
+
 // LoadLyrics reads the settings of the lyrics service (radio -mode=lyrics):
 // only whisper's, the listening address and the shared token. It needs no
 // database, site or storage settings.
 func LoadLyrics() (*Config, error) {
 	c := &Config{
-		Mode:               "lyrics",
-		ListenAddr:         env("LISTEN_ADDR", ":8090"),
-		LyricsSyncModel:    env("LYRICS_SYNC_MODEL", ""),
-		LyricsSyncDTW:      env("LYRICS_SYNC_DTW", ""),
-		LyricsSyncLanguage: env("LYRICS_SYNC_LANGUAGE", "auto"),
-		LyricsSyncThreads:  int(envInt("LYRICS_SYNC_THREADS", 4)),
-		WhisperPath:        env("WHISPER_PATH", "whisper-cli"),
-		LyricsSyncToken:    env("LYRICS_SYNC_TOKEN", ""),
+		Mode:                "lyrics",
+		ListenAddr:          env("LISTEN_ADDR", ":8090"),
+		LyricsSyncModel:     env("LYRICS_SYNC_MODEL", ""),
+		LyricsSyncDTW:       env("LYRICS_SYNC_DTW", ""),
+		LyricsSyncLanguage:  env("LYRICS_SYNC_LANGUAGE", "auto"),
+		LyricsSyncThreads:   int(envInt("LYRICS_SYNC_THREADS", 4)),
+		WhisperPath:         env("WHISPER_PATH", "whisper-cli"),
+		LyricsSyncToken:     env("LYRICS_SYNC_TOKEN", ""),
+		FFmpegPath:          env("FFMPEG_PATH", "ffmpeg"),
+		LyricsSyncAllowFrom: env("LYRICS_SYNC_ALLOW_FROM", ""),
+	}
+	c.loadSeparation()
+	if _, err := whisper.ParseAllowFrom(c.LyricsSyncAllowFrom); err != nil {
+		return nil, fmt.Errorf("LYRICS_SYNC_ALLOW_FROM: %w", err)
 	}
 	if c.LyricsSyncModel == "" {
 		return nil, fmt.Errorf("LYRICS_SYNC_MODEL is required in lyrics mode")
@@ -249,6 +291,7 @@ func Load() (*Config, error) {
 		EmailFrom:          env("EMAIL_FROM", ""),
 		SESTopicARN:        env("SES_TOPIC_ARN", ""),
 	}
+	c.loadSeparation()
 	if c.DatabaseURL == "" {
 		return nil, fmt.Errorf("DATABASE_URL is required")
 	}

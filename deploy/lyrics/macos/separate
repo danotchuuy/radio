@@ -1,0 +1,85 @@
+#!/bin/sh
+# Separates the vocals of a song for the lyrics service, with sherpa-onnx's
+# sherpa-onnx-offline-source-separation (github.com/k2-fsa/sherpa-onnx,
+# Apache-2.0) and Deezer's Spleeter 2-stems model (MIT). No Python.
+#
+# It follows the separation program contract of the lyrics service
+# (LYRICS_SYNC_SEPARATOR; see internal/whisper/command.go):
+#
+#   separate <model> <music.wav> <vocals.wav>
+#
+#   model       a folder holding Spleeter's vocals.onnx and accompaniment.onnx
+#               (or their .fp16/.int8 variants), or one UVR MDX-Net .onnx file
+#   music.wav   44.1 kHz stereo 16-bit WAV
+#   vocals.wav  written: the vocals alone, 44.1 kHz stereo 16-bit WAV
+#
+# Run in a scratch folder. Settings, from the environment:
+#   RADIO_SEPARATION_THREADS          CPU threads (set by the service)
+#   LYRICS_SYNC_SEPARATION_PROVIDER   cpu (default) or coreml
+#   SHERPA_ONNX_DIR                   where sherpa-onnx is unpacked
+#                                     (default: ../sherpa-onnx next to bin/)
+set -eu
+
+if [ $# -ne 3 ]; then
+	echo "usage: separate <model> <music.wav> <vocals.wav>" >&2
+	exit 2
+fi
+MODEL=$1
+MUSIC=$2
+VOCALS=$3
+
+HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+SHERPA_ONNX_DIR=${SHERPA_ONNX_DIR:-"$HERE/../sherpa-onnx"}
+PROGRAM="$SHERPA_ONNX_DIR/bin/sherpa-onnx-offline-source-separation"
+THREADS=${RADIO_SEPARATION_THREADS:-4}
+PROVIDER=${LYRICS_SYNC_SEPARATION_PROVIDER:-cpu}
+
+if [ ! -x "$PROGRAM" ]; then
+	echo "separate: sherpa-onnx is not installed at $SHERPA_ONNX_DIR (install.sh --with-separation)" >&2
+	exit 69 # EX_UNAVAILABLE
+fi
+case "$PROVIDER" in
+cpu | coreml) ;;
+*)
+	echo "separate: LYRICS_SYNC_SEPARATION_PROVIDER must be cpu or coreml, not $PROVIDER" >&2
+	exit 2
+	;;
+esac
+
+# The first model file in the folder that matches, so the fp16 and int8
+# downloads work as they unpack.
+first() {
+	for f in "$@"; do
+		if [ -f "$f" ]; then
+			echo "$f"
+			return
+		fi
+	done
+}
+
+if [ -d "$MODEL" ]; then
+	V=$(first "$MODEL"/vocals.onnx "$MODEL"/vocals.*.onnx)
+	A=$(first "$MODEL"/accompaniment.onnx "$MODEL"/accompaniment.*.onnx)
+	if [ -z "$V" ] || [ -z "$A" ]; then
+		echo "separate: $MODEL holds no Spleeter vocals.onnx and accompaniment.onnx" >&2
+		exit 66 # EX_NOINPUT
+	fi
+	set -- --spleeter-vocals="$V" --spleeter-accompaniment="$A"
+else
+	set -- --uvr-model="$MODEL"
+fi
+
+# The accompaniment is written too (the program wants somewhere to put it);
+# it stays in the scratch folder, which the service removes.
+"$PROGRAM" "$@" --num-threads="$THREADS" --provider="$PROVIDER" \
+	--input-wav="$MUSIC" --output-vocals-wav="$VOCALS" --output-accompaniment-wav=accompaniment.wav \
+	>separate.log 2>&1 || {
+	status=$?
+	tail -n 5 separate.log >&2
+	exit "$status"
+}
+if [ ! -s "$VOCALS" ]; then
+	tail -n 5 separate.log >&2
+	echo "separate: sherpa-onnx wrote no vocals" >&2
+	exit 70 # EX_SOFTWARE
+fi

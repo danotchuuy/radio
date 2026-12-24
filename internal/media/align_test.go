@@ -175,17 +175,16 @@ func TestWhisperReal(t *testing.T) {
 	if (model == "" && service == "") || audio == "" {
 		t.Skip("RADIO_WHISPER_AUDIO and RADIO_WHISPER_MODEL or RADIO_LYRICS_URL are not set")
 	}
-	var h whisper.Hearer = whisper.Runner{Path: "whisper-cli", Model: model, DTW: whisper.DTWPreset(model), Threads: 4}
+	var r whisper.Recognizer = whisper.Local{FFmpeg: "ffmpeg", Hearer: whisper.Runner{Path: "whisper-cli", Model: model, DTW: whisper.DTWPreset(model), Threads: 4}}
 	if service != "" {
 		// Through the lyrics service, as a worker with LYRICS_SYNC_URL does.
-		h = whisper.Client{URL: service, Token: os.Getenv("RADIO_LYRICS_TOKEN")}
+		r = whisper.Client{URL: service, Token: os.Getenv("RADIO_LYRICS_TOKEN"), FFmpeg: "ffmpeg"}
 	}
-	w := speechTranscriber{FFmpeg: "ffmpeg", Hearer: h}
-	heard, err := w.Transcribe(t.Context(), audio, t.TempDir(), whisper.Prompt(fixtureLines))
+	heard, err := recognizerTranscriber{r}.Transcribe(t.Context(), audio, t.TempDir(), whisper.Prompt(fixtureLines))
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := alignLyrics(fixtureLines, heard)
+	got, err := alignLyrics(fixtureLines, heard.Units)
 	if err != nil {
 		t.Fatal(err)
 	}

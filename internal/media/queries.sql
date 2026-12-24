@@ -222,6 +222,7 @@ WHERE id = $1 AND status IN ('queued', 'running');
 -- name: FinishAutosync :execrows
 UPDATE lyrics_autosyncs
 SET status = sqlc.arg(status), result = sqlc.narg(result), error = sqlc.narg(error),
+    separation = sqlc.narg(separation), separation_error = sqlc.narg(separation_error),
     finished_at = sqlc.arg(now)::timestamptz
 WHERE id = $1 AND status = 'running';
 

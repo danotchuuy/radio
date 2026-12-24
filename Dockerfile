@@ -38,6 +38,25 @@ RUN cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
  && cmake --build build -j --config Release --target whisper-cli \
  && strip build/bin/whisper-cli
 
+# --- demucs.cpp, for optional vocal separation before lyric sync ------------
+# github.com/sevagh/demucs.cpp (MIT), a C++ port of Demucs v4 that needs no
+# Python. Only the multi-threaded program; the model is mounted at run time
+# (LYRICS_SYNC_SEPARATION_MODEL) and is not in the image: the Demucs weights
+# are not licensed for commercial use (deploy/lyrics/README.md). Upstream
+# builds with -march=native, which would crash on an older CPU than the build
+# host's; built here for x86-64-v3 (AVX2, 2013 on), like whisper-cli.
+FROM alpine:3.22 AS demucs
+RUN apk add --no-cache build-base cmake git openblas-dev
+ARG DEMUCS_CPP_COMMIT=4edae497a114de1ccb17ac9b4a2b8fc0144714d7
+RUN git clone https://github.com/sevagh/demucs.cpp /src \
+ && cd /src && git checkout -q ${DEMUCS_CPP_COMMIT} && git submodule update -q --init --recursive
+WORKDIR /src
+ARG BUILD_JOBS=6
+RUN sed -i 's/-march=native/-march=x86-64-v3/' CMakeLists.txt \
+ && cmake -B build -DCMAKE_BUILD_TYPE=Release -DUSE_OPENBLAS=ON \
+ && cmake --build build -j ${BUILD_JOBS} --target demucs_mt.cpp.main \
+ && strip build/demucs_mt.cpp.main
+
 # --- Lyrics service images (radio -mode=lyrics) -----------------------------
 # Not part of the default image. Built with `make lyrics-image`, i.e.
 # --target lyrics. It hears the words in speech files the worker sends
@@ -65,10 +84,14 @@ RUN cmake -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
  && strip /opt/whisper/whisper-cli /opt/whisper/*.so
 
 FROM alpine:3.22 AS lyrics
-RUN apk add --no-cache ca-certificates libstdc++ \
+# ffmpeg: the worker sends the whole track (v2), converted here for
+# separation and for whisper. openblas, libgomp, mimalloc2: demucs.cpp.
+RUN apk add --no-cache ca-certificates libstdc++ ffmpeg openblas libgomp mimalloc2 \
  && addgroup -S -g 10001 radio \
  && adduser -S -u 10001 -G radio -h /home/radio radio
 COPY --from=whisper-cpu-all /opt/whisper/ /opt/whisper/
+COPY --from=demucs /src/build/demucs_mt.cpp.main /usr/local/libexec/demucs_mt.cpp.main
+COPY deploy/image/demucs.sh /usr/local/bin/demucs_mt.cpp.main
 COPY --from=build /out/radio /usr/local/bin/radio
 USER 10001:10001
 WORKDIR /home/radio
@@ -80,15 +103,17 @@ ENTRYPOINT ["/usr/local/bin/radio", "-mode=lyrics"]
 FROM alpine:3.22
 # ffmpeg: upload conversion in worker mode. chromaprint: fpcalc, for the
 # duplicate check on upload. curl: health check and site guard.
-# libstdc++: whisper-cli.
-RUN apk add --no-cache ca-certificates tzdata ffmpeg chromaprint curl libstdc++ \
+# libstdc++: whisper-cli. openblas, libgomp, mimalloc2: demucs.cpp (vocal separation).
+RUN apk add --no-cache ca-certificates tzdata ffmpeg chromaprint curl libstdc++ openblas libgomp mimalloc2 \
  && addgroup -S -g 10001 radio \
  && adduser -S -u 10001 -G radio -h /home/radio radio
 COPY --from=build /out/radio /usr/local/bin/radio
 COPY --from=whisper /src/build/bin/whisper-cli /usr/local/bin/whisper-cli
+COPY --from=demucs /src/build/demucs_mt.cpp.main /usr/local/libexec/demucs_mt.cpp.main
+COPY deploy/image/demucs.sh /usr/local/bin/demucs_mt.cpp.main
 COPY deploy/image/entrypoint.sh /usr/local/bin/radio-entrypoint
 COPY deploy/image/healthcheck.sh /usr/local/bin/radio-healthcheck
-RUN chmod 0755 /usr/local/bin/radio-entrypoint /usr/local/bin/radio-healthcheck
+RUN chmod 0755 /usr/local/bin/radio-entrypoint /usr/local/bin/radio-healthcheck /usr/local/bin/demucs_mt.cpp.main
 USER 10001:10001
 WORKDIR /home/radio
 ENV LISTEN_ADDR=:8080

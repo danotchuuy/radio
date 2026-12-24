@@ -197,21 +197,41 @@ func (r Runner) Hear(ctx context.Context, wav, workDir, prompt string) ([]Unit, 
 // run runs a program. A program that cannot be started at all is a
 // deployment problem; one that runs and fails says why on stderr.
 func run(ctx context.Context, path string, args ...string) error {
+	return runEnv(ctx, nil, path, args...)
+}
+
+// runEnv is run with extra environment variables.
+func runEnv(ctx context.Context, env []string, path string, args ...string) error {
+	return runIn(ctx, "", env, path, args...)
+}
+
+// runIn is runEnv in the directory dir ("" for this one).
+func runIn(ctx context.Context, dir string, env []string, path string, args ...string) error {
+	_, err := runCapture(ctx, dir, env, path, args...)
+	return err
+}
+
+// runCapture is runIn that also returns what the program wrote to stderr.
+func runCapture(ctx context.Context, dir string, env []string, path string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Dir = dir
+	if env != nil {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	if err == nil {
-		return nil
+		return stderr.String(), nil
 	}
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return stderr.String(), ctx.Err()
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		return fmt.Errorf("%s: %s", filepath.Base(path), lastLines(stderr.String(), 3))
+		return stderr.String(), fmt.Errorf("%s: %s", filepath.Base(path), lastLines(stderr.String(), 3))
 	}
-	return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	return stderr.String(), fmt.Errorf("%w: %v", ErrUnavailable, err)
 }
 
 func lastLines(s string, n int) string {

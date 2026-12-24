@@ -233,17 +233,72 @@ marked "Check". Nothing is published until the artist saves. Audio never leaves 
 | `LYRICS_SYNC_LANGUAGE` | `auto` | Language code passed to whisper, or `auto` to detect it per track |
 | `LYRICS_SYNC_THREADS` | `4` | CPU threads for one recognition |
 | `WHISPER_PATH` | `whisper-cli` | The whisper.cpp program. The container image includes it |
-| `LYRICS_SYNC_URL` | empty | Address of the lyrics service on another machine (`radio -mode=lyrics`). When set, the worker sends speech there and needs no model of its own |
+| `LYRICS_SYNC_URL` | empty | Address of the lyrics service on another machine (`radio -mode=lyrics`). When set, the worker sends the track there and needs no model of its own |
 | `LYRICS_SYNC_TOKEN` | empty | Secret shared with the lyrics service |
+| `LYRICS_SYNC_SEPARATION_MODEL` | empty | The separation model: a file or folder the separation program reads, such as Spleeter's folder on the Mac. Set, it turns on vocal separation before recognition (below). Empty turns it off. Set it where whisper runs: on the worker, or on the lyrics service, not on a worker that uses `LYRICS_SYNC_URL` |
+| `LYRICS_SYNC_SEPARATOR` | empty | A separation program that follows the contract below, such as the Mac's `~/radio-lyrics/bin/separate`. Empty: demucs.cpp (`DEMUCS_PATH`) |
+| `LYRICS_SYNC_SEPARATION_PROVIDER` | `cpu` | Mac only, read by `bin/separate`: `cpu` or `coreml` (ONNX Runtime's Core ML provider; see [the Mac guide](../deploy/lyrics/macos/README.md)) |
+| `LYRICS_SYNC_SEPARATION_THREADS` | `LYRICS_SYNC_THREADS` | CPU threads for separation |
+| `LYRICS_SYNC_SEPARATION_TIMEOUT` | `15m` | Longest a separation may take before the full mix is heard instead |
+| `DEMUCS_PATH` | `demucs_mt.cpp.main` | The demucs.cpp program, used when `LYRICS_SYNC_SEPARATOR` is empty. The container images include it |
+| `LYRICS_SYNC_ALLOW_FROM` | empty | Lyrics service only: the networks it takes requests from, comma-separated (`10.20.0.0/16, 192.168.1.7`). Others get 403 before the token is looked at; the machine itself (loopback) always may. Empty: any address with the token |
 
 ### On another machine: the lyrics service
 
 `radio -mode=lyrics` (or the `lyrics` image, `make push-lyrics`) runs only the recogniser, as
-an HTTP service, on a faster machine. The worker
-converts the track with ffmpeg and sends the speech file and a token; everything else stays
-at the site. It needs only `LYRICS_SYNC_MODEL`, `LYRICS_SYNC_TOKEN` and optionally `LISTEN_ADDR`
-(default `:8090`), `LYRICS_SYNC_THREADS`, `LYRICS_SYNC_LANGUAGE` and `LYRICS_SYNC_DTW`; no
-database or site settings. Images, settings and example stacks: [deploy/lyrics](../deploy/lyrics/README.md).
+an HTTP service, on a faster machine. The worker converts the track with ffmpeg to 44.1 kHz
+stereo FLAC and sends it with a token; everything else stays at the site. It needs only
+`LYRICS_SYNC_MODEL`, `LYRICS_SYNC_TOKEN` and optionally `LISTEN_ADDR` (default `:8090`),
+`LYRICS_SYNC_THREADS`, `LYRICS_SYNC_LANGUAGE`, `LYRICS_SYNC_DTW`, `FFMPEG_PATH`,
+`LYRICS_SYNC_ALLOW_FROM` and the separation settings; no database or site settings. At start it
+runs whisper once on a second of silence, so the first artist does not wait for a cold start,
+and `/healthz` then says what whisper computes on (`"backend": "MTL0 (Apple M6)"` or `"cpu"`).
+Images, settings and example stacks: [deploy/lyrics](../deploy/lyrics/README.md). On an
+Apple-silicon Mac it runs natively, with whisper on the GPU:
+[deploy/lyrics/macos](../deploy/lyrics/macos/README.md).
+
+### Vocal separation (optional, off by default)
+
+With `LYRICS_SYNC_SEPARATION_MODEL` set, the track is first split and whisper hears the vocals
+alone. This helps dense mixes with processed vocals, where whisper hears little over the music.
+Two separators are supported:
+
+- **On a Mac** (the lyrics service, [deploy/lyrics/macos](../deploy/lyrics/macos/README.md)):
+  sherpa-onnx (Apache-2.0) with Deezer's Spleeter 2-stems model, whose authors publish it under
+  MIT. `install.sh --with-separation` sets it up; no Python.
+- **In the container images**: demucs.cpp (github.com/sevagh/demucs.cpp, MIT; a C++ port of
+  Demucs v4), with a converted Demucs model. Its weights are not cleared for commercial use
+  (below).
+
+Any other separator can be plugged in with `LYRICS_SYNC_SEPARATOR`: a program run as
+`<program> <model> <music.wav> <vocals.wav>` in a scratch folder, with
+`RADIO_SEPARATION_THREADS` set. It reads 44.1 kHz stereo 16-bit WAV, writes the vocals as any
+WAV file, and exits non-zero with the reason on stderr when it fails. Everything after it is unchanged: the lyrics prompt, DTW word times, matching
+words to lines, "Check" marks, one request at a time, the daily limit, and nothing published
+until the artist saves.
+
+- If separation fails or takes longer than `LYRICS_SYNC_SEPARATION_TIMEOUT`, the full mix is
+  heard instead and the sync still finishes. The request records which was heard
+  (`lyrics_autosyncs.separation`: `vocals`, or `full_mix` with `separation_error`; empty with
+  separation off), and the worker or service logs a warning.
+- With the vocals separated, words heard where the vocals are silent are dropped before matching
+  (whisper invents text over instrumental stretches, sometimes the lyrics prompt itself).
+- **Licences.** Spleeter's authors write that its "source code and pre-trained models are
+  available on github and distributed under a MIT license" and that it was trained on Deezer's
+  own data, not MUSDB (Hennequin et al., JOSS 2020). The repository's README says only that the
+  code is MIT, and requests to Deezer to confirm the models' licence are unanswered; the site's
+  owner decides whether the paper is enough. The Demucs weights are not cleared: their author
+  says "The license of the weights is not clear: MusDB contains some data that were only usable
+  for research purpose" (github.com/adefossez/demucs#license). Do not turn demucs.cpp on for a
+  site that takes money. Details: [deploy/lyrics](../deploy/lyrics/README.md#vocal-separation).
+- Models are not in the repository or the images. Spleeter for sherpa-onnx comes from
+  `https://github.com/k2-fsa/sherpa-onnx/releases/download/source-separation-models/sherpa-onnx-spleeter-2stems.tar.bz2`
+  (75 MB; the Mac installer downloads and checks it). demucs.cpp models (converted Demucs
+  weights) come from `https://huggingface.co/datasets/Retrobear/demucs.cpp/resolve/main/<file>`,
+  for example `ggml-model-htdemucs-4s-f16.bin` (84 MB).
+- Separation needs the track at full rate, so it runs where whisper runs. With `LYRICS_SYNC_URL`
+  the worker always sends the whole track (FLAC, about 25 MB for 4 minutes) and the service
+  decides; a worker needs only the service's address and token, whatever the service runs.
 
 Get a model from the whisper.cpp project, for example:
 

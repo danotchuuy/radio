@@ -37,3 +37,6 @@ go.work.sum
 # (//go:embed all:dist) compiles before the front end has been built.
 web/dist/*
 !web/dist/.gitkeep
+
+# Build output (make build, make lyrics-macos)
+/bin/

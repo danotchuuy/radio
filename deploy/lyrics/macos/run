@@ -1,0 +1,41 @@
+#!/bin/sh
+# Starts the lyrics service (radio -mode=lyrics) on a Mac. launchd runs this
+# at boot (see install.sh); it can also be run by hand to try a setting.
+#
+# Settings are read from ../lyrics.env, so changing one needs no sudo: edit
+# the file and restart the service (install.sh restart).
+set -eu
+
+HOME_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+ENV_FILE="$HOME_DIR/lyrics.env"
+LOG="$HOME_DIR/logs/lyrics.log"
+
+# launchd starts jobs with a bare PATH; Homebrew's programs live here.
+PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+export PATH
+
+mkdir -p "$HOME_DIR/logs" "$HOME_DIR/tmp"
+
+# Keep the log to two files of at most about 20 MB each. When launchd runs
+# this, everything below is written to the log.
+if [ -z "${RADIO_LYRICS_FOREGROUND:-}" ]; then
+	if [ -f "$LOG" ] && [ "$(stat -f %z "$LOG")" -gt 20000000 ]; then
+		mv -f "$LOG" "$LOG.1"
+	fi
+	exec >>"$LOG" 2>&1
+fi
+
+if [ ! -r "$ENV_FILE" ]; then
+	echo "radio-lyrics: $ENV_FILE is missing; run install.sh again" >&2
+	exit 78 # EX_CONFIG: launchd waits before trying again
+fi
+set -a
+# shellcheck disable=SC1090
+. "$ENV_FILE"
+set +a
+
+# Scratch files go to the install folder, not the shared /tmp.
+TMPDIR="$HOME_DIR/tmp"
+export TMPDIR
+
+exec "$HOME_DIR/bin/radio" -mode=lyrics
