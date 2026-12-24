@@ -176,7 +176,7 @@ const createArtist = `-- name: CreateArtist :one
 
 INSERT INTO artists (user_id, slug, name, terms_version, terms_accepted_at)
 VALUES ($1, $2, $3, $4, now())
-RETURNING id, user_id, slug, name, bio, links, image_key, terms_version, terms_accepted_at, stripe_account_id, payouts_enabled, payouts_paused, strikes, suspended_at, created_at, twitch_broadcaster_id, twitch_default_tier, patreon_campaign_id, patreon_min_cents
+RETURNING id, user_id, slug, name, bio, links, image_key, terms_version, terms_accepted_at, stripe_account_id, payouts_enabled, payouts_paused, strikes, suspended_at, created_at, twitch_broadcaster_id, twitch_default_tier, patreon_campaign_id, patreon_min_cents, image_color
 `
 
 type CreateArtistParams struct {
@@ -215,6 +215,7 @@ func (q *Queries) CreateArtist(ctx context.Context, arg CreateArtistParams) (Art
 		&i.TwitchDefaultTier,
 		&i.PatreonCampaignID,
 		&i.PatreonMinCents,
+		&i.ImageColor,
 	)
 	return i, err
 }
@@ -477,7 +478,7 @@ func (q *Queries) EnsureIdentity(ctx context.Context, arg EnsureIdentityParams) 
 }
 
 const getArtist = `-- name: GetArtist :one
-SELECT id, user_id, slug, name, bio, links, image_key, terms_version, terms_accepted_at, stripe_account_id, payouts_enabled, payouts_paused, strikes, suspended_at, created_at, twitch_broadcaster_id, twitch_default_tier, patreon_campaign_id, patreon_min_cents FROM artists WHERE id = $1
+SELECT id, user_id, slug, name, bio, links, image_key, terms_version, terms_accepted_at, stripe_account_id, payouts_enabled, payouts_paused, strikes, suspended_at, created_at, twitch_broadcaster_id, twitch_default_tier, patreon_campaign_id, patreon_min_cents, image_color FROM artists WHERE id = $1
 `
 
 func (q *Queries) GetArtist(ctx context.Context, id uuid.UUID) (Artist, error) {
@@ -503,6 +504,7 @@ func (q *Queries) GetArtist(ctx context.Context, id uuid.UUID) (Artist, error) {
 		&i.TwitchDefaultTier,
 		&i.PatreonCampaignID,
 		&i.PatreonMinCents,
+		&i.ImageColor,
 	)
 	return i, err
 }
@@ -1124,7 +1126,7 @@ UPDATE artists
 SET patreon_campaign_id = $1,
     patreon_min_cents   = $2
 WHERE id = $3
-RETURNING id, user_id, slug, name, bio, links, image_key, terms_version, terms_accepted_at, stripe_account_id, payouts_enabled, payouts_paused, strikes, suspended_at, created_at, twitch_broadcaster_id, twitch_default_tier, patreon_campaign_id, patreon_min_cents
+RETURNING id, user_id, slug, name, bio, links, image_key, terms_version, terms_accepted_at, stripe_account_id, payouts_enabled, payouts_paused, strikes, suspended_at, created_at, twitch_broadcaster_id, twitch_default_tier, patreon_campaign_id, patreon_min_cents, image_color
 `
 
 type SetArtistPatreonAccessParams struct {
@@ -1157,6 +1159,7 @@ func (q *Queries) SetArtistPatreonAccess(ctx context.Context, arg SetArtistPatre
 		&i.TwitchDefaultTier,
 		&i.PatreonCampaignID,
 		&i.PatreonMinCents,
+		&i.ImageColor,
 	)
 	return i, err
 }
@@ -1166,7 +1169,7 @@ UPDATE artists
 SET twitch_broadcaster_id = $1,
     twitch_default_tier   = $2
 WHERE id = $3
-RETURNING id, user_id, slug, name, bio, links, image_key, terms_version, terms_accepted_at, stripe_account_id, payouts_enabled, payouts_paused, strikes, suspended_at, created_at, twitch_broadcaster_id, twitch_default_tier, patreon_campaign_id, patreon_min_cents
+RETURNING id, user_id, slug, name, bio, links, image_key, terms_version, terms_accepted_at, stripe_account_id, payouts_enabled, payouts_paused, strikes, suspended_at, created_at, twitch_broadcaster_id, twitch_default_tier, patreon_campaign_id, patreon_min_cents, image_color
 `
 
 type SetArtistTwitchAccessParams struct {
@@ -1198,6 +1201,7 @@ func (q *Queries) SetArtistTwitchAccess(ctx context.Context, arg SetArtistTwitch
 		&i.TwitchDefaultTier,
 		&i.PatreonCampaignID,
 		&i.PatreonMinCents,
+		&i.ImageColor,
 	)
 	return i, err
 }
@@ -1279,7 +1283,7 @@ SET name  = COALESCE($1, name),
     bio   = COALESCE($2, bio),
     links = COALESCE($3::jsonb, links)
 WHERE id = $4
-RETURNING id, user_id, slug, name, bio, links, image_key, terms_version, terms_accepted_at, stripe_account_id, payouts_enabled, payouts_paused, strikes, suspended_at, created_at, twitch_broadcaster_id, twitch_default_tier, patreon_campaign_id, patreon_min_cents
+RETURNING id, user_id, slug, name, bio, links, image_key, terms_version, terms_accepted_at, stripe_account_id, payouts_enabled, payouts_paused, strikes, suspended_at, created_at, twitch_broadcaster_id, twitch_default_tier, patreon_campaign_id, patreon_min_cents, image_color
 `
 
 type UpdateArtistParams struct {
@@ -1317,6 +1321,7 @@ func (q *Queries) UpdateArtist(ctx context.Context, arg UpdateArtistParams) (Art
 		&i.TwitchDefaultTier,
 		&i.PatreonCampaignID,
 		&i.PatreonMinCents,
+		&i.ImageColor,
 	)
 	return i, err
 }
