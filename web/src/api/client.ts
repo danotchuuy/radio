@@ -272,6 +272,12 @@ export function createApi(options: ApiOptions = {}) {
     startAutosync: (trackId: string, lines: string[]) => post<T.Autosync>(`/api/artist/tracks/${id(trackId)}/lyrics/autosync`, { lines }),
     /** The newest automatic sync of the track; 404 when there has been none. */
     autosync: (trackId: string, signal?: AbortSignal) => get<T.Autosync>(`/api/artist/tracks/${id(trackId)}/lyrics/autosync`, undefined, signal),
+    /** Lyrics found in the artist's uploads that wait for them to confirm or dismiss, newest first. */
+    lyricsToConfirm: (signal?: AbortSignal) => get<{ items: T.LyricsToConfirm[] }>('/api/artist/lyrics/to-confirm', undefined, signal),
+    /** The lyrics found in a track's uploaded file; 404 when none wait (none found, dismissed, or the track has lyrics). */
+    tagLyrics: (trackId: string, signal?: AbortSignal) => get<T.TagLyrics>(`/api/artist/tracks/${id(trackId)}/lyrics/from-tags`, undefined, signal),
+    /** The artist does not want the lyrics found in the file. Saving lyrics confirms them instead. */
+    dismissTagLyrics: (trackId: string) => del(`/api/artist/tracks/${id(trackId)}/lyrics/from-tags`),
     imageUpload: (body: { contentType: string; sizeBytes: number }) =>
       post<T.ImageUploadLink>('/api/artist/image', body),
     imageComplete: (key: string) => post<{ imageUrl: string }>('/api/artist/image/complete', { key }),

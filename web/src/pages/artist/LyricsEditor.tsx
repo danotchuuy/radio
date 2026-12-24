@@ -7,12 +7,13 @@ import { CloseIcon } from '../../app/icons'
 import { useAction } from '../../app/useQuery'
 import { readFileLyrics } from '../../lib/audioTags'
 import { AUDIO_ACCEPT } from './common'
-import { activeLine, formatLyricTime, isLrc, isSection, isSung, isSynced, parseLyrics, parseLyricTime, retime, sectionLabel, toLrc, toPlainText } from '../../lib/lyrics'
+import { activeLine, formatLyricTime, isLrc, isSection, isSung, isSynced, parseLyrics, parseLyricTime, parseTagLyrics, retime, sectionLabel, toLrc, toPlainText } from '../../lib/lyrics'
 import { LyricText, lyricsChanged } from '../../player/Lyrics'
 import { usePlayer, usePlayerState } from '../../player/PlayerContext'
 import { Badge, Button, ConfirmDialog, Dialog, Notice, Spinner, Tabs, TextArea, useToast } from '../../ui'
 
-type Step = 'write' | 'sync'
+export type LyricsStep = 'write' | 'sync'
+type Step = LyricsStep
 
 const isAudio = (f: File) => f.type.startsWith('audio/') || /\.(mp3|m4a|aac|flac|wav|aiff?|ogg|opus|wma)$/i.test(f.name)
 
@@ -36,30 +37,67 @@ function outOfOrder(lines: LyricLine[]): number {
 
 /**
  * Write or import a track's lyrics, then sync them: play the track and tap as each line starts.
- * Times can be typed or nudged by hand afterwards.
+ * Times can be typed or nudged by hand afterwards. A track without lyrics starts from those found
+ * in its uploaded file, if any: they are published only when saved.
  */
-export function LyricsEditor({ track, onClose, onChange }: { track: Track; onClose: () => void; onChange: (t: Track) => void }) {
+export function LyricsEditor({
+  track,
+  onClose,
+  onChange,
+  initialStep = 'write',
+  onDismissTags,
+}: {
+  track: Track
+  onClose: () => void
+  onChange: (t: Track) => void
+  /** The step to open on: 'sync' when suggested times are ready. */
+  initialStep?: Step
+  /** Called when the artist turns down the lyrics found in the file. */
+  onDismissTags?: () => void
+}) {
   const toast = useToast()
-  const [lines, setLines] = useState<LyricLine[] | null>(track.hasLyrics ? null : [])
+  const site = useSite()
+  const [lines, setLines] = useState<LyricLine[] | null>(null)
   const [loadError, setLoadError] = useState<unknown>(null)
-  const [step, setStep] = useState<Step>('write')
+  const [step, setStep] = useState<Step>(initialStep)
   const [removing, setRemoving] = useState(false)
+  // Whether the lines are the ones found in the uploaded file, not saved yet.
+  const [fromTags, setFromTags] = useState(false)
+  // Bumped to start the words box again from new lines.
+  const [version, setVersion] = useState(0)
   // Lines an automatic sync was unsure of, until the artist sets their time.
   const [unsure, setUnsure] = useState<ReadonlySet<number>>(new Set())
 
   useEffect(() => {
-    if (!track.hasLyrics) return
     const ctrl = new AbortController()
-    api.ownLyrics(track.id, ctrl.signal).then(
-      (l) => setLines(l.lines),
-      (e: unknown) => {
-        if (ctrl.signal.aborted) return
-        if (isApiError(e, 'not_found')) setLines([])
-        else setLoadError(e)
-      },
-    )
+    const failed = (e: unknown) => {
+      if (ctrl.signal.aborted) return
+      if (isApiError(e, 'not_found')) setLines([])
+      else setLoadError(e)
+    }
+    if (track.hasLyrics) api.ownLyrics(track.id, ctrl.signal).then((l) => setLines(l.lines), failed)
+    else
+      // Lyrics found in the file are a head start: without them the artist starts from nothing.
+      api.tagLyrics(track.id, ctrl.signal).then(
+        (l) => {
+          setLines(l.lines)
+          setFromTags(true)
+        },
+        () => !ctrl.signal.aborted && setLines([]),
+      )
     return () => ctrl.abort()
   }, [track.id, track.hasLyrics])
+
+  const dismiss = useAction(async () => {
+    await api.dismissTagLyrics(track.id)
+    setFromTags(false)
+    setLines([])
+    setUnsure(new Set())
+    setStep('write')
+    setVersion((v) => v + 1)
+    onDismissTags?.()
+    toast(`The lyrics from the file won’t be used for “${track.title}”`)
+  })
 
   const save = useAction(async () => {
     if (!lines) return
@@ -90,6 +128,15 @@ export function LyricsEditor({ track, onClose, onChange }: { track: Track; onClo
       ) : (
         // Tall lyrics scroll inside the editor, so the controls, notices and Save stay in view.
         <div className="lyrics-editor">
+          {fromTags ? (
+            <Notice
+              tone="info"
+              title="These lyrics came from the uploaded file"
+              action={<Button label="Don’t use them" size="sm" variant="ghost" loading={dismiss.pending} onClick={() => void dismiss.run()} />}
+            >
+              Listeners don’t see them yet. Check the words{site.lyricsAutoSync ? ' and the suggested times' : ''}, then save them to publish them.
+            </Notice>
+          ) : null}
           <Tabs<Step>
             label="Lyrics steps"
             value={step}
@@ -102,6 +149,7 @@ export function LyricsEditor({ track, onClose, onChange }: { track: Track; onClo
           <div className="lyrics-editor-step">
             {step === 'write' ? (
               <WriteStep
+                key={version}
                 lines={lines}
                 setLines={(l) => {
                   setLines(l)
@@ -129,7 +177,7 @@ export function LyricsEditor({ track, onClose, onChange }: { track: Track; onClo
               Fix its time, or sync again from the line above.
             </Notice>
           ) : null}
-          <ActionError error={save.error ?? remove.error} />
+          <ActionError error={save.error ?? remove.error ?? dismiss.error} />
           <div className="row between">
             <div>{track.hasLyrics ? <Button label="Remove lyrics" variant="ghost" onClick={() => setRemoving(true)} /> : null}</div>
             <div className="row">
@@ -179,7 +227,7 @@ function WriteStep({ lines, setLines }: { lines: LyricLine[]; setLines: (l: Lyri
       setReading(true)
       const found = await readFileLyrics(file)
       setReading(false)
-      const parsed = found ? parseLyrics(found) : []
+      const parsed = found ? parseTagLyrics(found) : []
       if (!parsed.length) return setImportError('That audio file has no lyrics in its tags.')
       setLines(parsed)
       setText(toPlainText(parsed))

@@ -46,13 +46,19 @@ const (
 	// The same limits as saved lyrics (catalog).
 	autosyncMaxLines   = 500
 	autosyncMaxLineLen = 300
+
+	// Who asked for a sync (lyrics_autosyncs.source).
+	autosyncFromArtist = "artist"
+	autosyncFromTags   = "tags"
 )
 
 // AutosyncJSON is a request and, once done, its suggestions. Lines are the
 // lines that were sent; Suggestions, one per line, are present when Status
 // is "done".
 type AutosyncJSON struct {
-	Status      string           `json:"status"` // queued, running, done, failed
+	Status string `json:"status"` // queued, running, done, failed
+	// "artist", or "tags" when the site asked, for lyrics found in the upload.
+	Source      string           `json:"source"`
 	Lines       []string         `json:"lines"`
 	Suggestions []LineSuggestion `json:"suggestions,omitempty"`
 	Error       string           `json:"error,omitempty"`
@@ -61,7 +67,7 @@ type AutosyncJSON struct {
 }
 
 func autosyncJSON(a store.LyricsAutosync) AutosyncJSON {
-	out := AutosyncJSON{Status: a.Status, RequestedAt: a.RequestedAt, FinishedAt: a.FinishedAt}
+	out := AutosyncJSON{Status: a.Status, Source: a.Source, RequestedAt: a.RequestedAt, FinishedAt: a.FinishedAt}
 	_ = json.Unmarshal(a.Lines, &out.Lines)
 	if a.Status == "done" {
 		_ = json.Unmarshal(a.Result, &out.Suggestions)
@@ -151,7 +157,7 @@ func (m *Module) handleAutosyncStart(w http.ResponseWriter, r *http.Request) err
 		return err
 	}
 	reqID := uuid.New()
-	if err := qt.InsertAutosync(ctx, store.InsertAutosyncParams{ID: reqID, TrackID: trackID, ArtistID: id.ArtistID, Lines: lines, RequestedAt: now}); err != nil {
+	if err := qt.InsertAutosync(ctx, store.InsertAutosyncParams{ID: reqID, TrackID: trackID, ArtistID: id.ArtistID, Lines: lines, RequestedAt: now, Source: autosyncFromArtist}); err != nil {
 		return err
 	}
 	if m.d.River == nil {
@@ -169,7 +175,7 @@ func (m *Module) handleAutosyncStart(w http.ResponseWriter, r *http.Request) err
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	web.WriteJSON(w, http.StatusAccepted, AutosyncJSON{Status: "queued", Lines: in.Lines, RequestedAt: now})
+	web.WriteJSON(w, http.StatusAccepted, AutosyncJSON{Status: "queued", Source: autosyncFromArtist, Lines: in.Lines, RequestedAt: now})
 	return nil
 }
 

@@ -34,4 +34,5 @@ type LyricsAutosync struct {
 	FinishedAt      *time.Time
 	Separation      *string
 	SeparationError *string
+	Source          string
 }

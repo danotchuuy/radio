@@ -121,6 +121,27 @@ export function parseLyrics(text: string): LyricLine[] {
   return trimBlank(keyed.map(({ l }) => (isSung(l) ? l : { text: l.text, timeMs: null })))
 }
 
+/** Section names Suno glues to the end of the line before them. */
+const GLUED_SECTION = /^(.*[^\s[\]])\s*(\[\s*(?:intro|verse|pre-chorus|prechorus|chorus|post-chorus|bridge|hook|outro|interlude|break|breakdown|build|build-up|drop|instrumental|solo|guitar solo|refrain|end|outro chorus|final chorus)\b[^[\]]*\](?:\s*\[[^[\]]*\])*)$/i
+
+/**
+ * Lines from the lyrics in an audio file's tags, read the way the server reads them
+ * (internal/media/taglyrics.go). Suno writes its section labels stuck to the end of the line
+ * before ("no more waiting time[Verse 1]"): each moves to its own line after a gap. Runs of blank
+ * lines become one gap.
+ */
+export function parseTagLyrics(text: string): LyricLine[] {
+  const out: string[] = []
+  for (const raw of text.replace(/\r\n?/g, '\n').split('\n')) {
+    const line = raw.trim()
+    const m = GLUED_SECTION.exec(line)
+    if (m && !isSection(m[1]!)) out.push(m[1]!.trim(), '', m[2]!.trim())
+    else out.push(line)
+  }
+  const lines = parseLyrics(out.join('\n'))
+  return lines.filter((l, i) => l.text !== '' || (i > 0 && lines[i - 1]!.text !== ''))
+}
+
 function trimBlank(lines: LyricLine[]): LyricLine[] {
   let a = 0
   let b = lines.length

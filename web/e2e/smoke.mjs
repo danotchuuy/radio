@@ -46,6 +46,21 @@ const assert = (cond, msg) => {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 /** A silent 16-bit mono PCM WAV of the given length, for the browser to read the duration of. */
+/** tagged.mp3 with its ID3 tag swapped for one holding a title and unsynced lyrics (USLT), as Suno writes. */
+function sunoMp3(name, title, lyrics) {
+  const base = readFileSync(join(root, 'e2e', 'fixtures', 'tagged.mp3'))
+  const syncsafe = (b) => ((b[6] & 0x7f) << 21) | ((b[7] & 0x7f) << 14) | ((b[8] & 0x7f) << 7) | (b[9] & 0x7f)
+  const audio = base.subarray(10 + syncsafe(base))
+  const frame = (id, body) => { const h = Buffer.alloc(10); h.write(id, 0, 'latin1'); h.writeUInt32BE(body.length, 4); return Buffer.concat([h, body]) }
+  const frames = Buffer.concat([
+    frame('TIT2', Buffer.concat([Buffer.from([0]), Buffer.from(title, 'latin1')])),
+    frame('USLT', Buffer.concat([Buffer.from([0]), Buffer.from('eng', 'latin1'), Buffer.from([0]), Buffer.from(lyrics, 'latin1')])),
+  ])
+  const n = frames.length
+  const head = Buffer.from([0x49, 0x44, 0x33, 3, 0, 0, (n >> 21) & 0x7f, (n >> 14) & 0x7f, (n >> 7) & 0x7f, n & 0x7f])
+  return { name, mimeType: 'audio/mpeg', buffer: Buffer.concat([head, frames, audio]) }
+}
+
 function wav(seconds, rate = 8000) {
   const data = seconds * rate * 2
   const b = Buffer.alloc(44 + data)
@@ -1374,20 +1389,10 @@ try {
     await ap.getByAltText('Artwork for Cover Song').waitFor()
   })
 
-  await step('artist: lyrics in a file’s tags (as Suno writes them) are offered when adding the track, and can be imported in the editor', async () => {
-    // tagged.mp3 with its ID3 tag swapped for one holding a title and unsynced lyrics (USLT).
-    const base = readFileSync(join(root, 'e2e', 'fixtures', 'tagged.mp3'))
-    const syncsafe = (b) => ((b[6] & 0x7f) << 21) | ((b[7] & 0x7f) << 14) | ((b[8] & 0x7f) << 7) | (b[9] & 0x7f)
-    const audio = base.subarray(10 + syncsafe(base))
-    const frame = (id, body) => { const h = Buffer.alloc(10); h.write(id, 0, 'latin1'); h.writeUInt32BE(body.length, 4); return Buffer.concat([h, body]) }
-    const lyrics = '[Verse 1]\r\nNeon on the water\r\n(oh-oh)\r\n\r\n[Chorus]\r\nWe ride the static home\r\nAll the way home'
-    const frames = Buffer.concat([
-      frame('TIT2', Buffer.concat([Buffer.from([0]), Buffer.from('Neon Static', 'latin1')])),
-      frame('USLT', Buffer.concat([Buffer.from([0]), Buffer.from('eng', 'latin1'), Buffer.from([0]), Buffer.from(lyrics, 'latin1')])),
-    ])
-    const n = frames.length
-    const head = Buffer.from([0x49, 0x44, 0x33, 3, 0, 0, (n >> 21) & 0x7f, (n >> 14) & 0x7f, (n >> 7) & 0x7f, n & 0x7f])
-    const suno = { name: 'neon-static.mp3', mimeType: 'audio/mpeg', buffer: Buffer.concat([head, frames, audio]) }
+  await step('artist: lyrics in a file’s tags (as Suno writes them) wait to be confirmed, with suggested times; they can also be imported in the editor', async () => {
+    // Suno glues each section label to the end of the line before it.
+    const lyrics = '[Verse 1]\r\nNeon on the water\r\n(oh-oh)[Chorus]\r\nWe ride the static home\r\nAll the way home'
+    const suno = sunoMp3('neon-static.mp3', 'Neon Static', lyrics)
 
     await ap.goto('/artist/releases')
     await ap.getByRole('button', { name: 'Add a track' }).click()
@@ -1395,14 +1400,30 @@ try {
     await dialog.getByLabel('Audio file').setInputFiles(suno)
     await dialog.getByText(/Filled in from the file/).waitFor()
     assert((await dialog.getByLabel('Title').inputValue()) === 'Neon Static', 'the title was not read from the tags')
-    const useLyrics = dialog.getByLabel('Add the lyrics from the file (4 lines)')
-    assert(await useLyrics.isChecked(), 'the lyrics from the file are not offered by default')
+    await dialog.getByText(/This file has lyrics in its tags \(4 lines\)/).waitFor()
     await dialog.getByRole('button', { name: 'Add and upload' }).click()
+    // Not published: the track has no lyrics until the artist saves them.
+    await ap.getByRole('button', { name: 'Add lyrics for Neon Static' }).waitFor()
+
+    // Once live, it is listed to confirm, and the site syncs it.
+    const confirm = ap.locator('li.item-card', { has: ap.getByRole('button', { name: 'Review lyrics for Neon Static' }) })
+    await confirm.waitFor({ timeout: 20_000 })
+    await confirm.getByText('4 lines').waitFor()
+    await confirm.getByText('Suggested times ready: 4 of 4 lines').waitFor({ timeout: 25_000 })
+    await confirm.getByRole('button', { name: 'Review lyrics for Neon Static' }).click()
+    const review = ap.getByRole('dialog', { name: /Lyrics for/ })
+    await review.getByText('These lyrics came from the uploaded file').waitFor()
+    // Ready suggestions open on the sync step.
+    await review.getByRole('button', { name: 'Use the suggested times' }).click()
+    await review.getByRole('button', { name: 'Save lyrics' }).click()
+    await ap.getByText('Synced lyrics saved for “Neon Static”').first().waitFor()
+    await ap.getByRole('heading', { name: 'Lyrics to confirm' }).waitFor({ state: 'detached' })
     await ap.getByRole('button', { name: 'Edit lyrics for Neon Static' }).click()
     const editor = ap.getByRole('dialog', { name: /Lyrics for/ })
     const words = editor.getByLabel('Lyrics', { exact: true })
     await words.waitFor()
-    assert((await words.inputValue()) === lyrics.replace(/\r\n/g, '\n'), `the saved lyrics differ: ${await words.inputValue()}`)
+    const want = '[Verse 1]\nNeon on the water\n(oh-oh)\n\n[Chorus]\nWe ride the static home\nAll the way home'
+    assert((await words.inputValue()) === want, `the saved lyrics differ: ${await words.inputValue()}`)
     await editor.getByRole('button', { name: 'Cancel' }).click()
 
     // A track without lyrics: import them from the audio file in the editor.
@@ -1419,6 +1440,45 @@ try {
     await again.getByLabel(/Or import them from a lyrics file/).setInputFiles(join(root, 'e2e', 'fixtures', 'tagged.mp3'))
     await again.getByText('That audio file has no lyrics in its tags.').waitFor()
     await again.getByRole('button', { name: 'Cancel' }).click()
+  })
+
+  await step('artist: upload several tracks at once; tags fill each, refused files are left out, and lyrics found can be dismissed', async () => {
+    await ap.goto('/artist/releases')
+    await ap.getByRole('button', { name: 'Upload several tracks' }).click()
+    const dialog = ap.getByRole('dialog', { name: 'Upload several tracks' })
+    await dialog.getByLabel('Audio files').setInputFiles([
+      { name: 'tagged.mp3', mimeType: 'audio/mpeg', buffer: readFileSync(join(root, 'e2e', 'fixtures', 'tagged.mp3')) },
+      sunoMp3('second-static.mp3', 'Second Static', 'First line here\nSecond line here[Chorus]\nThird line'),
+      { name: 'long.wav', mimeType: 'audio/wav', buffer: wav(21 * 60, 4000) },
+    ])
+    const harbour = dialog.getByLabel('Title for tagged.mp3')
+    await harbour.waitFor()
+    await dialog.getByText('“long.wav” can’t be uploaded').waitFor()
+    await dialog.getByLabel('Title for second-static.mp3').waitFor()
+    assert((await harbour.inputValue()) === 'Harbour Lights', 'the title was not read from the tags')
+    assert((await dialog.getByLabel('Title for second-static.mp3').inputValue()) === 'Second Static', 'the second title was not read from the tags')
+    await harbour.fill('Bulk Harbour')
+    assert(await dialog.getByLabel('Use the cover in each file as its track’s artwork').isChecked(), 'covers are not used by default outside a release')
+    await dialog.getByText(/1 file has lyrics in its tags/).waitFor()
+    await dialog.screenshot({ path: join(out, 'artist-bulk-upload.png') })
+    await dialog.getByRole('button', { name: 'Remove long.wav' }).click()
+    await dialog.getByRole('button', { name: 'Add 2 tracks' }).click()
+    await ap.getByText('Added 2 tracks. Their uploads have started.').first().waitFor()
+    await ap.getByAltText('Artwork for Bulk Harbour').waitFor()
+    await ap.locator('strong', { hasText: /^Second Static$/ }).waitFor()
+
+    const confirm = ap.locator('li.item-card', { has: ap.getByRole('button', { name: 'Review lyrics for Second Static' }) })
+    await confirm.waitFor({ timeout: 25_000 })
+    await confirm.getByText('3 lines').waitFor()
+    await confirm.getByRole('button', { name: 'Dismiss lyrics for Second Static' }).click()
+    await ap.getByText('The lyrics from the file won’t be used for “Second Static”').first().waitFor()
+    await ap.getByRole('heading', { name: 'Lyrics to confirm' }).waitFor({ state: 'detached' })
+    // Dismissed lyrics are not offered in the editor either.
+    await ap.getByRole('button', { name: 'Add lyrics for Second Static' }).click()
+    const editor = ap.getByRole('dialog', { name: /Lyrics for/ })
+    await editor.getByText('No lyrics yet.').waitFor()
+    assert((await editor.getByText('These lyrics came from the uploaded file').count()) === 0, 'dismissed lyrics were offered')
+    await editor.getByRole('button', { name: 'Cancel' }).click()
   })
 
   await step('artist: a track in no release can be added to a release', async () => {

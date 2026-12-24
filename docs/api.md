@@ -233,11 +233,37 @@ line starts, which the editor applies and the artist checks before saving.
 
 ```ts
 type Autosync = { status: 'queued'|'running'|'done'|'failed';
+  source: 'artist'|'tags';                   // tags: the site asked, for lyrics found in the upload
   lines: string[];                           // the lines sent, trimmed
   suggestions?: { timeMs: number | null;     // one per line, when done; null: not found
                   sure: boolean }[];         // false: ask the artist to check it
   error?: string;                            // when failed, for the artist
   requestedAt: string; finishedAt?: string }
+```
+
+Lyrics from the upload's tags (media). Conversion reads the uploaded file's tags with ffmpeg (`lyrics`,
+then `lyrics-eng`, the name ffmpeg gives an English ID3 USLT frame, then any other `lyrics-XXX`, then
+`unsyncedlyrics`) and turns the text into lines: LRC times are kept (all dropped when they go
+backwards), LRC header tags are skipped, runs of blank lines become one gap, and a section label glued to
+the end of a line, the way Suno writes them (`no more waiting time[Verse 1]`), moves to its own line after
+a gap. Lyrics with no sung line, or over the limits of saved lyrics, are not kept. They are kept only
+while the track has no lyrics, and never published: listeners see them once the artist saves them through
+`PUT /api/artist/tracks/{id}/lyrics`, which confirms them; until then they can be dismissed. A new upload
+replaces them and offers them again even if dismissed. A file whose tags cannot be read converts as usual.
+When the track goes live (or an admin releases a held upload), the site asks for an automatic sync of
+them (`source: 'tags'`) when syncing is on, the lyrics lack times, the track is at most 30 min and the
+words are within the alignment limit. Such requests do not count towards the artist's 20 a day.
+
+| Route | Guard | Body → Response |
+| --- | --- | --- |
+| `GET /api/artist/lyrics/to-confirm` | artist | → `{items: LyricsToConfirm[]}`: lyrics found in the artist's uploads, not dismissed, whose track has no lyrics and is not withdrawn or taken down; newest first, at most 200 |
+| `GET /api/artist/tracks/{id}/lyrics/from-tags` | artist (own) | → `TagLyrics`; 404 when none wait (none found, dismissed, or the track has lyrics) |
+| `DELETE /api/artist/tracks/{id}/lyrics/from-tags` | artist (own) | → 204: dismissed. 404 when none wait |
+
+```ts
+type TagLyrics = { lines: LyricLine[]; synced: boolean }   // as Lyrics; synced: every sung line has a time
+type LyricsToConfirm = TagLyrics & { track: Track; foundAt: string;
+  autosync: Autosync | null }                // the track's newest sync, whoever asked
 ```
 Scheduled releases: `publishAt` (RFC 3339, in the future, at most a year ahead, kept to the minute;
 422 otherwise) hides a release and its tracks from the public until that time: public routes, search,

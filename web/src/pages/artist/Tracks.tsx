@@ -4,14 +4,15 @@ import { api } from '../../api/client'
 import type { Credit, Track } from '../../api/types'
 import { ActionError, errorMessage, ErrorView, Loading } from '../../app/states'
 import { useAction, useQuery } from '../../app/useQuery'
-import { readFileDetails } from '../../lib/audioTags'
-import { isSung, isSynced, parseLyrics } from '../../lib/lyrics'
+import { readFileDetails, type FileDetails } from '../../lib/audioTags'
+import { isSung, isSynced, parseTagLyrics } from '../../lib/lyrics'
 import { formatDuration } from '../../lib/format'
 import { readAudioDuration } from '../../lib/audioDuration'
 import { checkAudioFile, formatBytes, minutesText } from '../../lib/limits'
 import { cleanISRC, formatISRC, isBlank, ISRC_PROBLEM } from '../../lib/identifiers'
 import { Button, Checkbox, ConfirmDialog, Dialog, EmptyState, Notice, Progress, Select, TextArea, TextField, useToast } from '../../ui'
 import { putFile } from '../../api/upload'
+import { CloseIcon } from '../../app/icons'
 import { AUDIO_ACCEPT, contentTypeOf, IMAGE_ACCEPT, TrackStatusBadge, useTrackPolling, useUpload } from './common'
 import { LyricsEditor } from './LyricsEditor'
 import { PictureEditor, type PreviewSpec } from './PictureEditor'
@@ -77,10 +78,10 @@ function TrackDialog(props: {
   const [taggedNumber, setTaggedNumber] = useState<number | null>(null)
   const [cover, setCover] = useState<Blob | null>(null)
   const [coverUse, setCoverUse] = useState<CoverUse>('none')
-  // Lyrics found in the file's tags, offered for the new track.
+  // Lyrics found in the file's tags. The server reads them too, once the file is converted, and
+  // keeps them for the artist to confirm: they are not published from here.
   const [fileLyrics, setFileLyrics] = useState<string | null>(null)
-  const [useLyrics, setUseLyrics] = useState(true)
-  const lyricLines = fileLyrics ? parseLyrics(fileLyrics) : []
+  const lyricLines = fileLyrics ? parseTagLyrics(fileLyrics) : []
   const [refused, setRefused] = useState<string | null>(null)
   const limits = useUploadLimits()?.data
   const latest = useRef(0)
@@ -120,7 +121,6 @@ function TrackDialog(props: {
     setCover(d.cover)
     setCoverUse(d.cover ? coverChoices(props.artwork)[0]!.value : 'none')
     setFileLyrics(d.lyrics)
-    setUseLyrics(true)
     setFilled(d.fromTags ? 'Filled in from the file’s tags. Check the details before adding.' : 'This file has no title tag, so the title comes from its name.')
   }
 
@@ -161,15 +161,6 @@ function TrackDialog(props: {
           toast('The cover in the file could not be used. You can add artwork yourself below.', { tone: 'error' })
         }
       }
-      if (useLyrics && lyricLines.some(isSung)) {
-        // Like the cover: the track is created either way.
-        try {
-          await api.saveLyrics(saved.id, lyricLines)
-          saved = { ...saved, hasLyrics: true }
-        } catch (e) {
-          toast(`“${saved.title}” was added without the lyrics from the file. ${errorMessage(e)}`, { tone: 'error' })
-        }
-      }
       props.onSaved(saved, file ?? undefined)
     }
     props.onClose()
@@ -205,12 +196,9 @@ function TrackDialog(props: {
               </div>
             ) : null}
             {lyricLines.some(isSung) ? (
-              <Checkbox
-                label={`Add the lyrics from the file (${lyricLines.filter(isSung).length} lines${isSynced(lyricLines) ? ', already synced' : ''})`}
-                description="You can edit them and sync them to the music afterwards."
-                checked={useLyrics}
-                onChange={setUseLyrics}
-              />
+              <span className="muted" style={{ fontSize: 14 }}>
+                This file has lyrics in its tags ({lyricLines.filter(isSung).length} lines{isSynced(lyricLines) ? ', already synced' : ''}). Once it is converted they wait under “Lyrics to confirm” on Your music, so you can check them before listeners see them.
+              </span>
             ) : null}
           </div>
         )}
@@ -534,10 +522,194 @@ function ExistingTracksDialog(props: { open: boolean; onClose: () => void; relea
   )
 }
 
+/** A file chosen in the bulk upload dialog, and what was read from it. */
+type BulkFile = { key: number; file: File; title: string; details: FileDetails | null; problem: string | null; reading: boolean }
+
+/**
+ * Adds several tracks at once from their audio files. Each file's tags fill in its track, as in
+ * the single dialog; the tracks are created one at a time, and each row uploads its own file.
+ */
+function BulkUploadDialog(props: {
+  onClose: () => void
+  releaseId?: string
+  nextPosition: number
+  usedPositions: number[]
+  artwork?: ReleaseArtwork
+  onSaved: (t: Track, file: File) => void
+}) {
+  const toast = useToast()
+  const limits = useUploadLimits()?.data
+  const [items, setItems] = useState<BulkFile[]>([])
+  const [useCovers, setUseCovers] = useState(true)
+  const [stopped, setStopped] = useState<string | null>(null)
+  const nextKey = useRef(0)
+  const update = (key: number, patch: Partial<BulkFile>) => setItems((all) => all.map((x) => (x.key === key ? { ...x, ...patch } : x)))
+
+  const choose = async (files: File[]) => {
+    setStopped(null)
+    const added = files.map((file) => ({ key: nextKey.current++, file, title: '', details: null, problem: null, reading: true }))
+    setItems((all) => [...all, ...added])
+    // One at a time: each read decodes part of the file.
+    for (const it of added) {
+      const problem = limits ? await checkAudioFile(it.file, limits, readAudioDuration) : null
+      if (problem) {
+        update(it.key, { problem, reading: false })
+        continue
+      }
+      const details = await readFileDetails(it.file)
+      update(it.key, { details, title: details.title, reading: false })
+    }
+  }
+
+  const ready = items.filter((x) => !x.reading && !x.problem)
+  const refused = items.filter((x) => x.problem)
+  const reading = items.some((x) => x.reading)
+  const left = limits ? Math.max(0, limits.tracksPerDay - limits.tracksToday) : null
+  const untitled = ready.some((x) => !x.title.trim())
+  const covers = ready.filter((x) => x.details?.cover).length
+  const withLyrics = ready.filter((x) => x.details?.lyrics && parseTagLyrics(x.details.lyrics).some(isSung)).length
+
+  const save = useAction(async () => {
+    setStopped(null)
+    const used = new Set(props.usedPositions)
+    let releaseArt = props.artwork?.has ?? true
+    let done = 0
+    for (const [i, it] of ready.entries()) {
+      const d = it.details
+      try {
+        // A tagged track number is used in a release when it is free; otherwise the next place.
+        let position = props.nextPosition + i
+        if (props.releaseId && d?.trackNumber && !used.has(d.trackNumber)) position = d.trackNumber
+        while (used.has(position)) position++
+        used.add(position)
+        let saved = await api.createTrack({ title: it.title.trim(), credits: d?.credits ?? [], releaseId: props.releaseId, position })
+        if (d?.isrc) {
+          try {
+            saved = await api.updateTrack(saved.id, { isrc: d.isrc })
+          } catch (e) {
+            toast(`“${saved.title}” was added without its ISRC. ${errorMessage(e)}`, { tone: 'error' })
+          }
+        }
+        const cover = d?.cover
+        if (cover) {
+          // The track is created either way: a problem with a picture must not stop the rest.
+          try {
+            if (props.releaseId && props.artwork && !releaseArt) {
+              const link = await api.artworkUpload(props.releaseId, { contentType: cover.type, sizeBytes: cover.size })
+              await putFile(link, cover).done
+              props.artwork.onChanged((await api.artworkComplete(props.releaseId, link.key)).artworkUrl)
+              releaseArt = true
+            } else if (!props.releaseId && useCovers) {
+              const link = await api.trackArtworkUpload(saved.id, { contentType: cover.type, sizeBytes: cover.size })
+              await putFile(link, cover).done
+              saved = await api.trackArtworkComplete(saved.id, link.key)
+            }
+          } catch {
+            toast(`The cover in “${it.file.name}” could not be used.`, { tone: 'error' })
+          }
+        }
+        props.onSaved(saved, it.file)
+        done++
+        setItems((all) => all.filter((x) => x.key !== it.key))
+      } catch (e) {
+        setStopped(`${done === 0 ? 'No tracks were added' : `${done} of ${ready.length} tracks were added`}. “${it.title.trim()}” could not be added: ${errorMessage(e)}`)
+        return
+      }
+    }
+    toast(done === 1 ? 'Added 1 track. Its upload has started.' : `Added ${done} tracks. Their uploads have started.`)
+    props.onClose()
+  })
+
+  return (
+    <Dialog open onClose={props.onClose} title="Upload several tracks" subtitle="Each file becomes a track, filled in from its tags. Check the titles, then add them." width={720}>
+      <form
+        className="stack"
+        noValidate
+        onSubmit={(e: FormEvent) => {
+          e.preventDefault()
+          if (ready.length && !untitled && !reading) void save.run()
+        }}
+      >
+        <div className="stack tight">
+          <label htmlFor="bulk-files">Audio files</label>
+          <input
+            id="bulk-files"
+            className="file-input"
+            type="file"
+            multiple
+            accept={AUDIO_ACCEPT}
+            onChange={(e) => {
+              const files = [...(e.target.files ?? [])]
+              e.target.value = ''
+              if (files.length) void choose(files)
+            }}
+          />
+          <span className="muted" style={{ fontSize: 14 }}>
+            Upload the best quality you have: WAV, FLAC or AIFF{limits ? `, each up to ${formatBytes(limits.maxFileBytes)} and ${minutesText(limits.maxMinutes)}` : ''}.
+          </span>
+        </div>
+        {items.length ? (
+          <ul className="list-plain bulk-files">
+            {items.map((it) => (
+              <li key={it.key} className="row" style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  {it.reading ? (
+                    <span className="muted" role="status">Reading “{it.file.name}”…</span>
+                  ) : it.problem ? (
+                    <Notice tone="error" title={`“${it.file.name}” can’t be uploaded`}>{it.problem}</Notice>
+                  ) : (
+                    <TextField
+                      label={`Title for ${it.file.name}`}
+                      value={it.title}
+                      onChange={(v) => update(it.key, { title: v })}
+                      required
+                      error={!it.title.trim() ? 'Enter a title.' : null}
+                    />
+                  )}
+                </div>
+                <Button label={`Remove ${it.file.name}`} size="sm" variant="ghost" icon={<CloseIcon />} iconOnly disabled={save.pending} onClick={() => setItems((all) => all.filter((x) => x.key !== it.key))} />
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {left !== null && ready.length > left ? (
+          <Notice tone="warning" title={left === 0 ? 'You can’t add more tracks today' : `You can add ${left} more ${left === 1 ? 'track' : 'tracks'} today`}>
+            Tracks past your daily limit of {limits!.tracksPerDay} will be refused. Remove some files, or add the rest tomorrow.
+          </Notice>
+        ) : null}
+        {covers > 0 && !props.releaseId ? (
+          <Checkbox label="Use the cover in each file as its track’s artwork" checked={useCovers} onChange={setUseCovers} />
+        ) : null}
+        {covers > 0 && props.releaseId && props.artwork && !props.artwork.has ? (
+          <span className="muted" style={{ fontSize: 14 }}>The release has no artwork yet: the first cover found in these files becomes its artwork.</span>
+        ) : null}
+        {withLyrics > 0 ? (
+          <span className="muted" style={{ fontSize: 14 }}>
+            {withLyrics === 1 ? '1 file has' : `${withLyrics} files have`} lyrics in its tags. Once converted, they wait under “Lyrics to confirm” on Your music.
+          </span>
+        ) : null}
+        {refused.length && ready.length ? <span className="muted" style={{ fontSize: 14 }}>Files that can’t be uploaded are left out.</span> : null}
+        {stopped ? <div role="alert"><Notice tone="error" title="Adding stopped">{stopped}</Notice></div> : null}
+        <div className="row end">
+          <Button label="Cancel" onClick={props.onClose} />
+          <Button
+            label={ready.length > 1 ? `Add ${ready.length} tracks` : 'Add track'}
+            variant="primary"
+            type="submit"
+            loading={save.pending}
+            disabled={reading || ready.length === 0 || untitled}
+          />
+        </div>
+      </form>
+    </Dialog>
+  )
+}
+
 /** A list of the artist's own tracks with add, edit, upload and delete. */
 export function TrackManager({ tracks, releaseId, onTracks, artwork }: { tracks: Track[]; releaseId?: string; onTracks: (update: (prev: Track[]) => Track[]) => void; artwork?: ReleaseArtwork }) {
   const [adding, setAdding] = useState(false)
   const [choosing, setChoosing] = useState(false)
+  const [bulk, setBulk] = useState(false)
   // Files chosen in the add dialog, waiting for their track's row to upload them.
   const [files, setFiles] = useState<Record<string, File>>({})
   const sorted = [...tracks].sort((a, b) => a.position - b.position)
@@ -555,6 +727,7 @@ export function TrackManager({ tracks, releaseId, onTracks, artwork }: { tracks:
       )}
       <div className="row">
         <Button label="Add a track" variant={sorted.length ? 'secondary' : 'primary'} onClick={() => setAdding(true)} />
+        <Button label="Upload several tracks" onClick={() => setBulk(true)} />
         {releaseId ? <Button label="Add existing tracks" onClick={() => setChoosing(true)} /> : null}
       </div>
       {adding ? (
@@ -567,6 +740,19 @@ export function TrackManager({ tracks, releaseId, onTracks, artwork }: { tracks:
           artwork={releaseId ? artwork : undefined}
           onSaved={(t, file) => {
             if (file) setFiles((f) => ({ ...f, [t.id]: file }))
+            onTracks((prev) => [...prev, t])
+          }}
+        />
+      ) : null}
+      {bulk ? (
+        <BulkUploadDialog
+          onClose={() => setBulk(false)}
+          releaseId={releaseId}
+          nextPosition={nextPosition}
+          usedPositions={sorted.map((t) => t.position)}
+          artwork={releaseId ? artwork : undefined}
+          onSaved={(t, file) => {
+            setFiles((f) => ({ ...f, [t.id]: file }))
             onTracks((prev) => [...prev, t])
           }}
         />

@@ -25,6 +25,15 @@ type Module struct {
 	d    *app.Deps
 	q    *store.Queries
 	urls URLs
+	// Called after an artist saves a track's lyrics; nil does nothing.
+	lyricsSaved func(ctx context.Context, trackID uuid.UUID) error
+}
+
+// SetLyricsSavedHook is called after an artist saves a track's lyrics
+// (internal/media forgets the lyrics it found in the upload's tags, which
+// saving confirms). Call before serving.
+func (m *Module) SetLyricsSavedHook(f func(ctx context.Context, trackID uuid.UUID) error) {
+	m.lyricsSaved = f
 }
 
 func New(d *app.Deps) *Module {

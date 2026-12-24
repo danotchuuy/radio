@@ -105,6 +105,8 @@ func (m *Module) convert(ctx context.Context, trackID uuid.UUID, wantETag string
 	if err := m.download(ctx, originalKey(trackID), src, wantETag); err != nil {
 		return err
 	}
+	// Lyrics in the file's tags wait for the artist to confirm them.
+	tagLines := m.readTagLyrics(ctx, trackID, src)
 
 	key := make([]byte, 16)
 	if _, err := rand.Read(key); err != nil {
@@ -227,6 +229,9 @@ func (m *Module) convert(ctx context.Context, trackID uuid.UUID, wantETag string
 			return err
 		}
 	}
+	if _, err := m.storeTagLyrics(ctx, store.New(tx), trackID, tagLines); err != nil {
+		return err
+	}
 	if match != nil {
 		if err := store.New(tx).InsertUploadMatch(ctx, store.InsertUploadMatchParams{TrackID: trackID, MatchedTrackID: match.TrackID, Score: float32(match.Score), Reason: match.Reason}); err != nil {
 			return err
@@ -243,6 +248,10 @@ func (m *Module) convert(ctx context.Context, trackID uuid.UUID, wantETag string
 		Actor: "system", Action: "track.live", SubjectType: "track", SubjectID: trackID.String(),
 		Details: map[string]any{"durationMs": duration.Milliseconds(), "segments": segments},
 	}); err != nil {
+		return err
+	}
+	// A held upload is synced when an admin releases it.
+	if err := m.queueTagAutosync(ctx, tx, trackID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

@@ -224,12 +224,19 @@ export type LineSuggestion = { timeMs: number | null; sure: boolean }
 /** The newest automatic sync of a track: `suggestions`, one per line sent, once `done`. */
 export type Autosync = {
   status: 'queued' | 'running' | 'done' | 'failed'
+  /** `tags` when the site asked, for lyrics found in the uploaded file; `artist` otherwise. */
+  source: 'artist' | 'tags'
   lines: string[]
   suggestions?: LineSuggestion[]
   error?: string
   requestedAt: string
   finishedAt?: string
 }
+
+/** Lyrics found in an uploaded file's tags, waiting for the artist: not shown to listeners. */
+export type TagLyrics = { lines: LyricLine[]; synced: boolean }
+/** A track whose upload had lyrics in its tags, with the newest automatic sync of the track. */
+export type LyricsToConfirm = TagLyrics & { track: Track; foundAt: string; autosync: Autosync | null }
 
 /** A one-time storage link. Send every header in `headers` and a body of exactly `sizeBytes`. */
 export type UploadLink = { uploadUrl: string; method: 'PUT'; headers: Record<string, string>; expiresAt: string }

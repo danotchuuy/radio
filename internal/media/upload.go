@@ -264,6 +264,12 @@ func (m *Module) writeTrack(ctx context.Context, w http.ResponseWriter, trackID 
 	if err != nil {
 		return err
 	}
+	web.WriteJSON(w, http.StatusOK, m.trackView(t))
+	return nil
+}
+
+// trackView is the Track of a GetTrackView row.
+func (m *Module) trackView(t store.GetTrackViewRow) trackJSON {
 	credits := json.RawMessage(t.Credits)
 	if len(credits) == 0 {
 		credits = json.RawMessage("[]")
@@ -272,7 +278,7 @@ func (m *Module) writeTrack(ctx context.Context, w http.ResponseWriter, trackID 
 	if t.TrackArtworkKey != nil {
 		artwork, color = t.TrackArtworkKey, t.TrackArtworkColor
 	}
-	web.WriteJSON(w, http.StatusOK, trackJSON{
+	return trackJSON{
 		ID: t.ID,
 		Artist: artistCardJSON{
 			ID: t.ArtistID, Slug: t.ArtistSlug, Name: t.ArtistName, ImageURL: m.mediaURLPtr(t.ArtistImageKey),
@@ -283,8 +289,7 @@ func (m *Module) writeTrack(ctx context.Context, w http.ResponseWriter, trackID 
 		ArtworkColor: artworkColorOrNil(artwork, color),
 		OwnArtwork:   t.TrackArtworkKey != nil,
 		HasLyrics:    t.HasLyrics,
-	})
-	return nil
+	}
 }
 
 // --- Images: release artwork and the artist's picture -----------------------

@@ -223,7 +223,8 @@ func newEnv(t *testing.T, opts ...envOpt) *env {
 		IPHashSalt:      "test-salt",
 		FFmpegPath:      "ffmpeg",
 	}
-	o := Options{Storage: storage, Now: clock.Now, Rules: &AbuseRules{MaxSimultaneousSessions: 2, MaxCreditedPlaysPerTrackPerDay: 3}}
+	// No test reads tags with ffmpeg unless it asks to (withTags).
+	o := Options{Storage: storage, Now: clock.Now, TagReader: &fakeTagReader{}, Rules: &AbuseRules{MaxSimultaneousSessions: 2, MaxCreditedPlaysPerTrackPerDay: 3}}
 	for _, f := range opts {
 		f(cfg, &o)
 	}
