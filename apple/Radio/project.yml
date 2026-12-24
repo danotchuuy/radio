@@ -16,6 +16,7 @@ settings:
     CODE_SIGN_STYLE: Automatic
     GENERATE_INFOPLIST_FILE: "NO"
     ENABLE_USER_SCRIPT_SANDBOXING: "YES"
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 
 targets:
   Radio-iOS:
@@ -23,6 +24,7 @@ targets:
     platform: iOS
     sources:
       - Sources
+      - Resources/Assets.xcassets
     info:
       path: Resources/Info-iOS.plist
       properties:
@@ -36,6 +38,13 @@ targets:
             CFBundleURLSchemes: [$(RADIO_AUTH_SCHEME)]
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
+        # App Store validation needs these; iPad multitasking needs all four.
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         ITSAppUsesNonExemptEncryption: false
@@ -51,13 +60,13 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.danotchuuy.radio
         PRODUCT_NAME: Radio
         TARGETED_DEVICE_FAMILY: "1,2"
-        ASSETCATALOG_COMPILER_APPICON_NAME: ""
 
   Radio-macOS:
     type: application
     platform: macOS
     sources:
       - Sources
+      - Resources/Assets.xcassets
     info:
       path: Resources/Info-macOS.plist
       properties:
