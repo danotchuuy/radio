@@ -30,6 +30,7 @@ type Artist struct {
 	TwitchDefaultTier   *int16
 	PatreonCampaignID   *string
 	PatreonMinCents     *int32
+	ImageColor          *string
 }
 
 type AuditEntry struct {
