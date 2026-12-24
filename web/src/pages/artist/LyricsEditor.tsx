@@ -5,12 +5,16 @@ import { useSite } from '../../app/site'
 import { ActionError, Loading } from '../../app/states'
 import { CloseIcon } from '../../app/icons'
 import { useAction } from '../../app/useQuery'
+import { readFileLyrics } from '../../lib/audioTags'
+import { AUDIO_ACCEPT } from './common'
 import { activeLine, formatLyricTime, isLrc, isSection, isSung, isSynced, parseLyrics, parseLyricTime, retime, sectionLabel, toLrc, toPlainText } from '../../lib/lyrics'
 import { LyricText, lyricsChanged } from '../../player/Lyrics'
 import { usePlayer, usePlayerState } from '../../player/PlayerContext'
 import { Badge, Button, ConfirmDialog, Dialog, Notice, Spinner, Tabs, TextArea, useToast } from '../../ui'
 
 type Step = 'write' | 'sync'
+
+const isAudio = (f: File) => f.type.startsWith('audio/') || /\.(mp3|m4a|aac|flac|wav|aiff?|ogg|opus|wma)$/i.test(f.name)
 
 /** The next sung line (not a gap or a section label) at or after `from`, or -1. */
 function nextWords(lines: LyricLine[], from: number): number {
@@ -167,8 +171,20 @@ function WriteStep({ lines, setLines }: { lines: LyricLine[]; setLines: (l: Lyri
     setText(v)
     setLines(retime(lines, v))
   }
+  const [reading, setReading] = useState(false)
   const onFile = async (file: File) => {
     setImportError(null)
+    // An audio file: the lyrics in its tags, as Suno and many taggers write them.
+    if (isAudio(file)) {
+      setReading(true)
+      const found = await readFileLyrics(file)
+      setReading(false)
+      const parsed = found ? parseLyrics(found) : []
+      if (!parsed.length) return setImportError('That audio file has no lyrics in its tags.')
+      setLines(parsed)
+      setText(toPlainText(parsed))
+      return
+    }
     if (file.size > 200_000) return setImportError('That file is too large for lyrics.')
     const parsed = parseLyrics(await file.text())
     if (!parsed.length) return setImportError('That file has no lyrics in it.')
@@ -186,19 +202,20 @@ function WriteStep({ lines, setLines }: { lines: LyricLine[]; setLines: (l: Lyri
       />
       <div className="stack tight">
         <label htmlFor="lyrics-file" style={{ fontSize: 14 }}>
-          Or import a lyrics file (.lrc or .txt)
+          Or import them from a lyrics file (.lrc or .txt), or from the song’s audio file if its tags hold the lyrics (Suno’s downloads often do)
         </label>
         <input
           id="lyrics-file"
           className="file-input"
           type="file"
-          accept=".lrc,.txt,text/plain"
+          accept={`.lrc,.txt,text/plain,${AUDIO_ACCEPT}`}
           onChange={(e) => {
             const f = e.target.files?.[0]
             if (f) void onFile(f)
             e.target.value = ''
           }}
         />
+        {reading ? <span className="muted" role="status" style={{ fontSize: 14 }}>Reading the file…</span> : null}
         {importError ? <p role="alert" style={{ margin: 0, color: 'var(--color-text-error)' }}>{importError}</p> : null}
       </div>
       {lines.some((l) => l.timeMs !== null) ? (
