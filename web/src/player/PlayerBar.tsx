@@ -61,9 +61,10 @@ export function PlayerBar() {
   const player = usePlayer()
   const site = useSite()
   const s = usePlayerState((x) => x)
-  // One panel at a time above the bar: the queue or the lyrics.
-  const [panel, setPanel] = useState<'queue' | 'lyrics' | null>(null)
-  const queueOpen = panel === 'queue'
+  // The queue and the lyrics open independently: side by side above the bar (stacked on a phone),
+  // or the lyrics inside the now-playing view when the queue fills the screen.
+  const [queueOpen, setQueueOpen] = useState(false)
+  const [lyricsOpen, setLyricsOpen] = useState(false)
   // The queue can fill the screen above the bar as the now-playing view (the track large, the queue in
   // rows below); closing it goes back to the small panel next time. Clicking the bar opens it too.
   const [queueFull, setQueueFull] = useState(false)
@@ -80,14 +81,14 @@ export function PlayerBar() {
   const openNow = () => {
     window.clearTimeout(leaveTimer.current)
     setLeaving(false)
-    setPanel('queue')
+    setQueueOpen(true)
     setQueueFull(true)
   }
   const closeNow = () => {
     setLeaving(true)
     window.clearTimeout(leaveTimer.current)
     leaveTimer.current = window.setTimeout(() => {
-      setPanel(null)
+      setQueueOpen(false)
       setQueueFull(false)
       setLeaving(false)
     }, 220)
@@ -156,6 +157,97 @@ export function PlayerBar() {
     if (nowOpen) closeNow()
     else openNow()
   }
+
+  // The queue: a small panel above the bar, or the full now-playing view.
+  const queuePanel = (
+        <div id={queueId} ref={queueRef} className={queueFull ? `queue is-full${leaving ? ' is-leaving' : ''}` : 'queue t-pop'} role="region" aria-label={queueFull ? 'Now playing' : 'Queue'} style={queueFull ? artStyle(current.artworkColor) : undefined}>
+          <div className="queue-head">
+            {queueFull && !station ? (
+              <strong>Now playing</strong>
+            ) : station ? (
+              <span className="queue-station">
+                <strong>{stationName(station.title)}</strong>
+                <span className="muted" role="status">
+                  {station.loading ? 'Finding more…' : station.exhausted ? 'No more to add for now' : 'Keeps going as you listen'}
+                </span>
+              </span>
+            ) : (
+              <strong>Queue</strong>
+            )}
+            <span className="row">
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={queueFull ? 'Exit full screen' : 'Full screen'}
+                title={queueFull ? 'Exit full screen' : 'Full screen'}
+                aria-keyshortcuts={queueFull ? 'Escape' : undefined}
+                onClick={() => setQueueFull((f) => !f)}
+              >
+                {queueFull ? <CollapseIcon /> : <ExpandIcon />}
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={queueFull ? 'Close now playing' : 'Close queue'}
+                onClick={() => {
+                  if (queueFull) return closeNow()
+                  setQueueOpen(false)
+                }}
+              >
+                <CloseIcon />
+              </button>
+            </span>
+          </div>
+          {queueFull ? (
+            <div className="now-hero">
+              {current.artworkUrl ? <img className="now-art" src={current.artworkUrl} alt={`Cover of ${current.title}`} /> : <div className="now-art art-fallback" aria-hidden="true" />}
+              <div className="now-meta">
+                <h2 className="now-title">
+                  <Link to={trackPath(current.id)} onClick={() => closeNow()}>
+                    {current.title}
+                  </Link>
+                </h2>
+                <Link className="now-artist" to={`/artists/${current.artist.slug}`} onClick={() => closeNow()}>
+                  {current.artist.name}
+                </Link>
+                <span className="muted">
+                  {[s.mode === 'preview' ? 'Preview' : null, duration ? formatDuration(duration) : null].filter(Boolean).join(' · ')}
+                </span>
+                {current.releaseId ? (
+                  <Link className="now-release" to={`/releases/${current.releaseId}`} onClick={() => closeNow()}>
+                    Go to the release
+                  </Link>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+          {queueFull && lyricsOpen && hasLyrics ? <LyricsPanel track={current} id={lyricsId} inline onClose={() => setLyricsOpen(false)} /> : null}
+          {queueFull ? <h3 className="now-list-head">{station ? 'Up next on this station' : 'Queue'}</h3> : null}
+          {/* In play order, so what follows the current track is what plays next, shuffled or not. */}
+          <ol className="queue-list" aria-label={queueFull ? 'Queue' : undefined}>
+            {s.order.map((i) => ({ i, t: s.queue[i]! })).map(({ i, t }) => (
+              <li key={`${t.id}-${i}`} className={i === s.index ? 'is-current' : undefined}>
+                <button type="button" className="queue-item" aria-current={i === s.index ? 'true' : undefined} onClick={() => void player.playAt(i)}>
+                  {queueFull ? t.artworkUrl ? <img className="queue-art" src={t.artworkUrl} alt="" loading="lazy" /> : <span className="queue-art art-fallback" aria-hidden="true" /> : null}
+                  <span className="queue-text">
+                    <span className="queue-title">{t.title}</span>
+                    <span className="muted">{t.artist.name}</span>
+                    {station?.reasons[t.id] ? <span className="queue-reason">{reasonHint(station.reasons[t.id], genreNames)}</span> : null}
+                  </span>
+                  {queueFull && t.durationMs ? <span className="queue-time muted">{formatDuration(t.durationMs)}</span> : null}
+                </button>
+                {i !== s.index ? (
+                  <button type="button" className="icon-button" aria-label={`Remove ${t.title} from the queue`} onClick={() => player.removeFromQueue(i)}>
+                    <CloseIcon />
+                  </button>
+                ) : (
+                  <span className="queue-remove-space" aria-hidden="true" />
+                )}
+              </li>
+            ))}
+          </ol>
+        </div>
+  )
 
   return (
     <aside className="player t-rise" aria-label="Player" style={artStyle(current.artworkColor)}>
@@ -254,111 +346,28 @@ export function PlayerBar() {
             <ShareButton icon title={`${current.title} — ${current.artist.name}`} name={current.title} path={trackPath(current.id)} />
           </span>
           {hasLyrics ? (
-            <button type="button" className="icon-button" aria-label="Lyrics" aria-expanded={panel === 'lyrics'} aria-controls={lyricsId} onClick={() => {
-                setQueueFull(false)
-                setPanel((p) => (p === 'lyrics' ? null : 'lyrics'))
-              }}>
+            <button type="button" className="icon-button" aria-label="Lyrics" aria-expanded={lyricsOpen} aria-controls={lyricsId} onClick={() => setLyricsOpen((o) => !o)}>
               <LyricsIcon />
             </button>
           ) : null}
           <button type="button" className="icon-button" aria-label="Queue" aria-expanded={queueOpen} aria-controls={queueId} onClick={() => {
               if (queueOpen) setQueueFull(false)
-              setPanel((p) => (p === 'queue' ? null : 'queue'))
+              setQueueOpen((o) => !o)
             }}>
             <QueueIcon />
           </button>
         </div>
       </div>
 
-      {panel === 'lyrics' && hasLyrics ? <LyricsPanel track={current} id={lyricsId} onClose={() => setPanel(null)} /> : null}
-      {queueOpen ? (
-        <div id={queueId} ref={queueRef} className={queueFull ? `queue is-full${leaving ? ' is-leaving' : ''}` : 'queue t-pop'} role="region" aria-label={queueFull ? 'Now playing' : 'Queue'} style={queueFull ? artStyle(current.artworkColor) : undefined}>
-          <div className="queue-head">
-            {queueFull && !station ? (
-              <strong>Now playing</strong>
-            ) : station ? (
-              <span className="queue-station">
-                <strong>{stationName(station.title)}</strong>
-                <span className="muted" role="status">
-                  {station.loading ? 'Finding more…' : station.exhausted ? 'No more to add for now' : 'Keeps going as you listen'}
-                </span>
-              </span>
-            ) : (
-              <strong>Queue</strong>
-            )}
-            <span className="row">
-              <button
-                type="button"
-                className="icon-button"
-                aria-label={queueFull ? 'Exit full screen' : 'Full screen'}
-                title={queueFull ? 'Exit full screen' : 'Full screen'}
-                aria-keyshortcuts={queueFull ? 'Escape' : undefined}
-                onClick={() => setQueueFull((f) => !f)}
-              >
-                {queueFull ? <CollapseIcon /> : <ExpandIcon />}
-              </button>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label={queueFull ? 'Close now playing' : 'Close queue'}
-                onClick={() => {
-                  if (queueFull) return closeNow()
-                  setPanel(null)
-                }}
-              >
-                <CloseIcon />
-              </button>
-            </span>
-          </div>
-          {queueFull ? (
-            <div className="now-hero">
-              {current.artworkUrl ? <img className="now-art" src={current.artworkUrl} alt={`Cover of ${current.title}`} /> : <div className="now-art art-fallback" aria-hidden="true" />}
-              <div className="now-meta">
-                <h2 className="now-title">
-                  <Link to={trackPath(current.id)} onClick={() => closeNow()}>
-                    {current.title}
-                  </Link>
-                </h2>
-                <Link className="now-artist" to={`/artists/${current.artist.slug}`} onClick={() => closeNow()}>
-                  {current.artist.name}
-                </Link>
-                <span className="muted">
-                  {[s.mode === 'preview' ? 'Preview' : null, duration ? formatDuration(duration) : null].filter(Boolean).join(' · ')}
-                </span>
-                {current.releaseId ? (
-                  <Link className="now-release" to={`/releases/${current.releaseId}`} onClick={() => closeNow()}>
-                    Go to the release
-                  </Link>
-                ) : null}
-              </div>
-            </div>
-          ) : null}
-          {queueFull ? <h3 className="now-list-head">{station ? 'Up next on this station' : 'Queue'}</h3> : null}
-          {/* In play order, so what follows the current track is what plays next, shuffled or not. */}
-          <ol className="queue-list" aria-label={queueFull ? 'Queue' : undefined}>
-            {s.order.map((i) => ({ i, t: s.queue[i]! })).map(({ i, t }) => (
-              <li key={`${t.id}-${i}`} className={i === s.index ? 'is-current' : undefined}>
-                <button type="button" className="queue-item" aria-current={i === s.index ? 'true' : undefined} onClick={() => void player.playAt(i)}>
-                  {queueFull ? t.artworkUrl ? <img className="queue-art" src={t.artworkUrl} alt="" loading="lazy" /> : <span className="queue-art art-fallback" aria-hidden="true" /> : null}
-                  <span className="queue-text">
-                    <span className="queue-title">{t.title}</span>
-                    <span className="muted">{t.artist.name}</span>
-                    {station?.reasons[t.id] ? <span className="queue-reason">{reasonHint(station.reasons[t.id], genreNames)}</span> : null}
-                  </span>
-                  {queueFull && t.durationMs ? <span className="queue-time muted">{formatDuration(t.durationMs)}</span> : null}
-                </button>
-                {i !== s.index ? (
-                  <button type="button" className="icon-button" aria-label={`Remove ${t.title} from the queue`} onClick={() => player.removeFromQueue(i)}>
-                    <CloseIcon />
-                  </button>
-                ) : (
-                  <span className="queue-remove-space" aria-hidden="true" />
-                )}
-              </li>
-            ))}
-          </ol>
+      {/* The small queue and the lyrics share a corner above the bar; the full view holds the lyrics itself. */}
+      {!(queueOpen && queueFull) && ((lyricsOpen && hasLyrics) || queueOpen) ? (
+        <div className={lyricsOpen && hasLyrics && queueOpen ? 'player-panels is-both' : 'player-panels'}>
+          {lyricsOpen && hasLyrics ? <LyricsPanel track={current} id={lyricsId} onClose={() => setLyricsOpen(false)} /> : null}
+          {queueOpen ? queuePanel : null}
         </div>
       ) : null}
+      {queueOpen && queueFull ? queuePanel : null}
     </aside>
   )
+
 }

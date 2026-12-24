@@ -67,10 +67,10 @@ function sectionStart(lines: { text: string; timeMs: number | null }[], i: numbe
 type Loaded = { trackId: string; lyrics: Lyrics | null } | { trackId: string; error: true }
 
 /**
- * The lyrics of the playing track. Synced lyrics highlight the line being sung and follow it;
+ * The lyrics of the playing track; `inline` sits them in the now-playing view. Synced lyrics highlight the line being sung and follow it;
  * choosing a line plays from there.
  */
-export function LyricsPanel({ track, id, onClose }: { track: Track; id: string; onClose: () => void }) {
+export function LyricsPanel({ track, id, onClose, inline = false }: { track: Track; id: string; onClose: () => void; inline?: boolean }) {
   const player = usePlayer()
   const positionMs = usePlayerState((s) => s.positionMs)
   const [loaded, setLoaded] = useState<Loaded | null>(null)
@@ -105,7 +105,7 @@ export function LyricsPanel({ track, id, onClose }: { track: Track; id: string; 
   }, [active])
 
   return (
-    <div id={id} className="lyrics-panel t-pop" role="region" aria-label={`Lyrics of ${track.title}`}>
+    <div id={id} className={inline ? 'lyrics-panel is-inline' : 'lyrics-panel t-pop'} role="region" aria-label={`Lyrics of ${track.title}`}>
       <div className="queue-head">
         <strong>Lyrics</strong>
         <button type="button" className="icon-button" aria-label="Close lyrics" onClick={onClose}>
