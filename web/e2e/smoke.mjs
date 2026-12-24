@@ -2062,8 +2062,17 @@ try {
     await dialog.getByLabel('Time of line 4').press('Enter')
     await dialog.getByText('Line 4 starts before the line above it').waitFor()
     assert(await dialog.getByRole('button', { name: 'Save lyrics' }).isDisabled(), 'out-of-order times could be saved')
-    await dialog.getByLabel('Time of line 4').fill(t2)
+    await dialog.getByLabel('Time of line 4').fill('0:20.00')
     await dialog.getByLabel('Time of line 4').press('Enter')
+    // ▶ beside a line plays from just before it.
+    const seconds = async () => {
+      const [m, s] = ((await dialog.getByLabel('Position').textContent()) ?? '0:0').split(':')
+      return Number(m) * 60 + Number(s)
+    }
+    await dialog.getByRole('button', { name: 'Play from line 4' }).click()
+    await until(async () => { const at = await seconds(); return at >= 18.9 && at < 22 }, 'the track to jump to just before line 4', 10_000)
+    await dialog.getByRole('button', { name: 'Play from line 2' }).click()
+    await until(async () => (await seconds()) < 15, 'the track to jump back to line 2', 10_000)
     await dialog.getByRole('button', { name: 'Save lyrics' }).click()
     await ap.getByText('Synced lyrics saved for “Harbour Lights”').first().waitFor()
     await ap.getByRole('button', { name: 'Edit lyrics for Harbour Lights' }).waitFor()

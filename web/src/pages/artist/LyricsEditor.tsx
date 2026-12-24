@@ -3,7 +3,7 @@ import { api, isApiError } from '../../api/client'
 import type { Autosync, LyricLine, Track } from '../../api/types'
 import { useSite } from '../../app/site'
 import { ActionError, Loading } from '../../app/states'
-import { CloseIcon } from '../../app/icons'
+import { CloseIcon, PlayIcon } from '../../app/icons'
 import { useAction } from '../../app/useQuery'
 import { readFileLyrics } from '../../lib/audioTags'
 import { AUDIO_ACCEPT } from './common'
@@ -14,6 +14,9 @@ import { Badge, Button, ConfirmDialog, Dialog, Notice, Spinner, Tabs, TextArea, 
 
 export type LyricsStep = 'write' | 'sync'
 type Step = LyricsStep
+
+/** Jumping to a line starts this much before it, so its first word is heard. */
+const JUMP_LEAD_MS = 1000
 
 const isAudio = (f: File) => f.type.startsWith('audio/') || /\.(mp3|m4a|aac|flac|wav|aiff?|ogg|opus|wma)$/i.test(f.name)
 
@@ -368,6 +371,29 @@ function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
     setTime(i, null)
     setCursor(i)
   }
+  /**
+   * Plays the track from just before line i: its own time, or for an untimed line the time of the
+   * timed line above it (the start of the track when there is none), and makes that line the next
+   * to tap. Scrubbing this way is quicker than seeking by ear.
+   */
+  const jumpTo = (i: number) => {
+    let at = 0
+    for (let j = i; j >= 0; j--) {
+      const t = lines[j]!.timeMs
+      if (isSung(lines[j]!) && t !== null) {
+        at = t
+        break
+      }
+    }
+    if (lines[i]!.timeMs === null) setCursor(i)
+    const to = Math.max(0, at - JUMP_LEAD_MS)
+    if (!mine) {
+      void player.playQueue([track], 0).then(() => player.seek(to))
+      return
+    }
+    player.seek(to)
+    if (status !== 'playing' && status !== 'loading') player.toggle()
+  }
   const playPause = () => {
     if (!mine) void player.playQueue([track], 0)
     else player.toggle()
@@ -377,7 +403,7 @@ function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
     <div className="lyrics-sync-step">
       <p className="muted" style={{ margin: 0, fontSize: 14 }}>
         Press Play, then press <strong>Next line</strong> (or Space or Enter while it is focused) as each line starts. Choose a line to sync again from
-        there. You can also type a time, like 1:05.25, or remove a line with ×.
+        there, or ▶ beside it to play from just before it. You can also type a time, like 1:05.25, or remove a line with ×.
       </p>
       <div className="row lyrics-sync-controls" style={{ alignItems: 'center' }}>
         <Button label={playing ? 'Pause' : mine ? 'Play' : 'Play the track'} onClick={playPause} />
@@ -414,6 +440,14 @@ function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
               aria-current={i === active ? 'true' : undefined}
             >
               <TimeInput label={`Time of line ${i + 1}`} value={l.timeMs} onChange={(t) => setTime(i, t)} />
+              <Button
+                label={l.timeMs === null ? `Play from before line ${i + 1}` : `Play from line ${i + 1}`}
+                size="sm"
+                variant="ghost"
+                icon={<PlayIcon />}
+                iconOnly
+                onClick={() => jumpTo(i)}
+              />
               <span className="lyrics-sync-cell">
                 <button type="button" className="lyrics-sync-text" onClick={() => setCursor(i)} aria-label={`Sync from “${l.text}”${unsure.has(i) ? ', time needs checking' : ''}`}>
                   <LyricText text={l.text} />
