@@ -1,0 +1,7 @@
+*.xcodeproj/
+*.xcworkspace/
+build/
+DerivedData/
+xcuserdata/
+RadioPlaybackTest/Resources/*.plist
+RadioPlaybackTest/Resources/*.entitlements
