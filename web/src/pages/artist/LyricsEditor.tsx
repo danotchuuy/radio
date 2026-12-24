@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, isApiError } from '../../api/client'
 import type { Autosync, LyricLine, Track } from '../../api/types'
 import { useSite } from '../../app/site'
@@ -123,23 +123,30 @@ export function LyricsEditor({
   const words = lines?.filter(isSung).length ?? 0
   const timed = lines?.filter((l) => isSung(l) && l.timeMs !== null).length ?? 0
   const badOrder = lines ? outOfOrder(lines) : -1
+  const notices =
+    unsure.size > 0 || badOrder >= 0 ? (
+      <div className="lyrics-notices">
+        {unsure.size > 0 ? (
+          <Notice tone="warning" title={`Check ${unsure.size === 1 ? '1 line' : `${unsure.size} lines`} marked “Check”`}>
+            The automatic sync was not sure of {unsure.size === 1 ? 'its time' : 'their times'}. Play from just before each one and fix it, or press Now as it starts. If a time is right, choose its “Check” mark to accept it.
+          </Notice>
+        ) : null}
+        {badOrder >= 0 ? (
+          <Notice tone="error" title={`Line ${badOrder + 1} starts before the line above it`}>
+            Fix its time, or sync again from the line above.
+          </Notice>
+        ) : null}
+      </div>
+    ) : null
 
   return (
     <Dialog open onClose={onClose} title={`Lyrics for “${track.title}”`} width={720}>
       {lines === null ? (
         loadError ? <ActionError error={loadError} /> : <Loading label="Getting the lyrics" />
       ) : (
-        // Tall lyrics scroll inside the editor, so the controls, notices and Save stay in view.
+        // Only the middle scrolls: the steps stay at the top and the status and Save at the bottom.
+        // Notices sit in the scrolling part, in the flow, so they never cover or push out anything.
         <div className="lyrics-editor">
-          {fromTags ? (
-            <Notice
-              tone="info"
-              title="These lyrics came from the uploaded file"
-              action={<Button label="Don’t use them" size="sm" variant="ghost" loading={dismiss.pending} onClick={() => void dismiss.run()} />}
-            >
-              Listeners don’t see them yet. Check the words{site.lyricsAutoSync ? ' and the suggested times' : ''}, then save them to publish them.
-            </Notice>
-          ) : null}
           <Tabs<Step>
             label="Lyrics steps"
             value={step}
@@ -150,42 +157,44 @@ export function LyricsEditor({
             ]}
           />
           <div className="lyrics-editor-step">
+            {fromTags ? (
+              <Notice
+                tone="info"
+                title="These lyrics came from the uploaded file"
+                action={<Button label="Don’t use them" size="sm" variant="ghost" loading={dismiss.pending} onClick={() => void dismiss.run()} />}
+              >
+                Listeners don’t see them yet. Check the words{site.lyricsAutoSync ? ' and the suggested times' : ''}, then save them to publish them.
+              </Notice>
+            ) : null}
             {step === 'write' ? (
-              <WriteStep
-                key={version}
-                lines={lines}
-                setLines={(l) => {
-                  setLines(l)
-                  setUnsure(new Set()) // the lines may have moved
-                }}
-              />
+              <>
+                {notices}
+                <WriteStep
+                  key={version}
+                  lines={lines}
+                  setLines={(l) => {
+                    setLines(l)
+                    setUnsure(new Set()) // the lines may have moved
+                  }}
+                />
+              </>
             ) : (
-              <SyncStep track={track} lines={lines} setLines={setLines} unsure={unsure} setUnsure={setUnsure} />
+              <SyncStep track={track} lines={lines} setLines={setLines} unsure={unsure} setUnsure={setUnsure} notices={notices} />
             )}
           </div>
 
-          <div className="row between" style={{ alignItems: 'center' }}>
-            <span className="muted" style={{ fontSize: 14 }} role="status">
-              {!hasText ? 'No lyrics yet.' : words === 0 ? 'No sung lines yet.' : `${timed} of ${words} lines have a time.`}{' '}
-              {lines.length && isSynced(lines) ? <Badge tone="success">Synced</Badge> : null}
-            </span>
-          </div>
-          {unsure.size > 0 ? (
-            <Notice tone="warning" title={`Check ${unsure.size === 1 ? '1 line' : `${unsure.size} lines`} marked “Check”`}>
-              The automatic sync was not sure of {unsure.size === 1 ? 'its time' : 'their times'}. Play from just before each one and fix it, or press Now as it starts. If a time is right, choose its “Check” mark to accept it.
-            </Notice>
-          ) : null}
-          {badOrder >= 0 ? (
-            <Notice tone="error" title={`Line ${badOrder + 1} starts before the line above it`}>
-              Fix its time, or sync again from the line above.
-            </Notice>
-          ) : null}
-          <ActionError error={save.error ?? remove.error ?? dismiss.error} />
-          <div className="row between">
-            <div>{track.hasLyrics ? <Button label="Remove lyrics" variant="ghost" onClick={() => setRemoving(true)} /> : null}</div>
-            <div className="row">
-              <Button label="Cancel" onClick={onClose} />
-              <Button label="Save lyrics" variant="primary" disabled={!hasText || badOrder >= 0} loading={save.pending} onClick={() => void save.run()} />
+          <div className="lyrics-editor-footer">
+            <ActionError error={save.error ?? remove.error ?? dismiss.error} />
+            <div className="row between" style={{ alignItems: 'center' }}>
+              <span className="muted" style={{ fontSize: 14 }} role="status">
+                {!hasText ? 'No lyrics yet.' : words === 0 ? 'No sung lines yet.' : `${timed} of ${words} lines have a time.`}{' '}
+                {lines.length && isSynced(lines) ? <Badge tone="success">Synced</Badge> : null}
+              </span>
+              <div className="row">
+                {track.hasLyrics ? <Button label="Remove lyrics" variant="ghost" onClick={() => setRemoving(true)} /> : null}
+                <Button label="Cancel" onClick={onClose} />
+                <Button label="Save lyrics" variant="primary" disabled={!hasText || badOrder >= 0} loading={save.pending} onClick={() => void save.run()} />
+              </div>
             </div>
           </div>
           <ConfirmDialog
@@ -294,9 +303,11 @@ type SyncProps = {
   setLines: (l: LyricLine[]) => void
   unsure: ReadonlySet<number>
   setUnsure: (s: ReadonlySet<number>) => void
+  /** Warnings about the times, shown above the lines. */
+  notices: ReactNode
 }
 
-function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
+function SyncStep({ track, lines, setLines, unsure, setUnsure, notices }: SyncProps) {
   const site = useSite()
   const player = usePlayer()
   const mine = usePlayerState((s) => s.current?.id === track.id)
@@ -423,6 +434,7 @@ function SyncStep({ track, lines, setLines, unsure, setUnsure }: SyncProps) {
         />
       </div>
       {site.lyricsAutoSync ? <AutoSync track={track} lines={lines} onApply={applySuggestions} /> : null}
+      {notices}
       <ol ref={listRef} className="lyrics-sync">
         {lines.map((l, i) =>
           l.text === '' ? (
