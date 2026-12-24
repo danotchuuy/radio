@@ -1,0 +1,133 @@
+name: Radio
+options:
+  bundleIdPrefix: com.danotchuuy
+  deploymentTarget:
+    iOS: "17.0"
+    macOS: "14.0"
+  createIntermediateGroups: true
+configFiles:
+  Debug: Config/Base.xcconfig
+  Release: Config/Base.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+    GENERATE_INFOPLIST_FILE: "NO"
+    ENABLE_USER_SCRIPT_SANDBOXING: "YES"
+
+targets:
+  Radio-iOS:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+    info:
+      path: Resources/Info-iOS.plist
+      properties:
+        CFBundleDisplayName: $(RADIO_DISPLAY_NAME)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        RadioBaseURL: $(RADIO_BASE_URL)
+        RadioAuthScheme: $(RADIO_AUTH_SCHEME)
+        CFBundleURLTypes:
+          - CFBundleURLName: com.danotchuuy.radio
+            CFBundleURLSchemes: [$(RADIO_AUTH_SCHEME)]
+        UILaunchScreen: {}
+        UIBackgroundModes: [audio]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        ITSAppUsesNonExemptEncryption: false
+        NSAppTransportSecurity:
+          # Debug against a server on this Mac (http://localhost); real sites are https.
+          NSAllowsLocalNetworking: true
+    entitlements:
+      path: Resources/Radio-iOS.entitlements
+      properties:
+        com.apple.developer.applesignin: [Default]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.danotchuuy.radio
+        PRODUCT_NAME: Radio
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+
+  Radio-macOS:
+    type: application
+    platform: macOS
+    sources:
+      - Sources
+    info:
+      path: Resources/Info-macOS.plist
+      properties:
+        CFBundleDisplayName: $(RADIO_DISPLAY_NAME)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        RadioBaseURL: $(RADIO_BASE_URL)
+        RadioAuthScheme: $(RADIO_AUTH_SCHEME)
+        CFBundleURLTypes:
+          - CFBundleURLName: com.danotchuuy.radio
+            CFBundleURLSchemes: [$(RADIO_AUTH_SCHEME)]
+        LSApplicationCategoryType: public.app-category.music
+        ITSAppUsesNonExemptEncryption: false
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    entitlements:
+      path: Resources/Radio-macOS.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.developer.applesignin: [Default]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.danotchuuy.radio
+        PRODUCT_NAME: Radio
+
+  RadioTests-iOS:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Tests
+    dependencies:
+      - target: Radio-iOS
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+        PRODUCT_BUNDLE_IDENTIFIER: com.danotchuuy.radio.tests
+        PRODUCT_MODULE_NAME: RadioTests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Radio.app/Radio
+        BUNDLE_LOADER: $(TEST_HOST)
+
+  RadioTests-macOS:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - Tests
+    dependencies:
+      - target: Radio-macOS
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+        PRODUCT_BUNDLE_IDENTIFIER: com.danotchuuy.radio.tests-macos
+        PRODUCT_MODULE_NAME: RadioTests
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Radio.app/Contents/MacOS/Radio
+        BUNDLE_LOADER: $(TEST_HOST)
+
+schemes:
+  Radio-iOS:
+    build:
+      targets:
+        Radio-iOS: all
+        RadioTests-iOS: [test]
+    test:
+      targets:
+        - RadioTests-iOS
+  Radio-macOS:
+    build:
+      targets:
+        Radio-macOS: all
+        RadioTests-macOS: [test]
+    test:
+      targets:
+        - RadioTests-macOS

@@ -1,0 +1,13 @@
+// Settings shared by every configuration. Machine-specific values go in Local.xcconfig
+// (copy Local.xcconfig.example), which is not committed.
+
+// The name under the icon. The site's own name (SITE_NAME) is shown inside the app, from /api/site.
+RADIO_DISPLAY_NAME = Radio
+
+// The site the app talks to. "//" starts a comment in xcconfig files, hence "/$()/".
+RADIO_BASE_URL = http:/$()/localhost:8080
+
+// The URL scheme sign-ins started by the app return to: the server's APP_AUTH_CALLBACK_SCHEME.
+RADIO_AUTH_SCHEME = com.danotchuuy.radio
+
+#include? "Local.xcconfig"
